@@ -1,10 +1,11 @@
 class _RawTypesHandler:
     def __init__(self, param_type: type):
-        from pydantic import BaseModel
+        from pydantic import BaseModel, ConfigDict
 
         # Python action names can begin with an underscore; Pydantic field names
         # cannot. Keep validation and discovery independent of the public name.
         class Argument(BaseModel):
+            model_config = ConfigDict(validate_by_name=True)
             __annotations__ = {"value": param_type}
 
         self._model = Argument

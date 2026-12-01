@@ -623,7 +623,9 @@ the Core `actions list` discovery result and Action Server package
 synchronization plus MCP invocation. Preserve validation metadata for ordinary
 JSON parameters and retain the existing managed-parameter injection. Use an
 internal Pydantic field name independent of the public parameter and avoid
-sharing validators by annotation representation across model reloads.
+sharing validators by annotation representation across model reloads. Invoke
+an aliased parameter with the property name emitted by discovery and verify
+that conversion succeeds.
 A single integration PR can update the Core version, Runtime dependency floor,
 and Runtime's directory-source Poetry lock together. Test that PR with the exact
 candidate Core wheel. After merge, publish and verify Core before qualifying

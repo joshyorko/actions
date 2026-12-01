@@ -278,3 +278,23 @@ def test_annotated_models_enforce_bounds_and_use_current_model_identity():
         for invalid in ([], [{field_name: "extra"}] * 101):
             with pytest.raises(InvalidArgumentsError):
                 _validate_and_convert_kwargs(pm, task, {"sources": invalid})
+
+
+def test_annotated_alias_accepts_the_discovered_parameter_name():
+    from typing import Annotated
+
+    from pydantic import Field
+
+    from actions._action import Action
+    from actions._commands import _validate_and_convert_kwargs
+    from actions._customization._plugin_manager import PluginManager
+
+    def run(records: Annotated[list[int], Field(alias="items")]) -> int:
+        return records[0]
+
+    pm = PluginManager()
+    task = Action(pm, "fixture", __file__, run, {})
+    (key,) = task.input_schema["properties"]
+    assert key == "records"
+    converted, _ = _validate_and_convert_kwargs(pm, task, {key: [1]})
+    assert task.run(**converted) == 1
