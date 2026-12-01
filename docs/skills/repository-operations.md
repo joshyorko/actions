@@ -7994,7 +7994,10 @@ to a legacy Conda mapping loses provider and channel identity. The Runtime
 environment fingerprint includes the `rcc` section, while legacy mapping
 fingerprints remain based on their existing fields. Managed compilation
 admits exact-pin UV-native, micromamba and Rattler plans, records provider and
-channel identity, and rejects unconfigured feature fields. Named channels
+channel identity, and rejects unconfigured feature fields. Verify that an exact
+PyPI post-release pin such as `python-dateutil==2.9.0.post0` passes preflight.
+The first layer must pin the interpreter. A later PyPI package named `python`
+is an ordinary requirement. Named channels
 resolve through RCC operator configuration; package files do not supply trust
 or credential settings. The RCC 18.20.0 provider contract and TLS requirements
 are documented in the versioned [RCC provider guide](https://github.com/joshyorko/rcc/blob/v18.20.0/docs/package-providers.md).

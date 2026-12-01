@@ -35,6 +35,55 @@ def test_provider_shorthand_normalizes_rattler_and_pip_layers():
     } in requirements
 
 
+@pytest.mark.parametrize("pypi_provider", ["pip", "uv"])
+def test_provider_pypi_pins_do_not_own_python(pypi_provider):
+    owner = {
+        "provider": "rattler",
+        "channels": ["conda-forge"],
+        "packages": ["python=3.12.15", "zlib=1.3.2"],
+    }
+    pypi = {
+        "provider": pypi_provider,
+        "packages": ["python-dateutil==2.9.0.post0", "python==1.0.0"],
+    }
+    plan = {
+        "spec-version": "v2",
+        "dependencies": "rcc-provider-plan-v1",
+        "rcc": {"schema-version": 1, "layers": [owner, pypi]},
+    }
+    requirements = validate_provider_plan(plan)
+    assert [item for item in requirements if item["kind"] == "python-version"] == [
+        {
+            "kind": "python-version",
+            "name": "python",
+            "constraint": "==3.12.15",
+            "provider": "rattler",
+            "channels": ["conda-forge"],
+        }
+    ]
+    assert any(item["constraint"] == "==2.9.0.post0" for item in requirements)
+    owner["packages"] = ["zlib=1.3.2"]
+    with pytest.raises(ValueError, match="first layer must pin a Python version"):
+        validate_provider_plan(plan)
+
+
+@pytest.mark.parametrize("pin", ["demo>=1.2", "demo==1.*", "demo==not-a-version"])
+def test_provider_plan_rejects_non_exact_pypi_pins(pin):
+    plan = {
+        "spec-version": "v2",
+        "dependencies": "rcc-provider-plan-v1",
+        "rcc": {
+            "schema-version": 1,
+            "layers": [
+                {"provider": "uv-runtime", "packages": ["python=3.12.15"]},
+                {"provider": "pip", "packages": [pin]},
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match="exact name==version"):
+        validate_provider_plan(plan)
+
+
 @pytest.mark.parametrize(
     "layer,error",
     [

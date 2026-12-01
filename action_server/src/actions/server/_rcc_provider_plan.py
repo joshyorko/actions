@@ -8,6 +8,8 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from packaging.version import InvalidVersion, Version
+
 PROVIDER_PLAN_GUARD = "rcc-provider-plan-v1"
 _PROVIDERS = {"micromamba", "rattler", "uv-runtime", "uv", "pip"}
 _CHANNEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
@@ -15,8 +17,16 @@ _CONDA_PIN_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)=(?P<version>[0-9]+(?:\.[0-9]+)*(?:[A-Za-z][0-9A-Za-z]*(?:[.+_-][0-9A-Za-z]+)*)?)$"
 )
 _PYPI_PIN_RE = re.compile(
-    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)==(?P<version>[0-9]+(?:\.[0-9]+)*(?:[A-Za-z][0-9A-Za-z]*(?:[.+_-][0-9A-Za-z]+)*)?)$"
+    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)==(?P<version>[^\s]+)$"
 )
+
+
+def _is_pypi_version(version: str) -> bool:
+    try:
+        Version(version)
+    except InvalidVersion:
+        return False
+    return True
 
 
 def validate_operator_channel_endpoint(value: str) -> str:
@@ -218,7 +228,10 @@ def validate_provider_plan(
             if not isinstance(package_spec, str) or len(package_spec) > 256:
                 raise ValueError("RCC provider package pin is invalid")
             match = pin_pattern.fullmatch(package_spec)
-            if match is None:
+            if match is None or (
+                pin_pattern is _PYPI_PIN_RE
+                and not _is_pypi_version(match.group("version"))
+            ):
                 operator = (
                     "name=version" if pin_pattern is _CONDA_PIN_RE else "name==version"
                 )
@@ -233,7 +246,7 @@ def validate_provider_plan(
             item = {
                 "kind": (
                     "python-version"
-                    if name == "python"
+                    if name == "python" and index == 0
                     else (
                         "system-package"
                         if provider in {"micromamba", "rattler"}
@@ -359,7 +372,7 @@ def validate_provider_plan(
     if not python_provider:
         raise ValueError("RCC provider plan must begin with a Python provider")
     if not any(item["kind"] == "python-version" for item in normalized):
-        raise ValueError("RCC provider plan must pin a Python version")
+        raise ValueError("RCC provider plan first layer must pin a Python version")
     return tuple(
         sorted(
             normalized,

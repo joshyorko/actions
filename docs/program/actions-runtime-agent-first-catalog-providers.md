@@ -222,6 +222,13 @@ The repaired auth inventory, early-denial, OpenAPI, reload, catalog projection
 and active-contract selection passed all 92 tests (exit 0, JUnit SHA-256
 `7fcc3c0d8abb6498a58445ae66433a8cacfdbc5b0a8282a3af4cfeb1a7216143`).
 This includes clean wheel installation and both uninstall orders.
+The Astra review of `ae1fbdd0` verified the Core repair and exact paired
+wheels, then found two guarded-provider preflight defects. PyPI equality
+pins now use PEP 440 version parsing and only the first layer can supply the
+interpreter pin. The pip and UV post-release cases failed before repair.
+The provider, template and active-contract selection passed 126 tests with
+one skip and one deselection (exit 0, JUnit SHA-256
+`f8736d4586564699fa7b3b60d0f99eb915bb92f01055b00c5e4fbc92230f8cb6`).
 The release-line selection passed nine tests (exit 0, JUnit SHA-256
 `5041f0f7803dca211fb56d30b9f37287321dce7c304e99cf2228fe39ce267908`).
 
