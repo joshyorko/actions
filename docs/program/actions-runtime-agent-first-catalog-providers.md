@@ -30,11 +30,11 @@ The overlapping template work in [#357](https://github.com/joshyorko/actions/iss
 | Base provenance | PASS | GitHub community SHA equals clean local HEAD. |
 | Runtime version | PASS (selection) | 1.2.0 is valid for the current stable-version parser and is unused. GitHub release/tag and PyPI version endpoints returned 404. The candidate manifest, module, verifier, changelog and invoice example use 1.2.0. Validate this metadata with the integrated suites. |
 | Core dependency and release order | PASS (source and local wheel) | Core 1.1.1 fixes the reproduced nested discovery failure. Runtime now requires 1.1.1 and the directory-source lock binds it. Publish and verify Core first through its authorized workflow before official Runtime preparation. Registry and final candidate acceptance remain pending. |
-| RCC official assets | PARTIAL | GitHub release API lists stable RCC 18.20.0 and its asset digests. Published index bytes match SHA-256 `c0dac21c482c63e0fc8e1cc02bcce967d17643c364bfa3aad71744250708688b` and list the five supported RCC targets under `tested`. Local Linux x64 bytes match `b771816ae1f051528867ea4f9ee4fbdc1f47220203b79f083e7b7dc2e22fb72b`. Build provenance, remaining assets and installed candidate checks are pending #370. |
+| RCC official assets | PASS (identity) | All five official RCC 18.20.0 executables match the release checksums, sizes and platform headers. The release index matches SHA-256 `c0dac21c482c63e0fc8e1cc02bcce967d17643c364bfa3aad71744250708688b`. Platform execution is tracked separately. |
 | Focused regressions and independent lane review | PASS | See the lane and integrated receipts below. |
-| Whole-branch Astra 6.2 High review and bounded verification | PASS | Review and bounded models completed. Focused tests and isolated real Linux RCC rollback verify the follow-up fixes. |
-| Source suites, SQLite/PostgreSQL, Canvas, managed Work Items | PARTIAL | Combined Linux selection passed at `8eb30213`. SQLite replay, Canvas audience and managed Work Items admission tests passed. PostgreSQL and live deployment acceptance remain open. |
-| Installed candidate wheel, native, platform/ARM64 and ABI | PARTIAL | Installed Linux x64 CPython 3.12 smoke passed with the candidate Core wheel and prepared dependencies. Frozen Runtime, Windows/macOS, ARM64 and ABI matrix remain open. |
+| Exact-head Astra and Antigravity reviews | PENDING | The bounded models ran and the integrated Astra review findings have focused regressions. See the PR for current-head verdicts. |
+| Source suites, SQLite/PostgreSQL, Canvas, managed Work Items | PARTIAL | Combined Linux selection passed at `8eb30213`. PostgreSQL/SQLite, Canvas and managed Work Items passed 180 cases at `e7e41f9b`. Exact-head and live deployment results are tracked in the PR. |
+| Installed candidate wheel, native, platform/ARM64 and ABI | PARTIAL | Linux x64 CPython 3.12 installed rollback passed at `a005cbb5`; the Linux frozen showcase passed at `e7e41f9b`. Windows/macOS, native ARM64 and ABI matrix remain open. |
 | Templates, user docs and changelog | PARTIAL | Generated provider templates passed Linux source metadata and package build. The Core generated docs check passed. Private channels and cross-platform generation remain open. |
 | Hosted CI | PENDING | The initial Python 3.10 Core docs failure was repaired. Follow the check jobs associated with PR #372's current head. |
 | Merge, tags, publication and deployment | OWNER APPROVAL REQUIRED | Separate approval. Keep the official protected workflow contract. |
@@ -157,8 +157,14 @@ naturally after shutdown. JUnit SHA-256
 `003c4d2df9a2b6e7951f45ba7494b77970c941b6b7d7312f4ec51eab6c895796`.
 Lifecycle receipt SHA-256
 `134f0d8bdbc6396926cbd9b4b7077cbaca516358299cb0c177c35d8b918871b0`.
-That receipt records a dirty producer based on `8eb30213`. The exact clean
-candidate and installed wheel require their own rollback receipt.
+That receipt records a dirty producer based on `8eb30213`. The later installed
+wheel replay used clean commit `a005cbb54bed1d82d1534413ed6a7bd55780874e`.
+The wheel SHA-256 was
+`097793e4fb781c34c8bd2d4b0226d59133021cc6d2866ecd6c9270713bc26a41`.
+The rollback and catalog/Core selection exited 0 (40 passed, JUnit SHA-256
+`a344896ee876566a2c2055e8657a8efce4c43b13af8495fb5abdd41bcaafc980`).
+Rollback receipt SHA-256
+`7a7e12142a0cb241547d3ac737bc54f437abc8d294eb3aa34d906fe652f53014`.
 
 An Astra re-review of `e7e41f9b8c7e9b101415d9ab9e3c57c1d22911dc` cleared the
 RCC-home and nested-field defects. It found that datadirs with an existing
@@ -168,6 +174,14 @@ and keeps the direct inventory available. The six upgrade regression cases
 failed at the reviewed head and passed with the repair. The combined alias
 history, projection and repeated-directory CLI tests exited 0 (43 passed,
 JUnit SHA-256 `14e1155eb6a41b8a39cc822281c2ed0a6b25337388e634d30d748ec0cb33c7b8`).
+The next Astra re-review confirmed clean-wheel rollback and found one further
+case. A same-named contender could displace the original owner's bare tool
+even while the owner was still active. The regression now covers coexistence
+and retirement in both listing modes. The original keeps its exact name while
+admitted and the contender keeps its qualified name when the original retires.
+The six coexistence cases failed before the repair. The alias-history,
+projection, and repeated-directory CLI rerun exited 0 (43 passed, JUnit
+SHA-256 `3ca168211fed6a625b01b82e497f8e245196de5df1c47044bae9a0e42bb94216`).
 
 The [bounded catalog selection model](evidence/actions-runtime-agent-first-catalog-providers/catalog-selection/CatalogSelection.tla)
 uses one caller, one selection, one pending call, and two generations. Run

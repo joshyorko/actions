@@ -2,7 +2,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal
@@ -783,26 +783,38 @@ class McpServerSetupHelper:
     @staticmethod
     def resolve_tool_names(
         actions: Iterable[tuple[Any, Any]],
+        *,
+        bare_name_owners: Mapping[str, tuple[str, str]] | None = None,
     ) -> dict[str, str]:
         """Name a complete, filtered tool set independently of database order."""
         return McpServerSetupHelper.resolve_action_names(
-            (package, action)
-            for package, action in actions
-            if (json.loads(action.options) if action.options else {}).get("kind")
-            not in ("resource", "prompt")
+            (
+                (package, action)
+                for package, action in actions
+                if (json.loads(action.options) if action.options else {}).get("kind")
+                not in ("resource", "prompt")
+            ),
+            bare_name_owners=bare_name_owners,
         )
 
     @staticmethod
     def resolve_action_names(
         actions: Iterable[tuple[Any, Any]],
+        *,
+        bare_name_owners: Mapping[str, tuple[str, str]] | None = None,
     ) -> dict[str, str]:
         """Preserve unambiguous bare names; qualify collisions deterministically."""
         tools = [(package.name, action) for package, action in actions]
         counts = Counter(action.name for _, action in tools)
-        names = {
-            action.id: action.name for _, action in tools if counts[action.name] == 1
-        }
-        used = set(names.values())
+        bare_name_owners = bare_name_owners or {}
+        names: dict[str, str] = {}
+        for package_name, action in tools:
+            owner = bare_name_owners.get(action.name)
+            if owner == (package_name, action.name) or (
+                owner is None and counts[action.name] == 1
+            ):
+                names[action.id] = action.name
+        used = set(names.values()) | bare_name_owners.keys()
         identities: set[tuple[str, str]] = set()
         for package_name, action in sorted(
             tools, key=lambda item: (item[0], item[1].name)
@@ -811,7 +823,7 @@ class McpServerSetupHelper:
             if identity in identities:
                 raise ValueError(f"duplicate tool identity: {identity!r}")
             identities.add(identity)
-            if counts[action.name] == 1:
+            if action.id in names:
                 continue
             stem = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{package_name}__{action.name}")
             name = stem

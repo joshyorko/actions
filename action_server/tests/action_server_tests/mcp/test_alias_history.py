@@ -357,11 +357,20 @@ def test_catalog_upgrade_preserves_historical_tool_authority(catalog, mode, name
     )
     assert request("tools/call", {"name": name})["content"][0]["text"] == original.id
 
+    contender = insert("new-package", name)
+    qualified = f"new-package__{name}"
+    routes.register_actions()
+    assert {tool["name"] for tool in request("tools/list")["tools"]} == (
+        BUILTIN_TOOL_NAMES | {"ordinary", qualified}
+    )
+    assert request("tools/call", {"name": name})["content"][0]["text"] == original.id
+    assert request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
+
     with db.transaction():
         db.execute("DELETE FROM action WHERE id=?", [original.id])
     routes.register_actions()
     assert {tool["name"] for tool in request("tools/list")["tools"]} == (
-        BUILTIN_TOOL_NAMES - {name} | {"ordinary"}
+        BUILTIN_TOOL_NAMES - {name} | {"ordinary", qualified}
     )
     _assert_retired(request, invoked, name)
     assert (
@@ -369,12 +378,8 @@ def test_catalog_upgrade_preserves_historical_tool_authority(catalog, mode, name
         == unrelated.id
     )
 
-    with pytest.raises(ValueError, match="reserved.*candidate"):
-        with db.transaction():
-            insert("new-package", name)
-            routes.register_actions()
     assert next(row for row in db.all(McpCatalogName) if row.id == key) == reservation
-    _assert_retired(request, invoked, name)
+    assert request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
 
 
 def test_equivalent_catalogs_ignore_unrelated_reservation_histories(monkeypatch):

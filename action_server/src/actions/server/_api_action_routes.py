@@ -309,16 +309,16 @@ class _ActionRoutes:
             actions_to_register.append((action_package, action))
 
         reserved_names = {binding.id: binding for binding in db.all(McpCatalogName)}
-        legacy_tool_names = {
-            binding.name
+        legacy_tool_owners = {
+            binding.name: (binding.package_name, binding.action_name)
             for binding in reserved_names.values()
             if binding.namespace == "tool" and binding.name in BUILTIN_TOOL_NAMES
         }
         next_mcp_server_setup_helper._catalog.discovery_tool_names = (
-            BUILTIN_TOOL_NAMES - legacy_tool_names
+            BUILTIN_TOOL_NAMES.difference(legacy_tool_owners)
         )
         tool_names = next_mcp_server_setup_helper.resolve_tool_names(
-            actions_to_register
+            actions_to_register, bare_name_owners=legacy_tool_owners
         )
         # HTTP exposes resources and prompts too; its operation namespace must
         # therefore include every admitted action, not only MCP tools.

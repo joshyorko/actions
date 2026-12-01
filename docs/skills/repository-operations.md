@@ -1516,7 +1516,8 @@ index and identifies package imports/updates; UUIDs and filesystem paths do not
 enter alias generation.
 
 Ordinary MCP names remain deterministic functions of the complete admitted
-action set. Reservation history leaves those names unchanged.
+action set and any historical reservation for one of the native discovery
+names.
 Before admission, Runtime checks durable ownership of exact public tool names,
 resource URIs, resource-template strings, and prompt names in the existing
 catalog database. Each namespace/key belongs to its original
@@ -1553,10 +1554,11 @@ paths. A call through `catalog_call` uses the same admitted callback as
 direct `tools/call`, including request headers/cookies and the normal Run path.
 New ordinary tools cannot claim the three builtin names. A datadir with a
 historical ordinary reservation suppresses the builtin at that exact name.
-The original action retains its direct tool while admitted. A retired key stays
-unavailable and its reservation survives restart. Unaffected tools and the HTTP
-catalog remain available. The MCP descriptor fingerprint includes the resulting
-native discovery inventory.
+The original action keeps its exact direct name while admitted. Other packages
+using the same name receive qualified names that remain stable when the original
+action is retired. The retired bare key stays unavailable and its reservation
+survives restart. Unaffected tools and the HTTP catalog remain available. The
+MCP descriptor fingerprint includes the resulting native discovery inventory.
 
 Qualify exact-call revision fencing by replacing an admitted callback while
 keeping the public descriptor identical. A call using the pre-reload revision
