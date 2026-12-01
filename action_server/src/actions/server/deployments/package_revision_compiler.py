@@ -1651,6 +1651,7 @@ class PinnedRccPackageBuildExecutor:
         for name in (
             "RCC_ENDPOINT_CONDA",
             "RCC_ENDPOINT_PYPI",
+            "RCC_ENDPOINT_UV_RELEASES",
             "HTTP_PROXY",
             "HTTPS_PROXY",
             "ALL_PROXY",
@@ -1666,7 +1667,7 @@ class PinnedRccPackageBuildExecutor:
         ):
             value = os.environ.get(name)
             if value:
-                if name in {"RCC_ENDPOINT_CONDA", "RCC_ENDPOINT_PYPI"}:
+                if name.startswith("RCC_ENDPOINT_"):
                     value = validate_operator_channel_endpoint(value)
                 environment[name] = value
         verify_tls = os.environ.get("CONDA_SSL_VERIFY", "").strip()

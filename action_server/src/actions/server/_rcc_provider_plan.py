@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 PROVIDER_PLAN_GUARD = "rcc-provider-plan-v1"
 _PROVIDERS = {"micromamba", "rattler", "uv-runtime", "uv", "pip"}
-_CHANNEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+_CHANNEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
 _CONDA_PIN_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)=(?P<version>[0-9]+(?:\.[0-9]+)*(?:[A-Za-z][0-9A-Za-z]*(?:[.+_-][0-9A-Za-z]+)*)?)$"
 )
@@ -96,6 +96,8 @@ def validate_provider_plan(
         or plan.get("schema-version") != 1
     ):
         raise ValueError("RCC provider plan requires rcc.schema-version: 1")
+    if {"prefix", "channels", "dev-dependencies", "rccPostInstall"} & package.keys():
+        raise ValueError("provider plans reject top-level provider configuration")
     _reject_embedded_credentials(plan)
 
     if "layers" in plan:
@@ -148,6 +150,8 @@ def validate_provider_plan(
                     "packages": packages("conda-forge"),
                 }
             )
+        if packages("pypi") and "pypi" not in managers:
+            raise ValueError("RCC shorthand PyPI dependencies require a PyPI manager")
         if "pypi" in managers:
             layers.append(
                 {
@@ -244,7 +248,37 @@ def validate_provider_plan(
                 item["channels"] = list(channels)
             normalized.append(item)
 
+        version = layer.get("version", "")
+        default_version = {
+            "micromamba": "2.10.0",
+            "rattler": "0.1.0",
+            "uv-runtime": "0.9.26",
+            "uv": "0.9.26",
+            "pip": "25.0.1",
+        }[provider]
         tool_lock = layer.get("tool-lock")
+        native_pin = layer.get("native-tool-pin")
+        if not isinstance(version, str):
+            raise ValueError("RCC provider version must be a string")
+        if version:
+            if isinstance(tool_lock, dict):
+                expected_version = tool_lock.get("version")
+            elif isinstance(native_pin, dict):
+                expected_version = native_pin.get("version")
+            elif provider == "uv" and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                expected_version = version
+            else:
+                expected_version = default_version
+            if version != expected_version:
+                raise ValueError("unsupported RCC provider version or pin conflict")
+            normalized.append(
+                {
+                    "kind": "feature",
+                    "name": provider + "-version",
+                    "constraint": "==" + version,
+                    "provider": provider,
+                }
+            )
         if tool_lock is not None:
             if provider not in {"uv-runtime", "uv"} or not isinstance(tool_lock, dict):
                 raise ValueError("RCC tool-lock is supported only as a UV lock object")

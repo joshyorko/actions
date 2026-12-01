@@ -7943,9 +7943,11 @@ or credential settings. The RCC 18.20.0 provider contract and TLS requirements
 are documented in the versioned [RCC provider guide](https://github.com/joshyorko/rcc/blob/v18.20.0/docs/package-providers.md).
 
 For each guarded template, check metadata analysis, installed `new` and
-the public `package metadata` and `package build` commands. Run the same
-manifest with a changed operator profile or local channel and compare the RCC
-specification and artifact digests. The wrapper delegates guarded reuse to RCC
+the public `package metadata` and `package build` commands. Set `ACTIONS_HOME` and `ROBOCORP_HOME` to distinct
+private directories. Change only the Conda endpoint in the Action home and
+compare the native blueprint hash and guarded artifact publication identities.
+For a cold locked-UV resolution, verify that the publish subprocess retains
+`RCC_ENDPOINT_UV_RELEASES`. The wrapper delegates guarded reuse to RCC
 so its resolver can recompute effective operator identity. Managed compilation
 stages operator inputs only for RCC dependency resolution. Read historical RCC
 receipts with their original version, and require a current preparation for a

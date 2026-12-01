@@ -323,9 +323,13 @@ def compute_source_generation(package_dir: Path) -> str:
 
 
 def _subprocess_runner(*args: str) -> tuple[int, str, str]:
+    from ._settings import get_actions_home
+
+    env = dict(os.environ, ROBOCORP_HOME=str(get_actions_home()))
     try:
         completed = subprocess.run(
             list(args),
+            env=env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
