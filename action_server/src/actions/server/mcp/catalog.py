@@ -170,7 +170,7 @@ def _schema_is_bounded(schema: dict[str, Any] | None) -> bool:
             if len(value) > MAX_SCHEMA_NODES:
                 return False
             for key, item in value.items():
-                if not isinstance(key, str):
+                if not isinstance(key, str) or re.search(r"[\ud800-\udfff]", key):
                     return False
                 size += len(key.encode("utf-8")) * 6 + 6
                 stack.append((item, depth + 1))
@@ -180,6 +180,8 @@ def _schema_is_bounded(schema: dict[str, Any] | None) -> bool:
                 return False
             stack.extend((item, depth + 1) for item in value)
         elif isinstance(value, str):
+            if re.search(r"[\ud800-\udfff]", value):
+                return False
             size += len(value.encode("utf-8")) * 6 + 2
         elif isinstance(value, (bool, int, float)):
             size += len(str(value)) + 1
@@ -380,7 +382,7 @@ class McpCatalogProjection:
                 if entry.name == literal_name
                 else self._score(entry, query_tokens)
             )
-            if score > 0 or not query_tokens:
+            if score > 0 or not literal_name:
                 ranked.append((score, entry.name, entry))
         ranked.sort(key=lambda item: (-item[0], item[1]))
         page = ranked[offset : offset + limit]
@@ -404,12 +406,12 @@ class McpCatalogProjection:
             "next_page_token": next_page_token,
             "categories": (
                 self.categories()
-                if not query_tokens and not package_filter and not category_filter
+                if not literal_name and not package_filter and not category_filter
                 else []
             ),
             "categories_truncated": (
                 self.categories_truncated()
-                if not query_tokens and not package_filter and not category_filter
+                if not literal_name and not package_filter and not category_filter
                 else False
             ),
         }

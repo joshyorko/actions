@@ -727,7 +727,8 @@ class McpServerSetupHelper:
 
     def _uses_compact_discovery(self, catalog: _McpCatalog) -> bool:
         return (
-            self.compact_discovery and catalog.discovery_tool_names == BUILTIN_TOOL_NAMES
+            self.compact_discovery
+            and catalog.discovery_tool_names == BUILTIN_TOOL_NAMES
         )
 
     def _catalog_view_revision(self, catalog: _McpCatalog) -> str:

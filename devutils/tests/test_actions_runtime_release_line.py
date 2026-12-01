@@ -50,9 +50,9 @@ def test_runtime_distribution_and_embedded_rcc_identity_are_explicit():
     ).read_text()
 
     assert pyproject["name"] == "actions-runtime"
-    assert pyproject["version"] == "1.1.2"
+    assert pyproject["version"] == "1.2.0"
     assert runtime.__version__ == pyproject["version"]
-    assert runtime.version_info == [1, 1, 2]
+    assert runtime.version_info == [1, 2, 0]
     # Candidate source advances independently of the exact published floor.
     floor = (
         ROOT / "action_server/scripts/verify_published_runtime_floor.py"
@@ -215,7 +215,7 @@ def test_native_runtime_release_notes_match_the_exact_tag_contract():
     changelog = (
         ROOT / "action_server" / "docs" / "ACTIONS_RUNTIME_CHANGELOG.md"
     ).read_text()
-    tag = "actions-runtime-1.1.2"
+    tag = "actions-runtime-1.2.0"
     headings = re.findall(r"^## (.+)$", changelog, flags=re.MULTILINE)
     release_class_start = GENERATOR.index("class ActionServerBinaryRelease")
     release_class_end = GENERATOR.index("class ActionServerRuntimeRecovery")
@@ -234,8 +234,8 @@ def test_native_runtime_release_notes_match_the_exact_tag_contract():
     assert "## 1.0.1 - 2026-09-07" in changelog
     selected_body = changelog.split(f"## {tag}\n", 1)[1].split("\n## ", 1)[0]
     assert selected_body.strip()
-    assert "Canvas" in selected_body
-    assert "SQLite and PostgreSQL" in selected_body
+    assert "catalog search" in selected_body
+    assert "RCC 18.20.0" in selected_body
     historical_body = changelog.split("## actions-runtime-1.0.4\n", 1)[1].split(
         "\n## ", 1
     )[0]

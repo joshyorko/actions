@@ -207,6 +207,24 @@ The full Core suite in the prepared Linux CPython 3.12 environment
 exited 0 with 486 passes and five skips. JUnit SHA-256
 `6abf7aac670a3b49fcaae547659590e5dad3c998b5d6080becfa82b22a9cb6bf`.
 
+The Antigravity reviewer executed Gemini 4 Neon High at `2f6df212` and
+verified the wheel and historical ownership. Its HOLD also identified stale
+HTTP auth and OpenAPI inventories, release-line metadata, template pins,
+native and watched-reload MCP test inventories, and catalog input edge cases.
+The HTTP routes are listed under the protected inventory and exercised by
+early denial. The invoice and managed audience tests confirm the discovery
+tools expose no caller-specific native capability. The follow-up also omits
+unencodable projected schemas and gives nonempty punctuation queries exact
+matching semantics. The possible RCC staging conflict was reviewed against
+the compiler lifecycle. A fresh build creates a private home; prepared
+environments skip publication and do not stage provider configuration.
+The repaired auth inventory, early-denial, OpenAPI, reload, catalog projection
+and active-contract selection passed all 92 tests (exit 0, JUnit SHA-256
+`7fcc3c0d8abb6498a58445ae66433a8cacfdbc5b0a8282a3af4cfeb1a7216143`).
+This includes clean wheel installation and both uninstall orders.
+The release-line selection passed nine tests (exit 0, JUnit SHA-256
+`5041f0f7803dca211fb56d30b9f37287321dce7c304e99cf2228fe39ce267908`).
+
 The [bounded catalog selection model](evidence/actions-runtime-agent-first-catalog-providers/catalog-selection/CatalogSelection.tla)
 uses one caller, one selection, one pending call, and two generations. Run
 `statechart CatalogSelection.tla --config <case>.cfg --out <scratch>`.

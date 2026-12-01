@@ -1583,6 +1583,10 @@ listed, so initial size depends on the retained descriptors. Resource and prompt
 read-only HTTP projection is `POST /api/catalog/v1/search` and
 `POST /api/catalog/v1/describe`; it shares the same admitted snapshot and
 requires the existing API-key/browser-session authentication when enabled.
+When changing either HTTP catalog route, run the assembled auth-route
+inventory, early-denial test, and full OpenAPI golden together. When advancing
+the Runtime version or Core floor, run the release-line and active-contract
+tests alongside the Core suite and template bundle checks.
 
 Ordinary MCP tool authors may add discovery metadata in `_meta` under
 `actions.catalog`: optional `categories`, `tags` (lists of at most 16 strings,

@@ -81,6 +81,8 @@ def _route_policy(shutdown_enabled: bool) -> dict[_RouteIdentity, str]:
     )
     add(
         "protected-api",
+        _identity("APIRoute", "/api/catalog/v1/search", "POST"),
+        _identity("APIRoute", "/api/catalog/v1/describe", "POST"),
         _identity("APIRoute", "/api/runs", "GET"),
         _identity("APIRoute", "/api/runs/summary", "GET"),
         _identity("APIRoute", "/api/runs/{run_id}", "GET"),

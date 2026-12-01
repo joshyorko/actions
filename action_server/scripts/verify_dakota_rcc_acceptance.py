@@ -1089,7 +1089,9 @@ def _verify_rcc(
 ) -> tuple[str, str]:
     rcc_value = source_env.get("ACTIONS_RUNTIME_RCC_BINARY")
     if not rcc_value:
-            raise RuntimeError(f"ACTIONS_RUNTIME_RCC_BINARY must name pinned RCC {RCC_VERSION}")
+        raise RuntimeError(
+            f"ACTIONS_RUNTIME_RCC_BINARY must name pinned RCC {RCC_VERSION}"
+        )
     rcc = Path(rcc_value).expanduser().resolve()
     if not rcc.is_file() or not os.access(rcc, os.X_OK):
         raise RuntimeError("the pinned RCC executable is unavailable")

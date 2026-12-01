@@ -88,7 +88,24 @@ def test_projection_searches_admitted_tools_with_categories_and_bounded_fuzzy_ma
     assert projection.search("CAFÉ lookup")["results"][0]["name"] == "café_lookup"
     assert projection.search("private admin action")["results"] == []
     assert projection.search("unrelated noise term")["results"] == []
+    assert projection.search("!!!")["results"] == []
+    assert projection.search("!!!")["categories"] == []
     assert projection.categories()[0] == {"name": "Recruiting", "count": 1}
+
+
+def test_projection_omits_non_utf8_schema():
+    from actions.server.mcp.catalog import McpCatalogProjection
+
+    tool, info = _entry("schema")
+    tool.input_schema["properties"]["job_title"]["description"] = "bad\ud800"
+    tool.output_schema["properties"]["bad\ud800"] = {"type": "string"}
+    projection = McpCatalogProjection.from_admitted_tools(
+        [(tool, info)], revision="rev"
+    )
+    entry = projection.search("schema")["results"][0]
+    assert not entry["input_schema_available"]
+    assert not entry["output_schema_available"]
+    assert not entry["catalog_callable"]
 
 
 def test_projection_describe_is_exact_revision_bound_and_metadata_is_bounded():

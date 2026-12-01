@@ -32,7 +32,7 @@ PATH_VALUES = {
     "trigger_id": "owned-trigger",
 }
 REQUEST_BODY = b'{"probe":"owned-auth-fixture"}'
-EXPECTED_GUARDED_METHODS = 58
+EXPECTED_GUARDED_METHODS = 60
 
 
 def _concrete_path(path: str) -> str:
