@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import sqlite3
 import stat
 import subprocess
@@ -55,6 +56,8 @@ def test_published_artifact_details_preserves_one_rcc_identity_pair(tmp_path: Pa
         pytest.skip("set ACTIONS_REAL_RCC_ARTIFACT_TEST=1 for RCC publication proof")
 
     from actions.server import _rcc_runtime_adapter
+    from actions.server._download_rcc import RCC_VERSION
+    from actions.server._rcc_platform import expected_sha256, rcc_asset_name
     from actions.server._rcc_runtime_adapter import publish_artifact_details
 
     rcc_value = os.environ.get("ACTIONS_RUNTIME_RCC_BINARY")
@@ -62,13 +65,13 @@ def test_published_artifact_details_preserves_one_rcc_identity_pair(tmp_path: Pa
         pytest.fail("ACTIONS_RUNTIME_RCC_BINARY is required for RCC publication proof")
     rcc_binary = Path(rcc_value).resolve(strict=True)
     rcc_sha256 = hashlib.sha256(rcc_binary.read_bytes()).hexdigest()
-    assert (
-        rcc_sha256 == "ea8dc96e66d7a81536b03a344b4eaf44bbd94122585954e70290bd466f5de4b6"
+    assert rcc_sha256 == expected_sha256(
+        RCC_VERSION, rcc_asset_name(sys.platform, platform.machine())
     )
     rcc_version = subprocess.run(
         [str(rcc_binary), "--version"], capture_output=True, text=True, check=True
     ).stdout.strip()
-    assert rcc_version == "v18.20.0"
+    assert rcc_version == f"v{RCC_VERSION}"
 
     package_dir = tmp_path / "minimal-package"
     package_dir.mkdir(mode=0o700)
@@ -195,19 +198,22 @@ def test_staged_package_executes_in_managed_rcc_runtime(tmp_path: Path, monkeypa
     if os.environ.get("ACTIONS_REAL_RCC_ARTIFACT_TEST") != "1":
         pytest.skip("set ACTIONS_REAL_RCC_ARTIFACT_TEST=1 for staged RCC proof")
 
+    from actions.server._download_rcc import RCC_VERSION
+    from actions.server._rcc_platform import expected_sha256, rcc_asset_name
+
     rcc_binary_value = os.environ.get("ACTIONS_RUNTIME_RCC_BINARY")
     if not rcc_binary_value:
         pytest.fail("ACTIONS_RUNTIME_RCC_BINARY is required for staged RCC proof")
     rcc_binary = Path(rcc_binary_value).resolve(strict=True)
     assert rcc_binary.is_file()
     rcc_sha256 = hashlib.sha256(rcc_binary.read_bytes()).hexdigest()
-    assert (
-        rcc_sha256 == "ea8dc96e66d7a81536b03a344b4eaf44bbd94122585954e70290bd466f5de4b6"
+    assert rcc_sha256 == expected_sha256(
+        RCC_VERSION, rcc_asset_name(sys.platform, platform.machine())
     )
     rcc_version = subprocess.run(
         [str(rcc_binary), "--version"], capture_output=True, text=True, check=True
     ).stdout.strip()
-    assert rcc_version == "v18.20.0"
+    assert rcc_version == f"v{RCC_VERSION}"
 
     # The acceptance process owns both homes. Never inherit or mutate another
     # task's RCC cache, even when this test is run outside the hosted workflow.

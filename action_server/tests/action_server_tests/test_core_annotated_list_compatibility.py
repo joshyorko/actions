@@ -19,7 +19,7 @@ def test_runtime_discovers_and_invokes_annotated_list_of_models(
         "from actions import action\n"
         "\n"
         "class EvidenceSource(BaseModel):\n"
-        "    reference: str\n"
+        "    reference: str = Field(alias='ref')\n"
         "    content: str\n"
         "\n"
         "@action\n"

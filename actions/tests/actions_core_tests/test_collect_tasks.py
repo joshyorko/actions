@@ -261,7 +261,9 @@ def test_annotated_models_enforce_bounds_and_use_current_model_identity():
 
     pm = PluginManager()
     for field_name in ("first", "second"):
-        row = create_model("Row", __module__="billing", **{field_name: (str, ...)})
+        row = create_model(
+            "Row", __module__="billing", **{field_name: (str, Field(alias="input"))}
+        )
 
         def run(
             sources: Annotated[list[row], Field(min_length=1, max_length=100)],

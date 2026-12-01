@@ -2842,6 +2842,11 @@ focused and package gates after the ordinary merge.
 
 ### Actions Runtime RCC profiles
 
+Qualify artifact-mode Actions with distinct `ACTIONS_HOME`, `ROBOTS_HOME`
+and parent `ROBOCORP_HOME`. Verify that publish, acquire, metadata discovery,
+and worker execution all select the Actions home. Record the selected home for
+each phase without retaining environment contents.
+
 Actions and Robots profile operations must use their existing distinct RCC
 instances: `ACTIONS_HOME`/`~/.actions` and `ROBOTS_HOME`/`~/.robots` are passed
 as the selected subprocess `ROBOCORP_HOME` (Windows defaults are the matching

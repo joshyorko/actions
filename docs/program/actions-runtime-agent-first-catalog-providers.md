@@ -7,7 +7,7 @@ Draft [PR #372](https://github.com/joshyorko/actions/pull/372) targets
 `1d62ce94c84124c519d953fead431f7c0a56ca7e`. Owner approval remains required
 for merge and publication.
 
-2026-12-01. GitHub `community` and the initial clean integration checkout both point to `cd5615d913772afea518f0a13ed0593cde284147` (tree `b9144d63348b6098b1585b6869e97c4a2201a5d1`). Integration branch `release/agent-first-catalog-providers` is local. The remote series has no matching branch or open PR. The required destination is one draft PR targeting `community`.
+2026-12-01. At dispatch, GitHub `community` and the initial clean integration checkout both pointed to `cd5615d913772afea518f0a13ed0593cde284147` (tree `b9144d63348b6098b1585b6869e97c4a2201a5d1`). The branch was local and no matching PR existed at that checkpoint.
 
 All five implementation worktrees start from that commit. T3 reports Codex `gpt-6-luna` with `reasoningEffort=high` for each dispatch. Each works locally. The coordinator owns all integration, shared version metadata, dependency locks, and PR writes. Review each immutable lane diff before cherry-picking. Reconcile shared CLI, settings, release receipts and guide hunks on the integration branch.
 
@@ -15,7 +15,7 @@ All five implementation worktrees start from that commit. T3 reports Codex `gpt-
 
 | Lane | Owned boundary | T3 task ID | Status | Local commit |
 |---|---|---|---|---|
-| [#370](https://github.com/joshyorko/actions/issues/370) | RCC pin, adapters, provider manifests and templates | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-370` | Reviewed, recheck fixes verified and integrated. Rattler cold run blocked. | `ec0ccbef956ccaa72d30b38f985bf91ff9f1d78e` |
+| [#370](https://github.com/joshyorko/actions/issues/370) | RCC pin, adapters, provider manifests and templates | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-370` | Integrated after review. Public Linux cold and warm template checks passed. Private-channel and platform qualification remain open. | `ec0ccbef956ccaa72d30b38f985bf91ff9f1d78e` |
 | [#371](https://github.com/joshyorko/actions/issues/371) | MCP/HTTP catalog and exact dispatch | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-371` | Reviewed, recheck fixes verified and integrated. | `bb7716756d4b5ada1099f7431aed5fb77904295b` |
 | [#359](https://github.com/joshyorko/actions/issues/359) | RCC profile wrapper and env CLI | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-359` | Independently reviewed, Unicode repair verified and integrated. | `8641234495ac04777cc28b200aaf6587047f548d` |
 | [#362](https://github.com/joshyorko/actions/issues/362) | Worker lifecycle and timeout settings/start CLI | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-362` | Independently cleared and integrated. | `f2e55b7b56ab60ab212ae60bbe84cb5f9d3e1101` |
@@ -31,12 +31,12 @@ The overlapping template work in [#357](https://github.com/joshyorko/actions/iss
 | Runtime version | PASS (selection) | 1.2.0 is valid for the current stable-version parser and is unused. GitHub release/tag and PyPI version endpoints returned 404. The candidate manifest, module, verifier, changelog and invoice example use 1.2.0. Validate this metadata with the integrated suites. |
 | Core dependency and release order | PASS (source and local wheel) | Core 1.1.1 fixes the reproduced nested discovery failure. Runtime now requires 1.1.1 and the directory-source lock binds it. Publish and verify Core first through its authorized workflow before official Runtime preparation. Registry and final candidate acceptance remain pending. |
 | RCC official assets | PARTIAL | GitHub release API lists stable RCC 18.20.0 and its asset digests. Published index bytes match SHA-256 `c0dac21c482c63e0fc8e1cc02bcce967d17643c364bfa3aad71744250708688b` and list the five supported RCC targets under `tested`. Local Linux x64 bytes match `b771816ae1f051528867ea4f9ee4fbdc1f47220203b79f083e7b7dc2e22fb72b`. Build provenance, remaining assets and installed candidate checks are pending #370. |
-| Focused regressions and independent lane review | NOT TESTED | Exact lane SHA, commands and exit statuses on receipt. |
-| Whole-branch Astra 6.2 High review and bounded verification | NOT TESTED | Review the integrated head and retain reproducible negative controls. See the existing model baseline below. |
-| Source suites, SQLite/PostgreSQL, Canvas, managed Work Items | NOT TESTED | Run repository release gates in bounded sequence. |
-| Installed candidate wheel, native, platform/ARM64 and ABI | NOT TESTED | Record exact Runtime/Core/RCC versions, artifact hashes, test logs and missed platform cells. |
-| Templates, user docs and changelog | NOT TESTED | Qualify generated projects and consistency of release metadata. |
-| Hosted CI | NOT TESTED | Link each required check to the exact draft head and run attempt. |
+| Focused regressions and independent lane review | PASS | See the lane and integrated receipts below. |
+| Whole-branch Astra 6.2 High review and bounded verification | PASS | Review and bounded models completed. Focused tests and isolated real Linux RCC rollback verify the follow-up fixes. |
+| Source suites, SQLite/PostgreSQL, Canvas, managed Work Items | PARTIAL | Combined Linux selection passed at `8eb30213`. SQLite replay, Canvas audience and managed Work Items admission tests passed. PostgreSQL and live deployment acceptance remain open. |
+| Installed candidate wheel, native, platform/ARM64 and ABI | PARTIAL | Installed Linux x64 CPython 3.12 smoke passed with the candidate Core wheel and prepared dependencies. Frozen Runtime, Windows/macOS, ARM64 and ABI matrix remain open. |
+| Templates, user docs and changelog | PARTIAL | Generated provider templates passed Linux source metadata and package build. The Core generated docs check passed. Private channels and cross-platform generation remain open. |
+| Hosted CI | PENDING | The initial Python 3.10 Core docs failure was repaired. Follow the check jobs associated with PR #372's current head. |
 | Merge, tags, publication and deployment | OWNER APPROVAL REQUIRED | Separate approval. Keep the official protected workflow contract. |
 
 For each evidence-producing run record its exact source/head, command, exit status, runtime identity, skips and artifact SHA-256. Preserve failed or blocked gates alongside successful checks. Add each lane's canonical documentation receipt here when integrating it.
@@ -112,6 +112,60 @@ and pinning the categorized showcase to published Core 1.1.0, the release with
 `05b2bc5449da6b02e7940d70d4ffabc2b064b7674b1c997b1aff903213063eeb`.
 Hosted Core Python 3.10 rejected hand-edited generated API docs. The catalog
 example now lives in the authored Runtime guide.
+
+At pushed head `8eb30213cc6e0250857b071125ab5aa7bc127b53`, the combined
+Linux selection passed 481 tests, skipped 27 and deselected 4 (exit 0,
+JUnit SHA-256 `03a84879f5963e2964d9bd360d3fa2a8fee7c0cb49c397b46222550985e88d5c`).
+Both templates passed the public Linux source `package build` path.
+Rattler/UV ZIP SHA-256 `f080c9356a9553d46f33f4826570df315575838dda527ff2d0c927c437a5b353`.
+UV-native ZIP SHA-256 `37314d47c4f3d4e0940a90dde1f5c5238ee1cba7b722dfa903412cf0ef0927cd`.
+The Core `invoke docs --check` gate also passed locally.
+
+Whole-branch Astra review of `1d62ce94c84124c519d953fead431f7c0a56ca7e`
+reported two functional findings. During artifact import and worker launch
+Runtime could inherit the parent RCC home. Core rejected a nested Pydantic
+field name that discovery advertised when that field had an alias. The
+coordinator reproduced the alias failure through Runtime and applied the
+Actions-home binding and nested-name fix. The Core and Runtime focused reruns
+passed 21 and 93 tests respectively. The rebuilt Core 1.1.1 wheel SHA-256 is
+`09a387b2ee64539f08c6c8a04644e84662dd696ac7f13771586248823b02ce46`.
+The Core and Runtime JUnit SHA-256 values are
+`418e4608244bf7dbf7402b69bfaebd8701650f990af44ea07ae421db6fa3a64a`
+and `f08263f5a548e518233cad390d9f8aad50af4bfd108ef1deff9205c626a745d5`.
+
+On the source follow-up to `8eb30213`, the pinned Poetry 2.1.1 command
+`poetry build --format wheel --output <owned>` in `action_server/` exited
+0. The CPython 3.12 Linux x64 Runtime 1.2.0 wheel SHA-256 was
+`abbc2407d206d299e38f636b255d3971dd69199936de17177de55a91685dd680`.
+Installing it with `python -m pip install --no-deps --target <owned> <wheel>`
+reused the prepared dependencies and rebuilt local Core 1.1.1.
+The installed RCC binary reported 18.20.0 and matched the official Linux x64
+digest above. Installed `action-server version` and
+`action-server new list-templates --json` exited 0. With inherited proxy
+variables unset for loopback, the installed-wheel pytest selection
+`test_core_annotated_list_compatibility.py test_catalog_projection.py` exited
+0 (12 passed, JUnit SHA-256
+`2308f04b53afd0792233202aeadbc3688e306471d9e3dcb3adc6cb1f1f15c912`).
+The earlier local-provider artifact vertical exited 1 during acquisition
+because RCC rejected the trust attachment. The isolated provider replay used
+official RCC 18.20.0 with distinct Actions, Robots and parent RCC homes.
+`python -m pytest -o addopts= -q tests/action_server_tests/test_current_candidate_import_rollback.py::test_current_candidate_failed_reload_keeps_last_good_action_usable`
+passed in 36.95 seconds (exit 0). Publish, acquire and all nine discovery and
+worker `exec` launches selected the Actions home. The last good action ran
+after a rejected reload, the repaired action ran, and the server exited
+naturally after shutdown. JUnit SHA-256
+`003c4d2df9a2b6e7951f45ba7494b77970c941b6b7d7312f4ec51eab6c895796`.
+Lifecycle receipt SHA-256
+`134f0d8bdbc6396926cbd9b4b7077cbaca516358299cb0c177c35d8b918871b0`.
+
+The [bounded catalog selection model](evidence/actions-runtime-agent-first-catalog-providers/catalog-selection/CatalogSelection.tla)
+uses one caller, one selection, one pending call, and two generations. Run
+`statechart CatalogSelection.tla --config <case>.cfg --out <scratch>`.
+TLC checked 11 distinct states in the positive configuration (exit 0).
+The stale-selection, direct-only, and replacement negative controls each
+exited 1 with the expected invariant violation. Model coverage concerns call
+admission and captured generation. Runtime tests separately cover callback
+replacement, actual authentication, and schema projection.
 
 Worker recheck `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-362-recheck-f2e55b7b` independently cleared both findings with five focused tests. Coordinator verified ten cases after the fixes (JUnit SHA-256 `c8316b3aee6d63f0d8b45d286e0c0f40ae864cd8d610b209a6a473c3334f7c77`). Integration commits are `f88a175fbd7a1ea55d6e0177c29a30086b927e15` and `5c9f9abd907cb90453672a656155ce22e05781de`. Installed managed-worker exit and real Windows restart remain pending.
 

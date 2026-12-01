@@ -322,10 +322,16 @@ def compute_source_generation(package_dir: Path) -> str:
     return digest.hexdigest()
 
 
-def _subprocess_runner(*args: str) -> tuple[int, str, str]:
+def bind_actions_rcc_home(env: dict[str, str]) -> None:
+    """Set the same RCC home for Action artifact preparation and execution."""
     from ._settings import get_actions_home
 
-    env = dict(os.environ, ROBOCORP_HOME=str(get_actions_home()))
+    env["ROBOCORP_HOME"] = str(get_actions_home())
+
+
+def _subprocess_runner(*args: str) -> tuple[int, str, str]:
+    env = os.environ.copy()
+    bind_actions_rcc_home(env)
     try:
         completed = subprocess.run(
             list(args),

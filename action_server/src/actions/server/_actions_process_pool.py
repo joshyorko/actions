@@ -141,6 +141,7 @@ class ProcessHandle:
         from ._preload_actions.preload_actions_streams import JsonRpcStreamReaderThread
         from ._rcc_runtime_adapter import (
             RccProcessHandle,
+            bind_actions_rcc_home,
             build_exec_command,
             get_rcc_location,
             load_descriptor,
@@ -173,6 +174,8 @@ class ProcessHandle:
         env = {key: value for key, value in persisted_env.items() if key != "runtime"}
         _add_preload_actions_dir_to_env_pythonpath(env)
         env = build_python_launch_env(env)
+        if runtime_descriptor is not None:
+            bind_actions_rcc_home(env)
         # Shouldn't be there, but just making sure... if it is it can
         # affect how the logs are generated and if wrong the logs would
         # also be wrong.

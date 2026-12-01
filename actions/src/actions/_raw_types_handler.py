@@ -17,5 +17,7 @@ class _RawTypesHandler:
         return replace_refs(schema)["properties"]["value"]
 
     def model_validate(self, value, **kwargs):
+        # Discovery emits field names, including names on nested models.
+        kwargs.setdefault("by_name", True)
         model = self._model.model_validate({"value": value}, **kwargs)
         return getattr(model, "value")
