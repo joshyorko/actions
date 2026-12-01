@@ -650,6 +650,41 @@ def _create_parser():
         help="Cleans up caches from tools used to build the environment (such as micromamba, pip and uv).",
     )
 
+    profile_parser = env_subparser.add_parser(
+        "profile",
+        help="Inspect or manage the RCC profile for the Actions or Robots home.",
+    )
+    profile_subparser = profile_parser.add_subparsers(
+        dest="env_profile_command", required=True
+    )
+
+    profile_status = profile_subparser.add_parser(
+        "status", help="Show the selected RCC home and safe profile settings."
+    )
+    profile_status.add_argument(
+        "--target", choices=("actions", "robots"), required=True
+    )
+    profile_status.add_argument("--json", action="store_true")
+
+    profile_import = profile_subparser.add_parser(
+        "import", help="Import a profile into one selected RCC home."
+    )
+    profile_import.add_argument(
+        "--target", choices=("actions", "robots"), required=True
+    )
+    profile_import.add_argument("--filename", required=True, metavar="PATH")
+    profile_import.add_argument(
+        "--switch", action="store_true", help="Activate this profile after import."
+    )
+
+    profile_switch = profile_subparser.add_parser(
+        "switch", help="Activate a named profile in one selected RCC home."
+    )
+    profile_switch.add_argument(
+        "--target", choices=("actions", "robots"), required=True
+    )
+    profile_switch.add_argument("--name", required=True, metavar="PROFILE")
+
     _add_cloud_command(command_subparser, defaults)
     _add_oauth2_command(command_subparser, defaults)
     _add_devenv_command(command_subparser, defaults)
@@ -981,7 +1016,7 @@ def _main_retcode(
     try:
         # Initialize both RCC instances with separate homes to avoid holotree lock contention
         with initialize_rcc_actions(rcc_location, actions_home) as rcc:
-            with initialize_rcc_robots(rcc_location, robots_home):
+            with initialize_rcc_robots(rcc_location, robots_home) as robots_rcc:
                 if command == "package":
                     from actions.server.package._package_build_cli import (
                         handle_package_command,
@@ -992,7 +1027,7 @@ def _main_retcode(
                 if command == "env":
                     from actions.server.env import handle_env_command
 
-                    return handle_env_command(base_args, rcc)
+                    return handle_env_command(base_args, rcc, robots_rcc)
 
                 if command == "cloud":
                     from actions.server._actions_cloud import handle_cloud_command

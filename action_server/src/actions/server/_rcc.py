@@ -1,13 +1,17 @@
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
 from typing import Dict, Iterator, List, Optional, Tuple
+
+import yaml
 
 from actions.server._protocols import ActionResult, RCCActionResult, Sentinel
 from actions.server._robo_utils.constants import NULL
@@ -17,6 +21,21 @@ log = logging.getLogger(__name__)
 
 RCC_CLOUD_ROBOT_MUTEX_NAME = "rcc_cloud_activity"
 RCC_CREDENTIALS_MUTEX_NAME = "rcc_credentials"
+_PROFILE_NAME = re.compile(r"[^\W_][\w. -]{0,127}")
+_MAX_PROFILE_BYTES = 8 * 1024 * 1024
+_CERTIFICATE_FAILURE_MARKERS = (
+    "certificate",
+    "cert_verify_failed",
+    "ssl error",
+    "schannel",
+    "revocation",
+    "crypt_e_no_revocation_check",
+)
+
+
+def _is_certificate_failure(message: str) -> bool:
+    normalized = message.casefold()
+    return any(marker in normalized for marker in _CERTIFICATE_FAILURE_MARKERS)
 
 
 class EnvInfo(object):
@@ -31,9 +50,15 @@ def as_str(s) -> str:
 
 
 class Rcc(object):
-    def __init__(self, rcc_location: Path, rcc_home: Optional[Path]):
+    def __init__(
+        self,
+        rcc_location: Path,
+        rcc_home: Optional[Path],
+        profile_target: Optional[str] = None,
+    ):
         self._rcc_location = rcc_location
         self.rcc_home = rcc_home
+        self.profile_target = profile_target
         self.config_location = os.environ.get(
             "S4_ACTION_SERVER_RCC_CONFIG_LOCATION", ""
         )
@@ -85,6 +110,7 @@ class Rcc(object):
         stderr=Sentinel.SENTINEL,
         show_interactive_output: bool = False,
         hide_in_log: Optional[str] = None,
+        log_output: bool = True,
     ) -> RCCActionResult:
         """
         Returns an ActionResult where the result is the stdout of the executed command.
@@ -195,9 +221,10 @@ class Rcc(object):
 
         output = boutput.decode("utf-8", "replace")
 
-        do_log_as_info = (
-            log_errors and logging.root.level < logging.INFO
-        ) or logging.root.level <= logging.DEBUG
+        do_log_as_info = log_output and (
+            (log_errors and logging.root.level < logging.INFO)
+            or logging.root.level <= logging.DEBUG
+        )
 
         if do_log_as_info:
             elapsed = time.monotonic() - curtime
@@ -324,6 +351,19 @@ class Rcc(object):
 
             if not msg:
                 msg = "<unknown reason>"
+            if self.profile_target and _is_certificate_failure(msg):
+                msg += (
+                    "\n\nRCC certificate or revocation failure detected. "
+                    "Inspect the profile used by this Runtime target with:\n"
+                    "action-server env profile status --target "
+                    f"{self.profile_target} --json\n"
+                    f"Effective RCC home: {self.rcc_home}\n"
+                    "Import an approved corporate profile into this same home with:\n"
+                    "action-server env profile import --target "
+                    f"{self.profile_target} --filename approved-profile.yaml --switch\n"
+                    "Use an approved profile with certificate verification enabled; "
+                    "do not disable verification as a workaround."
+                )
             log.critical(msg)
             action_result: ActionResult[EnvInfo] = ActionResult(False, msg, None)
             return action_result
@@ -410,6 +450,137 @@ class Rcc(object):
         args = ["config", "settings", "--json"]
         return self._run_rcc(args)
 
+    def get_profile_status(self) -> ActionResult[dict[str, object]]:
+        """Return a credential-free projection of the active RCC profile."""
+        profile_result = self._run_rcc(
+            ["configuration", "switch", "--json"],
+            log_errors=False,
+            log_output=False,
+        )
+        settings_result = self._run_rcc(
+            ["config", "settings", "--json"],
+            log_errors=False,
+            log_output=False,
+        )
+        version_result = self._run_rcc(
+            ["--version"], log_errors=False, log_output=False
+        )
+        if (
+            not profile_result.success
+            or not settings_result.success
+            or not version_result.success
+        ):
+            return ActionResult(
+                False,
+                "Unable to inspect the selected RCC profile. Check the selected home "
+                "and RCC installation.",
+            )
+
+        try:
+            profile_data = json.loads(profile_result.result or "")
+            settings = json.loads(settings_result.result or "")
+            if not isinstance(profile_data, dict) or not isinstance(settings, dict):
+                raise ValueError("unexpected RCC settings shape")
+            current = profile_data.get("current")
+            certificates = settings.get("certificates")
+            if not isinstance(certificates, dict):
+                raise ValueError("unexpected RCC certificate settings")
+            verify_ssl = certificates["verify-ssl"]
+            ssl_no_revoke = certificates["ssl-no-revoke"]
+            version = (version_result.result or "").strip()
+            if (
+                not isinstance(current, str)
+                or not isinstance(verify_ssl, bool)
+                or not isinstance(ssl_no_revoke, bool)
+                or not version
+            ):
+                raise ValueError("unexpected RCC settings shape")
+        except (KeyError, TypeError, ValueError):
+            return ActionResult(
+                False,
+                "RCC returned an unsupported profile status. Verify the bundled RCC version.",
+            )
+
+        return ActionResult(
+            True,
+            result={
+                "rcc_home": str(self.rcc_home) if self.rcc_home else None,
+                "rcc_executable": str(self._rcc_location),
+                "rcc_version": version,
+                "active_profile": current,
+                "verify_ssl": verify_ssl,
+                "ssl_no_revoke": ssl_no_revoke,
+            },
+        )
+
+    def import_profile(self, filename: Path, *, switch: bool) -> ActionResult[None]:
+        """Import a profile into this RCC home without activating by default."""
+        try:
+            with filename.open("rb") as profile_file:
+                contents = profile_file.read(_MAX_PROFILE_BYTES + 1)
+            if len(contents) > _MAX_PROFILE_BYTES:
+                raise ValueError
+            profile = yaml.compose(contents, Loader=yaml.SafeLoader)
+            if not isinstance(profile, yaml.MappingNode):
+                raise ValueError
+            names = []
+            for key, value in profile.value:
+                if (
+                    not isinstance(key, yaml.ScalarNode)
+                    or key.tag != "tag:yaml.org,2002:str"
+                ):
+                    raise ValueError
+                if key.value == "name":
+                    names.append(value)
+            if (
+                len(names) != 1
+                or not isinstance(names[0], yaml.ScalarNode)
+                or names[0].tag != "tag:yaml.org,2002:str"
+                or not _PROFILE_NAME.fullmatch(names[0].value)
+            ):
+                raise ValueError
+        except (OSError, ValueError, yaml.YAMLError):
+            return ActionResult(
+                False,
+                "Unable to read the RCC profile. Use an RCC profile YAML with one "
+                "valid top-level name and a size of at most 8 MiB.",
+            )
+
+        # Import the same bytes examined above. RCC derives a filename from the
+        # profile name and expands environment variables in that path.
+        try:
+            with tempfile.TemporaryDirectory(prefix="actions-rcc-profile-") as snapshot:
+                staged_profile = Path(snapshot) / "profile.yaml"
+                staged_profile.write_bytes(contents)
+                args = ["configuration", "import", "--filename", str(staged_profile)]
+                if switch:
+                    args.append("--switch")
+                result = self._run_rcc(args, log_errors=False, log_output=False)
+        except OSError:
+            return ActionResult(False, "Unable to stage the RCC profile for import.")
+        if not result.success:
+            return ActionResult(
+                False,
+                "RCC profile import failed. Check the approved profile file and selected home.",
+            )
+        return ActionResult(True)
+
+    def switch_profile(self, name: str) -> ActionResult[None]:
+        """Activate a named profile only within this RCC home."""
+        if not _PROFILE_NAME.fullmatch(name):
+            return ActionResult(False, "Invalid RCC profile name.")
+        result = self._run_rcc(
+            ["configuration", "switch", "--profile", name],
+            log_errors=False,
+            log_output=False,
+        )
+        if not result.success:
+            return ActionResult(
+                False,
+                "RCC profile switch failed. Inspect available profiles in the selected home.",
+            )
+        return ActionResult(True)
+
 
 # Separate RCC instances for actions and robots to avoid holotree lock contention
 _rcc_actions: Optional["Rcc"] = None
@@ -428,7 +599,7 @@ def initialize_rcc_actions(rcc_location: Path, actions_home: Path) -> Iterator[R
         yield _rcc_actions
         return
 
-    rcc = Rcc(rcc_location, actions_home)
+    rcc = Rcc(rcc_location, actions_home, profile_target="actions")
     _rcc_actions = rcc
     try:
         yield rcc
@@ -448,7 +619,7 @@ def initialize_rcc_robots(rcc_location: Path, robots_home: Path) -> Iterator[Rcc
         yield _rcc_robots
         return
 
-    rcc = Rcc(rcc_location, robots_home)
+    rcc = Rcc(rcc_location, robots_home, profile_target="robots")
     _rcc_robots = rcc
     try:
         yield rcc

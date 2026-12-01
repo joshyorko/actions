@@ -2790,6 +2790,26 @@ focused and package gates after the ordinary merge.
 
 ## RCC Developer Toolkit
 
+### Actions Runtime RCC profiles
+
+Actions and Robots profile operations must use their existing distinct RCC
+instances: `ACTIONS_HOME`/`~/.actions` and `ROBOTS_HOME`/`~/.robots` are passed
+as the selected subprocess `ROBOCORP_HOME` (Windows defaults are the matching
+`%LOCALAPPDATA%` subdirectories). Keep profile import and activation scoped to
+one explicit `--target`. The command `action-server env profile status --target TARGET --json`
+reads the active profile with `configuration switch --json` and the
+effective certificate booleans from `config settings --json`; only an
+allowlisted projection is printed because the settings response can contain
+proxy and certificate bundle details. Import omits RCC's `--switch` unless the
+operator explicitly requests activation. Validate the unique top-level profile
+name before delegating, because RCC derives an environment-expanded filename
+from the name and accepts a missing name as empty. Import the checked bytes
+through a private temporary file so the validated input and native import agree.
+Certificate-related environment
+build errors should direct operators to inspect and import an approved profile
+in the failing target's home; preserve verification rather than recommending
+cache deletion or disabling TLS.
+
 The Ubuntu24 invoice CI lane uses primary RCC18.19.8 and runs `InvoiceQueryTest` with BROWSER, WORKER,
 GENERATED and EFFECTS enabled. This is the existing strict combined acceptance:
 real DuckDB/owned PostgreSQL queries, renderer and approval, claimed installed

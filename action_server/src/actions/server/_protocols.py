@@ -138,7 +138,13 @@ class ArgumentsNamespaceNewTemplates(ArgumentsNamespace):
 
 class ArgumentsNamespaceEnv(ArgumentsNamespace):
     command: Literal["env"]
-    env_command: Literal["clean-tools-caches"]
+    env_command: Literal["clean-tools-caches", "profile"]
+    env_profile_command: Literal["status", "import", "switch"]
+    target: Literal["actions", "robots"]
+    json: bool
+    filename: str
+    switch: bool
+    name: str
 
 
 class ArgumentsNamespaceDownloadRcc(ArgumentsNamespace):
