@@ -142,6 +142,55 @@ def test_rattler_native_tool_pin_requires_protocol_1():
         validate_provider_plan(package)
 
 
+def test_shorthand_requires_the_owner_manager():
+    package = {
+        "spec-version": "v2",
+        "dependencies": "rcc-provider-plan-v1",
+        "rcc": {
+            "schema-version": 1,
+            "package-managers": {"pypi": "uv-runtime"},
+            "dependencies": {"pypi": ["python=3.12.15"]},
+        },
+    }
+    with pytest.raises(ValueError, match="requires a Conda manager"):
+        validate_provider_plan(package)
+
+
+def test_uv_layer_version_must_match_inherited_runtime_lock():
+    downstream = {
+        "provider": "uv",
+        "version": "0.9.25",
+        "packages": ["python-dateutil==1!2.9.0.post0"],
+    }
+    package = {
+        "spec-version": "v2",
+        "dependencies": "rcc-provider-plan-v1",
+        "rcc": {
+            "schema-version": 1,
+            "layers": [
+                {
+                    "provider": "uv-runtime",
+                    "packages": ["python=3.12.15"],
+                    "tool-lock": {
+                        "version": "0.9.26",
+                        "target": "linux_amd64",
+                        "archiveSHA256": "a" * 64,
+                        "binarySHA256": "b" * 64,
+                    },
+                },
+                downstream,
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match="pin conflict"):
+        validate_provider_plan(package)
+    downstream["version"] = "0.9.26"
+    assert any(
+        item["constraint"] == "==1!2.9.0.post0"
+        for item in validate_provider_plan(package)
+    )
+
+
 @pytest.mark.parametrize("template", ["uv-native", "rattler-uv"])
 def test_embedded_provider_template_passes_package_metadata_preflight(template):
     from pathlib import Path
@@ -159,9 +208,12 @@ def test_embedded_provider_template_passes_package_metadata_preflight(template):
 
     repo = Path(__file__).resolve().parents[3]
     path = repo / "templates" / template / "package.yaml"
+    contents = path.read_text(encoding="utf-8").replace(
+        "actions-core==1.1.0", "actions-core==1.1.0, python-dateutil==1!2.9.0.post0"
+    )
     for analyzer in (CommonAnalyzer, VendoredAnalyzer):
         issues = analyzer(
-            path.read_text(encoding="utf-8"),
+            contents,
             str(path),
             create_dummy_conda_cloud(),
             create_dummy_pypi_cloud(),

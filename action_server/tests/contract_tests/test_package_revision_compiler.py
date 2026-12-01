@@ -170,6 +170,22 @@ def test_source_snapshot_digest_is_order_independent_and_idempotent() -> None:
     ]
 
 
+def test_managed_compiler_rejects_guarded_development_dependencies():
+    entries = _generated_action_entries()
+    entries[0] = _entry(
+        "package.yaml",
+        b"spec-version: v2\nname: fixture\ndescription: fixture\n"
+        b"dependencies: rcc-provider-plan-v1\n"
+        b"rcc:\n  schema-version: 1\n"
+        b"  package-managers: {conda: uv-runtime, pypi: uv}\n"
+        b"  dependencies: {conda-forge: [python=3.12.11], pypi: [example==1.0]}\n"
+        b"  dev-dependencies: {pypi: [pytest==8.4.0]}\n",
+    )
+    snapshot = snapshot_source_entries(entries, protected_input_names=["package.yaml"])
+    with pytest.raises(ValueError, match="reject development dependencies"):
+        _validate_package_inputs(snapshot)
+
+
 def test_managed_compiler_retains_guarded_provider_plan_identity():
     provider_package = (
         b"spec-version: v2\n"

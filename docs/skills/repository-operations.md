@@ -7995,7 +7995,9 @@ environment fingerprint includes the `rcc` section, while legacy mapping
 fingerprints remain based on their existing fields. Managed compilation
 admits exact-pin UV-native, micromamba and Rattler plans, records provider and
 channel identity, and rejects unconfigured feature fields. Verify that an exact
-PyPI post-release pin such as `python-dateutil==2.9.0.post0` passes preflight.
+PyPI post-release pin such as `python-dateutil==1!2.9.0.post0` passes both
+metadata analyzers. Shorthand requires an interpreter-owning Conda manager.
+A downstream UV version must match its inherited runtime lock.
 The first layer must pin the interpreter. A later PyPI package named `python`
 is an ordinary requirement. Named channels
 resolve through RCC operator configuration; package files do not supply trust

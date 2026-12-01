@@ -1016,7 +1016,10 @@ def _validate_package_inputs(
     if provider_plan:
         from actions.server._rcc_provider_plan import validate_provider_plan
 
-        return validate_provider_plan(package)
+        requirements = validate_provider_plan(package)
+        if "dev-dependencies" in package["rcc"]:
+            raise ValueError("managed RCC builds reject development dependencies")
+        return requirements
     if (
         "rcc" in package
         or not isinstance(dependencies, dict)

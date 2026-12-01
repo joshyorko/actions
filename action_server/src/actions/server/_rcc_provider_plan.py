@@ -151,15 +151,17 @@ def validate_provider_plan(
                 raise ValueError("RCC provider dependencies must be lists")
             return runtime + development if devenv else runtime
 
-        layers = []
-        if "conda" in managers:
-            layers.append(
-                {
-                    "provider": managers["conda"],
-                    "channels": channels,
-                    "packages": packages("conda-forge"),
-                }
+        if "conda" not in managers:
+            raise ValueError(
+                "RCC shorthand requires a Conda manager for its first layer"
             )
+        layers = [
+            {
+                "provider": managers["conda"],
+                "channels": channels,
+                "packages": packages("conda-forge"),
+            }
+        ]
         if packages("pypi") and "pypi" not in managers:
             raise ValueError("RCC shorthand PyPI dependencies require a PyPI manager")
         if "pypi" in managers:
@@ -169,12 +171,10 @@ def validate_provider_plan(
                     "packages": packages("pypi"),
                 }
             )
-        if not layers:
-            raise ValueError("RCC provider shorthand must select a package manager")
-
     normalized: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     python_provider = False
+    uv_runtime_lock_version: str | None = None
     for index, layer in enumerate(layers):
         if not isinstance(layer, dict) or set(layer) - {
             "provider",
@@ -276,6 +276,8 @@ def validate_provider_plan(
         if version:
             if isinstance(tool_lock, dict):
                 expected_version = tool_lock.get("version")
+            elif provider == "uv" and uv_runtime_lock_version is not None:
+                expected_version = uv_runtime_lock_version
             elif isinstance(native_pin, dict):
                 expected_version = native_pin.get("version")
             elif provider == "uv" and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -315,6 +317,8 @@ def validate_provider_plan(
                 raise ValueError("RCC tool-lock must be JSON data") from exc
             if len(encoded_lock.encode("utf-8")) > 64 * 1024:
                 raise ValueError("RCC tool-lock exceeds its size limit")
+            if provider == "uv-runtime":
+                uv_runtime_lock_version = tool_lock["version"]
             normalized.append(
                 {
                     "kind": "feature",

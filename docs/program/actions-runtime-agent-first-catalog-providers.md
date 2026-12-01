@@ -229,6 +229,13 @@ interpreter pin. The pip and UV post-release cases failed before repair.
 The provider, template and active-contract selection passed 126 tests with
 one skip and one deselection (exit 0, JUnit SHA-256
 `f8736d4586564699fa7b3b60d0f99eb915bb92f01055b00c5e4fbc92230f8cb6`).
+The Astra re-review of `883fbbc7` verified those cases and found metadata,
+shorthand and inherited-lock parity gaps. The next repair covers epoch pins in
+both metadata analyzers, a required shorthand owner, downstream UV version
+conflicts, and managed shorthand development-dependency rejection. In
+`action_server/`, the provider, package conversion, templates and compiler
+selection passed 85 tests with one skip (exit 0, JUnit SHA-256
+`dba049834a45818367e0ba44a75c891b3bdbbd125939a3700252bed9baa8cc73`).
 The release-line selection passed nine tests (exit 0, JUnit SHA-256
 `5041f0f7803dca211fb56d30b9f37287321dce7c304e99cf2228fe39ce267908`).
 

@@ -484,9 +484,9 @@ class PackageYamlAnalyzer(BaseAnalyzer):
             for requirement in requirements:
                 kind = requirement["kind"]
                 if kind == "python-package":
-                    self._pip_deps.add_dep(
-                        requirement["name"]
-                        + requirement["constraint"].removeprefix("="),
+                    self._pip_deps.add_exact_pin(
+                        requirement["name"],
+                        requirement["constraint"].removeprefix("=="),
                         location,
                     )
                 elif (
