@@ -79,6 +79,7 @@ class _McpCatalog:
     prompts: list[Prompt]
     prompt_name_to_action_info: dict[str, ActionInfo]
     resource_routing_history: tuple[ResourceRoutingProjection, ...] = ()
+    discovery_tool_names: frozenset[str] = BUILTIN_TOOL_NAMES
     invocation_generation: str = field(default_factory=lambda: uuid4().hex, init=False)
 
 
@@ -256,7 +257,7 @@ class McpServerSetupHelper:
             ):
                 raise MCPError(-32603, "Managed Work Items tools unavailable")
             tools.extend(managed_tools)
-        if self.compact_discovery:
+        if self._uses_compact_discovery(catalog):
             native_names = (
                 {"capability_invoke"} if self._task_adapter is not None else set()
             )
@@ -276,17 +277,17 @@ class McpServerSetupHelper:
                 for tool in tools
                 if tool.name in native_names or not projection.can_call(tool.name)
             ]
-        tools.extend(self._catalog_discovery_tools())
+        tools.extend(self._catalog_discovery_tools(catalog.discovery_tool_names))
         return ListToolsResult(tools=tools, **self._catalog_result_metadata(catalog))
 
     async def _call_tool(self, ctx: Any, params: Any):
-        if params.name in BUILTIN_TOOL_NAMES:
+        catalog = self._catalog
+        if params.name in catalog.discovery_tool_names:
             arguments = params.arguments or {}
             if not isinstance(arguments, dict):
                 raise MCPError(
                     INVALID_PARAMS, "Catalog tool arguments must be an object"
                 )
-            catalog = self._catalog
             projection = self._catalog_projection(catalog)
             try:
                 if params.name == "catalog_search":
@@ -315,7 +316,7 @@ class McpServerSetupHelper:
                         }
                     elif not isinstance(name, str):
                         raise ValueError("name must be one exact admitted tool name")
-                    elif name in BUILTIN_TOOL_NAMES:
+                    elif name in catalog.discovery_tool_names:
                         raise ValueError("catalog tools cannot call catalog tools")
                     elif not projection.contains(name):
                         result = {
@@ -467,7 +468,7 @@ class McpServerSetupHelper:
         return projection
 
     @staticmethod
-    def _catalog_discovery_tools() -> list[Tool]:
+    def _catalog_discovery_tools(names: frozenset[str]) -> list[Tool]:
         schemas = {
             "catalog_search": {
                 "type": "object",
@@ -532,7 +533,7 @@ class McpServerSetupHelper:
                     open_world_hint=name == "catalog_call",
                 ),
             )
-            for name in sorted(BUILTIN_TOOL_NAMES)
+            for name in sorted(names)
         ]
 
     async def _list_resources(self, _ctx: Any, _params: Any) -> ListResourcesResult:
@@ -699,6 +700,7 @@ class McpServerSetupHelper:
     @staticmethod
     def _catalog_revision(catalog: _McpCatalog) -> str:
         catalog_contents = {
+            "discoveryTools": sorted(catalog.discovery_tool_names),
             "prompts": [
                 item.model_dump(by_alias=True, mode="json", exclude_none=True)
                 for item in sorted(catalog.prompts, key=lambda item: item.name)
@@ -723,9 +725,14 @@ class McpServerSetupHelper:
         canonical = json.dumps(catalog_contents, sort_keys=True, separators=(",", ":"))
         return sha256(canonical.encode("utf-8")).hexdigest()
 
+    def _uses_compact_discovery(self, catalog: _McpCatalog) -> bool:
+        return (
+            self.compact_discovery and catalog.discovery_tool_names == BUILTIN_TOOL_NAMES
+        )
+
     def _catalog_view_revision(self, catalog: _McpCatalog) -> str:
         revision = self._bound_catalog_revision(catalog)
-        if self.compact_discovery:
+        if self._uses_compact_discovery(catalog):
             return sha256(
                 (revision + ":actions.compact-catalog/v1").encode()
             ).hexdigest()
@@ -845,7 +852,7 @@ class McpServerSetupHelper:
         kind = options.get("kind", "action")
         if (
             kind not in ("resource", "prompt")
-            and (tool_name or action.name) in BUILTIN_TOOL_NAMES
+            and (tool_name or action.name) in catalog.discovery_tool_names
         ):
             raise ValueError("reserved MCP catalog discovery tool name")
         if self._canvas_foundry is not None:

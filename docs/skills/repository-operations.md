@@ -1515,8 +1515,8 @@ and independent of database order. `ActionPackage.name` has a database unique
 index and identifies package imports/updates; UUIDs and filesystem paths do not
 enter alias generation.
 
-MCP names remain deterministic functions of the complete admitted action set;
-reservation history never changes an advertised alias or descriptor fingerprint.
+Ordinary MCP names remain deterministic functions of the complete admitted
+action set. Reservation history leaves those names unchanged.
 Before admission, Runtime checks durable ownership of exact public tool names,
 resource URIs, resource-template strings, and prompt names in the existing
 catalog database. Each namespace/key belongs to its original
@@ -1551,9 +1551,12 @@ builtins read only ordinary admitted MCP tools. MCP App tools with a `ui`
 association, Canvas, Task, and managed Work Items stay on their native direct
 paths. A call through `catalog_call` uses the same admitted callback as
 direct `tools/call`, including request headers/cookies and the normal Run path.
-The three builtin names are reserved from active ordinary tools and checked
-against existing `mcp_catalog_name` history so a retired tool name is never
-reassigned to a discovery builtin.
+New ordinary tools cannot claim the three builtin names. A datadir with a
+historical ordinary reservation suppresses the builtin at that exact name.
+The original action retains its direct tool while admitted. A retired key stays
+unavailable and its reservation survives restart. Unaffected tools and the HTTP
+catalog remain available. The MCP descriptor fingerprint includes the resulting
+native discovery inventory.
 
 Qualify exact-call revision fencing by replacing an admitted callback while
 keeping the public descriptor identical. A call using the pre-reload revision
@@ -1563,8 +1566,10 @@ requiring native tool approval remain directly listed in compact mode, as do
 MCP Apps and managed tools; compact size depends on those retained tools.
 
 The default `--mcp-catalog-mode full` keeps direct tools visible and adds the
-three discovery tools. `--mcp-catalog-mode compact` hides ordinary tools eligible
-for `catalog_call`. Direct-only Actions, MCP Apps, and native tools remain
+available discovery tools. `--mcp-catalog-mode compact` hides ordinary tools
+eligible for `catalog_call` when all three discovery tools are available.
+If a historical reservation suppresses any builtin, compact mode lists every
+direct tool. Direct-only Actions, MCP Apps, and native tools remain
 listed, so initial size depends on the retained descriptors. Resource and prompt inventories are unchanged. The authenticated
 read-only HTTP projection is `POST /api/catalog/v1/search` and
 `POST /api/catalog/v1/describe`; it shares the same admitted snapshot and

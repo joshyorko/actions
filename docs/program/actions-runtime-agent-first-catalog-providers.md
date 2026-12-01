@@ -157,6 +157,17 @@ naturally after shutdown. JUnit SHA-256
 `003c4d2df9a2b6e7951f45ba7494b77970c941b6b7d7312f4ec51eab6c895796`.
 Lifecycle receipt SHA-256
 `134f0d8bdbc6396926cbd9b4b7077cbaca516358299cb0c177c35d8b918871b0`.
+That receipt records a dirty producer based on `8eb30213`. The exact clean
+candidate and installed wheel require their own rollback receipt.
+
+An Astra re-review of `e7e41f9b8c7e9b101415d9ab9e3c57c1d22911dc` cleared the
+RCC-home and nested-field defects. It found that datadirs with an existing
+ordinary reservation for a new catalog builtin could fail to start. The
+follow-up preserves the historical owner, suppresses the conflicting builtin,
+and keeps the direct inventory available. The six upgrade regression cases
+failed at the reviewed head and passed with the repair. The combined alias
+history, projection and repeated-directory CLI tests exited 0 (43 passed,
+JUnit SHA-256 `14e1155eb6a41b8a39cc822281c2ed0a6b25337388e634d30d748ec0cb33c7b8`).
 
 The [bounded catalog selection model](evidence/actions-runtime-agent-first-catalog-providers/catalog-selection/CatalogSelection.tla)
 uses one caller, one selection, one pending call, and two generations. Run

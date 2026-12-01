@@ -309,17 +309,14 @@ class _ActionRoutes:
             actions_to_register.append((action_package, action))
 
         reserved_names = {binding.id: binding for binding in db.all(McpCatalogName)}
-        for builtin_name in BUILTIN_TOOL_NAMES:
-            encoded_key = json.dumps(["tool", builtin_name]).encode("utf-8")
-            key = sha256(b"actions.mcp.catalog-key.v1\0" + encoded_key).hexdigest()
-            previous = reserved_names.get(key)
-            if previous is not None:
-                raise ValueError(
-                    f"MCP tool key {builtin_name!r} is reserved for "
-                    f"{(previous.package_name, previous.action_name)!r}; "
-                    "it cannot be assigned to a native catalog tool. Rename the "
-                    "conflicting action or public key before retrying admission."
-                )
+        legacy_tool_names = {
+            binding.name
+            for binding in reserved_names.values()
+            if binding.namespace == "tool" and binding.name in BUILTIN_TOOL_NAMES
+        }
+        next_mcp_server_setup_helper._catalog.discovery_tool_names = (
+            BUILTIN_TOOL_NAMES - legacy_tool_names
+        )
         tool_names = next_mcp_server_setup_helper.resolve_tool_names(
             actions_to_register
         )

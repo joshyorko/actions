@@ -17,6 +17,8 @@ Release candidate. Qualification is in progress.
 - Add native catalog search, exact descriptions, and generation-bound calls
   for explicitly read-only, non-destructive tools. Compact listing is opt-in
   and retains direct-only actions, MCP Apps, and native managed tools.
+  Upgrades preserve historical tool reservations and keep direct tools visible
+  if a reservation suppresses one of the new discovery tools.
 - Add `env profile` status, import, and switch commands for the separate
   Actions and Robots RCC homes. Keep certificate verification enabled and
   restore the previous profile files if a Runtime profile operation fails.

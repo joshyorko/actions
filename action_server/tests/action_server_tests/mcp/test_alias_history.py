@@ -329,20 +329,52 @@ def test_alias_ownership_survives_restart_and_action_uuid_change(tmp_path, monke
         assert [tool.name for tool in helper._tools] == ["do_it"]
 
 
-def test_native_catalog_builtin_does_not_reassign_a_retired_tool_name(catalog):
+@pytest.mark.parametrize("mode", ["full", "compact"])
+@pytest.mark.parametrize("name", ["catalog_search", "catalog_describe", "catalog_call"])
+def test_catalog_upgrade_preserves_historical_tool_authority(catalog, mode, name):
     from hashlib import sha256
 
     from actions.server._models import McpCatalogName
+    from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
 
-    db, routes, _request, _invoked, _insert = catalog
-    name = "catalog_search"
+    db, routes, request, invoked, insert = catalog
+    routes.mcp_server_setup_helper.compact_discovery = mode == "compact"
     key = sha256(
         b"actions.mcp.catalog-key.v1\0" + json.dumps(["tool", name]).encode("utf-8")
     ).hexdigest()
+    original = insert("old-package", name)
+    unrelated = insert(
+        "other-package",
+        "ordinary",
+        options={"read_only_hint": True, "destructive_hint": False},
+    )
+    reservation = McpCatalogName(key, "tool", name, "old-package", name)
     with db.transaction():
-        db.insert(McpCatalogName(key, "tool", name, "old-package", "old-action"))
-    with pytest.raises(ValueError, match="cannot be assigned to a native catalog tool"):
-        routes.prepare_actions()
+        db.insert(reservation)
+    routes.register_actions()
+    assert {tool["name"] for tool in request("tools/list")["tools"]} == (
+        BUILTIN_TOOL_NAMES | {"ordinary"}
+    )
+    assert request("tools/call", {"name": name})["content"][0]["text"] == original.id
+
+    with db.transaction():
+        db.execute("DELETE FROM action WHERE id=?", [original.id])
+    routes.register_actions()
+    assert {tool["name"] for tool in request("tools/list")["tools"]} == (
+        BUILTIN_TOOL_NAMES - {name} | {"ordinary"}
+    )
+    _assert_retired(request, invoked, name)
+    assert (
+        request("tools/call", {"name": "ordinary"})["content"][0]["text"]
+        == unrelated.id
+    )
+
+    with pytest.raises(ValueError, match="reserved.*candidate"):
+        with db.transaction():
+            insert("new-package", name)
+            routes.register_actions()
+    assert next(row for row in db.all(McpCatalogName) if row.id == key) == reservation
+    _assert_retired(request, invoked, name)
 
 
 def test_equivalent_catalogs_ignore_unrelated_reservation_histories(monkeypatch):
