@@ -2,7 +2,7 @@
 
 [[package]]
 name = "actions-core"
-version = "1.1.0"
+version = "1.1.1"
 description = "Actions Core"
 optional = false
 python-versions = "^3.10"
@@ -4021,4 +4021,4 @@ data-duckdb = ["duckdb"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14"
-content-hash = "b2493436d434e00046af5fbb2527c11a226aae4dc270cf000dda1a5f456c8aa8"
+content-hash = "037659092c98d8efd52fbda24a943a17dd52440148f67e34104c9a88a5f848e5"
