@@ -99,6 +99,56 @@ def test_list_tasks_api(datadir, tmpdir, data_regression) -> None:
     check(result)
 
 
+def test_list_tasks_api_resolves_annotated_list_model_schema(tmp_path) -> None:
+    action_file = tmp_path / "schema_actions.py"
+    action_file.write_text(
+        "from typing import Annotated\n"
+        "from pydantic import BaseModel, Field\n"
+        "from actions import action\n"
+        "\n"
+        "class EvidenceSource(BaseModel):\n"
+        "    reference: str\n"
+        "    content: str\n"
+        "\n"
+        "@action\n"
+        "def create_bundle(\n"
+        "    sources: Annotated[list[EvidenceSource], Field(min_length=1, max_length=100)]\n"
+        ") -> str:\n"
+        "    return str(len(sources))\n",
+        encoding="utf-8",
+    )
+
+    result = actions_run(
+        ["list", str(action_file), "--skip-lint"],
+        returncode=0,
+        cwd=str(tmp_path),
+    )
+
+    discovered = json.loads(result.stdout.decode("utf-8"))
+    assert len(discovered) == 1
+    assert discovered[0]["input_schema"] == {
+        "properties": {
+            "sources": {
+                "items": {
+                    "properties": {
+                        "reference": {"title": "Reference", "type": "string"},
+                        "content": {"title": "Content", "type": "string"},
+                    },
+                    "required": ["reference", "content"],
+                    "title": "EvidenceSource",
+                    "type": "object",
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "title": "Sources",
+                "type": "array",
+            }
+        },
+        "required": ["sources"],
+        "type": "object",
+    }
+
+
 def test_provide_output_in_stdout(datadir, tmpdir) -> None:
     from actions._logging import verify_log_messages_from_decoded_str
 

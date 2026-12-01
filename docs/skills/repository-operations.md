@@ -614,6 +614,17 @@ Later source-only APIs, including the newer MCP `meta=` surface, are not covered
 by this Core 1.0.2 publication; promote them through a separately versioned and
 verified Core release before raising a Runtime floor to consume them.
 
+For a raw annotated collection of Pydantic models, keep the generated wrapper
+schema intact while resolving `$ref` values, then select the parameter schema;
+selecting the property first discards sibling `$defs` needed by nested list
+items. Generate action input schemas with `get_type_hints(...,
+include_extras=True)` so `Annotated` field constraints remain visible. Cover both
+the Core `actions list` discovery result and Action Server package
+synchronization plus MCP invocation. Core and Runtime publish through separate
+workflows, and the Runtime lock may hold a specific Core version: publish and
+verify the Core artifact before updating and validating the Runtime consumer
+floor and lock.
+
 Runtime-executed Action Server test packages must likewise pin the published
 `actions-core=1.0.2` wheel. The Runtime worker imports `EPManagedParameters`,
 `ManagedParameters`, and `PluginManager` from `actions.server_integration`.

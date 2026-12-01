@@ -273,7 +273,7 @@ class Action:
 
         sig = inspect.signature(self.method)
         method_name = self.method.__code__.co_name
-        type_hints = get_type_hints(self.method)
+        type_hints = get_type_hints(self.method, include_extras=True)
 
         param_name_to_description: dict[
             str, str

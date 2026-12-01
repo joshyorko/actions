@@ -5,6 +5,12 @@ class _RawTypesHandler:
 
     def model_json_schema(self, **kwargs):
         ret = self.pydantic_class.model_json_schema(**kwargs)
+        # Resolve refs while their definitions are still in the schema document.
+        # Returning only the property first leaves nested model refs pointing at
+        # a `$defs` object that is no longer available to the caller.
+        from actions._remove_refs import replace_refs
+
+        ret = replace_refs(ret)
         return ret["properties"][self.param_name]
 
     def model_validate(self, value, **kwargs):
