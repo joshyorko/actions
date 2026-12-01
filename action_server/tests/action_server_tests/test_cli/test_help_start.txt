@@ -8,6 +8,7 @@ usage: action-server start [-h] [-a ADDRESS] [-p PORT] [--expose]
                            [--max-processes MAX_PROCESSES] [--reuse-processes]
                            [--worker-startup-timeout SECONDS]
                            [--full-openapi-spec] [--auto-reload]
+                           [--mcp-catalog-mode {full,compact}]
                            [--parent-pid PARENT_PID] [--https]
                            [--ssl-self-signed] [--ssl-keyfile [PATH]]
                            [--ssl-certfile [PATH]] [--oauth2-settings [PATH]]
@@ -78,6 +79,10 @@ options:
                         OpenAPI specification.
   --auto-reload         When specified changes to Action Packages will be
                         automatically picked up by the Action Server.
+  --mcp-catalog-mode {full,compact}
+                        Use the full MCP tool listing by default, or opt in to
+                        compact discovery with catalog search/describe/call
+                        for ordinary Actions.
   --parent-pid PARENT_PID
                         The parent pid for the action server (when the parent
                         pid exits, the action server will automatically exit).

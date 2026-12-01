@@ -157,8 +157,8 @@ Actions never translates the guard back into `conda-forge`.
 
 The selectable `uv-native` and `rattler-uv` templates show these two paths.
 Use `uv-native` when the environment needs only Python and PyPI packages. The
-Rattler template's `approved-default` channel is an operator alias; replace it
-with a configured name before building.
+Rattler template defaults to the named `conda-forge` channel. To use a private
+mirror, select an operator-configured channel name and endpoint.
 
 See also:
 

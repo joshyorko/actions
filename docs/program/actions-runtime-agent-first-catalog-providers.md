@@ -2,6 +2,11 @@
 
 ## Checkpoint
 
+Draft [PR #372](https://github.com/joshyorko/actions/pull/372) targets
+`community`. Its initial five-lane head was
+`1d62ce94c84124c519d953fead431f7c0a56ca7e`. Owner approval remains required
+for merge and publication.
+
 2026-12-01. GitHub `community` and the initial clean integration checkout both point to `cd5615d913772afea518f0a13ed0593cde284147` (tree `b9144d63348b6098b1585b6869e97c4a2201a5d1`). Integration branch `release/agent-first-catalog-providers` is local. The remote series has no matching branch or open PR. The required destination is one draft PR targeting `community`.
 
 All five implementation worktrees start from that commit. T3 reports Codex `gpt-6-luna` with `reasoningEffort=high` for each dispatch. Each works locally. The coordinator owns all integration, shared version metadata, dependency locks, and PR writes. Review each immutable lane diff before cherry-picking. Reconcile shared CLI, settings, release receipts and guide hunks on the integration branch.
@@ -83,6 +88,7 @@ The model bounds are one Run/Work Item, two worker identities, and two Attempt/c
 - Review task `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-370-review-466e1475`. Cold provider execution and installed/platform qualification remain pending.
 - Recheck `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-370-recheck-5466129e` verified guarded metadata admission and historical version handling. The coordinator then corrected the Actions-home authority, UV mirror forwarding, and native schema discrepancies. Final Runtime provider/adapter/compiler selection exited 0 (142 passed, 2 skipped, JUnit SHA-256 `4ab96558cd8fa53015f53cfeb1058b44a179c3663db3956191d07ec3cd13c333`). Integrated as `1b39293631245aa306f7900e2ca04c941b746f13`, `15a4552f78a973eaec3c48d6d208a39697e0aaa8`, `f95aa71a2019fff272198315d662c66a9d634219`, and `ce38885b8286630bbe7494e05570fe45f9cd41fa`.
 - Real Linux source CLI `package metadata` passed for UV-native with official RCC 18.20.0 after correcting the generated Action docstring (JSON SHA-256 `43fb874b709a2fe8bd6b18508c44314321b7e7bc212047926e63620c5e4a6aa1`). The Rattler/UV public metadata command exited 1 during native environment creation. RCC withheld helper details. Record this as BLOCKED pending a successful native fixture with an approved channel. Installed build, rollback replay and platform receipts remain pending.
+- Rattler/UV public `package metadata` passed after the selectable template changed to the existing `conda-forge` channel. Cold creation used RCC 18.20.0 and discovered the typed echo action. Metadata SHA-256 `345ae098b20232a9ad6fb1c4fd114dcb24e395c49542441ed2a570de16d71c54`. A private-channel and installed build remain separate gates.
 
 ## Catalog lane evidence
 
@@ -96,6 +102,16 @@ The model bounds are one Run/Work Item, two worker identities, and two Attempt/c
 - #365 Core CLI discovery failed on baseline as expected with `JsonRefError`. In `actions/`, `python -m pytest -o addopts= -q tests/actions_core_tests/test_collect_tasks.py` passed 9 tests (JUnit SHA-256 `3aae151c7cafdd000e8179e7a6b940baa224c14b6cd86fc91acf2ea470137823`). The Core candidate wheel from `poetry build --format wheel` had SHA-256 `65ea23b5a28f6aacf4efeb6009d99fd80867e692a21c67d0d7e6e20dbb89c3cf`. With that wheel installed, Runtime source discovery, MCP invocation and HTTP validation passed via `python -m pytest -o addopts= -q tests/action_server_tests/test_core_annotated_list_compatibility.py` (JUnit SHA-256 `3082b17f29edd500c218ed00f05ed780a18c14818965cb2b2814d7fc25ec9379`). The original integration fixture used the MCP wire field instead of the pinned SDK field and was corrected. The Runtime environment was restored after the run. This was a disposable Core build with temporary 1.1.0 metadata. Final dependency, managed package, published version and Pydantic floor acceptance remain pending. Review task `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-365-review-d14c3a7b` is running.
 
 ## Documentation receipts
+
+The first combined Linux run at `1d62ce94c84124c519d953fead431f7c0a56ca7e`
+exited 1 (477 passed, 4 failed, 27 skipped, 4 deselected). The four targeted
+rechecks passed after refreshing the start-help snapshot and alias expectations,
+generating the local OAuth2 module via `python scripts/build_oauth2_config.py`,
+and pinning the categorized showcase to published Core 1.1.0, the release with
+`@tool(meta=...)` support. Targeted JUnit SHA-256
+`05b2bc5449da6b02e7940d70d4ffabc2b064b7674b1c997b1aff903213063eeb`.
+Hosted Core Python 3.10 rejected hand-edited generated API docs. The catalog
+example now lives in the authored Runtime guide.
 
 Worker recheck `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-362-recheck-f2e55b7b` independently cleared both findings with five focused tests. Coordinator verified ten cases after the fixes (JUnit SHA-256 `c8316b3aee6d63f0d8b45d286e0c0f40ae864cd8d610b209a6a473c3334f7c77`). Integration commits are `f88a175fbd7a1ea55d6e0177c29a30086b927e15` and `5c9f9abd907cb90453672a656155ce22e05781de`. Installed managed-worker exit and real Windows restart remain pending.
 
