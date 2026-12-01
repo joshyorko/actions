@@ -221,7 +221,7 @@ def test_release_pr_descriptor_probe_is_isolated_and_explicit() -> None:
     checkout, install, probe, receipt = job["steps"]
     assert checkout["with"]["persist-credentials"] is False
     assert (
-        "0a13e78201a71c1bbc19a2ee8ccc86dd60a67ec4ffa8cd3a9a8f254d148849ee"
+        "b771816ae1f051528867ea4f9ee4fbdc1f47220203b79f083e7b7dc2e22fb72b"
         in install["run"]
     )
     assert probe["env"]["ACTIONS_REAL_RCC_FD_TEST"] == "1"

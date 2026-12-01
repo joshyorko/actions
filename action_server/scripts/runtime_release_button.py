@@ -700,8 +700,8 @@ def prepare(args):
             verified = verify_evidence(
                 selected,
                 consumer,
-                "18.19.12",
-                "e161f9d750776c376ef19ba15676b166447bc12096d208de2ecbbe51899cb1d2",
+                "18.20.0",
+                "e76be5c1aeb6b060da698c08ac4dad1e42abec5eb5593eba6b535c7fabbd8406",
                 proof["source_sha"],
             )
             require(

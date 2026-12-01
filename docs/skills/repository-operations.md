@@ -7,7 +7,7 @@ Doctor before any package test runs. Do not override
 `ACTIONS_TOOLKIT_EXPECTED_RCC_VERSION` to hide that mismatch.
 The developer gateway pin is independent of the Runtime's bundled RCC pin.
 Verify a bundled binary's version before reusing it for toolkit tasks; the
-Runtime candidate now bundles `18.19.12`, which must not be used to bypass the
+Runtime candidate now bundles `18.20.0`, which must not be used to bypass the
 outer gateway's `18.19.8` check. Keep a verified `18.19.8` developer binary or use
 the repository launcher rather than downgrading the workstation installation.
 
@@ -7838,7 +7838,7 @@ The standalone Easy Apply Dockerfile consumes legacy native Action Server
 `action-server-v1.2.2` (`action-server-linux64`), whose tagged downloader pins RCC
 `18.16.0`. This is distinct from `actions-runtime` `1.1.1`, whose build and
 runtime downloaders at that published tag pin RCC `18.19.8`. This source
-candidate pins the official RCC `18.19.12` release. Use the maintained Runtime path for new
+candidate pins the official RCC `18.20.0` release. Use the maintained Runtime path for new
 Linux ARM64 qualification; a legacy x64 executable is not an ARM64 candidate.
 Source references: [legacy downloader](https://github.com/joshyorko/actions/blob/action-server-v1.2.2/action_server/src/sema4ai/action_server/_download_rcc.py),
 [Runtime downloader](https://github.com/joshyorko/actions/blob/actions-runtime-1.1.1/action_server/src/actions/server/_download_rcc.py).
@@ -7846,21 +7846,21 @@ Source references: [legacy downloader](https://github.com/joshyorko/actions/blob
 `action_server/src/actions/server/_rcc_platform.py` is the dependency-free
 architecture contract used by both the Poetry build hook and runtime startup.
 Linux `aarch64`/`arm64` selects `rcc-linuxarm64`; x86-64 selects `rcc-linux64`.
-Unknown architectures fail closed. The ARM64 checksum table now admits only
-official RCC `18.19.12`, SHA256
-`e161f9d750776c376ef19ba15676b166447bc12096d208de2ecbbe51899cb1d2`.
+Unknown architectures fail closed. The checksum table admits only the exact
+official RCC `18.20.0` asset digests for Linux x64/ARM64, Windows x64, and macOS
+x64/ARM64. GitHub Releases API digest and size evidence is retained in
+[`release-assets.json`](../program/evidence/rcc-v18.20.0/release-assets.json).
 RCC `18.19.8` still has no approved ARM64 entry. Startup rejects unapproved
-versions and mismatched cached bytes before execution, and the
-PyInstaller spec validates RCC before collecting it. ARM64 validation requires
-both the pinned SHA256 and little-endian AArch64 ELF64 header. Failed downloads
-must not replace the previous binary.
+versions and mismatched cached bytes before execution, and the PyInstaller spec
+validates RCC before collecting it. ARM64 validation also requires a
+little-endian AArch64 ELF64 header. Failed downloads must not replace the
+previous binary.
 
-Before enabling a production ARM64 pin, obtain the newly published official
-`joshyorko/rcc` release, its `rcc-linuxarm64` asset, published checksum and
-source-bound preparation/manifest/native receipt trust metadata. Verify they
-identify the same committed source and exact bytes. Review and pin that digest
-in the contract, then update all relevant version/package-data pins together.
-Do not populate the table from an unreleased build or substitute the x64 asset.
+Before claiming native ARM64 compatibility, verify downloaded asset bytes,
+their version output, wheel contents and execution on an ARM64 host. The
+release API digest table identifies the official candidate bytes but does not
+replace those consumer checks. Do not populate the table from an unreleased
+build or substitute the x64 asset.
 Release workflows currently ship Linux x64, Windows x64 and macOS ARM64; this
 preparation does not add Linux ARM64 to their publication inventory. Native
 PyInstaller builds must run on ARM64; existing cibuildwheel selectors also need
@@ -7906,7 +7906,7 @@ The [portable verification receipt](../program/evidence/linux-arm64-runtime-2026
 separates recovered interpreter/PATH setup failures from the final full portable
 gate and explicitly retains skipped-service uncertainty.
 
-## Official RCC 18.19.12 provenance boundary
+## Historical RCC 18.19.12 provenance boundary
 
 The [preserved release receipt](../program/evidence/rcc-v18.19.12/official-release-receipt.json)
 and exact `verification.tar.gz` bundle bind the public stable tag to source
@@ -7924,9 +7924,23 @@ do not claim those raw reports are replayable. Recoverable hosted qualification
 is separate evidence. This retention defect is not erased by a downstream
 smoke, and a passing downstream smoke does not establish deployment acceptance.
 
-Current execution gates and generated package data follow `18.19.12` together.
-Read compatibility for immutable `18.19.8` metadata remains explicit; it does
-not authorize executing the older RCC binary as the current primary.
+This receipt records the prior Runtime pin and remains historical evidence.
+Current execution gates and generated package data follow `18.20.0`; metadata
+read compatibility for immutable `18.19.12`, `18.19.8`, `18.19.7`, and
+`18.19.3` does not authorize executing those older RCC binaries as the current
+primary.
+
+RCC v18.20.0 provider plans are enabled only by the scalar
+`dependencies: rcc-provider-plan-v1` guard and `rcc.schema-version: 1`.
+Actions passes a valid provider plan through unchanged to RCC; converting it
+to a legacy Conda mapping loses provider and channel identity. The Runtime
+environment fingerprint includes the `rcc` section, while legacy mapping
+fingerprints remain based on their existing fields. Managed compilation
+admits exact-pin UV-native, micromamba and Rattler plans, records provider and
+channel identity, and rejects unconfigured feature fields. Named channels
+resolve through RCC operator configuration; package files do not supply trust
+or credential settings. The RCC 18.20.0 provider contract and TLS requirements
+are documented in the versioned [RCC provider guide](https://github.com/joshyorko/rcc/blob/v18.20.0/docs/package-providers.md).
 
 The existing internal-child/descriptor qualification helpers and invoice bundled-binary
 checksum follow the Runtime pin; the outer developer matrix remains `18.19.8`.

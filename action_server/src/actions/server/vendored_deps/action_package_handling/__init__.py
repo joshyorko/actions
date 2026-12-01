@@ -286,6 +286,8 @@ def create_hash(contents: str) -> str:
 def create_conda_contents_from_package_yaml_contents(
     package_yaml: Path, package_yaml_contents: dict
 ) -> dict:
+    from actions.server._rcc_provider_plan import is_provider_plan, validate_provider_plan
+
     from ..termcolors import bold_yellow
 
     def _get_in_dict(
@@ -322,6 +324,15 @@ def create_conda_contents_from_package_yaml_contents(
         raise ActionPackageError(
             f"Dict not found as top-level element (in {package_yaml})."
         )
+
+    if is_provider_plan(package_yaml_contents):
+        try:
+            validate_provider_plan(package_yaml_contents)
+        except ValueError as exc:
+            raise ActionPackageError(f"Invalid RCC provider plan: {exc}") from exc
+        # RCC consumes the guarded package.yaml plan itself. Rewriting this
+        # structure to a legacy Conda manifest would discard provider identity.
+        return package_yaml_contents
 
     python_deps = _get_in_dict(package_yaml_contents, "dependencies", dict)
     conda_forge = _get_in_dict(python_deps, "conda-forge", list)

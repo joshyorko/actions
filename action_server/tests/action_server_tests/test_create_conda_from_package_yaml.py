@@ -55,3 +55,31 @@ rccPostInstall:
     assert (tmp / "package.yaml").exists()
     with (tmp / "package.yaml").open() as stream:
         data_regression.check(yaml.safe_load(stream))
+
+
+def test_guarded_rcc_provider_plan_is_passed_through_without_conda_forge_rewrite(
+    tmp_path,
+):
+    import yaml
+
+    from actions.server._common.action_package_handling import (
+        create_conda_contents_from_package_yaml_contents as create_common,
+    )
+    from actions.server.vendored_deps.action_package_handling import (
+        create_conda_contents_from_package_yaml_contents,
+    )
+
+    package = {
+        "spec-version": "v2",
+        "dependencies": "rcc-provider-plan-v1",
+        "rcc": {
+            "schema-version": 1,
+            "layers": [
+                {"provider": "uv-runtime", "packages": ["python=3.12.11"]},
+                {"provider": "uv", "packages": ["actions-core==1.1.0"]},
+            ],
+        },
+    }
+
+    assert create_conda_contents_from_package_yaml_contents(tmp_path / "package.yaml", package) == package
+    assert create_common(tmp_path / "package.yaml", package) == package

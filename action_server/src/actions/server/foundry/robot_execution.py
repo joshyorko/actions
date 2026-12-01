@@ -37,6 +37,7 @@ from actions.server._common.process import (
     snapshot_process_descendants,
 )
 from actions.server._rcc_runtime_adapter import (
+    RCC_VERSION,
     RccRuntimeDescriptor,
     build_exec_command,
     read_receipt,
@@ -509,7 +510,7 @@ class RobotExecution:
                 timeout=min(15, timeout_seconds),
                 check=True,
             )
-            if version.stdout.strip() != b"v18.19.12":
+            if version.stdout.strip() != RCC_VERSION.encode():
                 raise ValueError("unsupported RCC version")
             command = build_exec_command(
                 prep.rcc,

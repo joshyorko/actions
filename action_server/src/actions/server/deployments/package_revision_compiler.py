@@ -57,7 +57,7 @@ RUNTIME_PLAN_ADAPTER_SCHEMA_VERSION = "v1-draft"
 COMPILER_NORMALIZATION_VERSION = "actions-foundry-normalizer/v1-draft"
 COMPILER_VERSION = "actions-package-compiler/v1"
 CANONICALIZER_VERSION = "actions-canonical-json/v1"
-RCC_ADAPTER_VERSION_RANGE = "==18.19.12"
+RCC_ADAPTER_VERSION_RANGE = "==18.20.0"
 _PACKAGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _CAPABILITY_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._:-]{0,127}$")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -168,7 +168,7 @@ class PackageCompilationPolicy:
         if self.compiler_normalization_version != COMPILER_NORMALIZATION_VERSION:
             raise ValueError("unsupported compiler normalization version")
         if self.rcc_adapter_version_range != RCC_ADAPTER_VERSION_RANGE:
-            raise ValueError("this compiler supports only pinned RCC 18.19.12")
+            raise ValueError(f"this compiler supports only pinned RCC {RCC_VERSION}")
 
 
 @dataclass(frozen=True)
@@ -210,7 +210,10 @@ class PreparedRccEnvironment:
         ):
             raise ValueError("prepared RCC manifest identity must be a sha256 digest")
         if self.rcc_version != RCC_VERSION:
-            raise ValueError("prepared RCC cache must use pinned RCC 18.19.12")
+            from actions.server._rcc_runtime_adapter import RCC_METADATA_VERSIONS
+
+            if self.rcc_version not in RCC_METADATA_VERSIONS:
+                raise ValueError("prepared RCC cache uses an unsupported historical version")
 
     def to_receipt_bytes(self) -> bytes:
         """Serialize the local preparation evidence without timestamps."""
@@ -975,7 +978,7 @@ _UniqueKeyLoader.add_constructor(
 
 def _validate_package_inputs(
     snapshot: SourceByteSnapshot,
-) -> tuple[dict[str, str], ...]:
+) -> tuple[dict[str, Any], ...]:
     files = {item.path: item for item in snapshot.files}
     package_file = files.get("package.yaml")
     if package_file is None:
@@ -987,13 +990,13 @@ def _validate_package_inputs(
         raise ValueError("one or more Python tests are required")
 
     package = yaml.load(package_file.content.decode("utf-8"), Loader=_UniqueKeyLoader)
-    if not isinstance(package, dict) or set(package) != {
-        "name",
-        "description",
-        "dependencies",
-    }:
+    provider_plan = isinstance(package, dict) and package.get("dependencies") == "rcc-provider-plan-v1"
+    allowed_package_fields = {"name", "description", "dependencies"}
+    if provider_plan:
+        allowed_package_fields |= {"spec-version", "rcc"}
+    if not isinstance(package, dict) or set(package) != allowed_package_fields:
         raise ValueError(
-            "package.yaml must contain only name, description and dependencies"
+            "package.yaml metadata fields are unsupported"
         )
     if (
         not isinstance(package["name"], str)
@@ -1005,9 +1008,12 @@ def _validate_package_inputs(
         raise ValueError("package.yaml metadata is invalid")
 
     dependencies = package["dependencies"]
-    if not isinstance(dependencies, dict) or set(dependencies) - {
-        "conda-forge",
-        "pypi",
+    if provider_plan:
+        from actions.server._rcc_provider_plan import validate_provider_plan
+
+        return validate_provider_plan(package)
+    if "rcc" in package or not isinstance(dependencies, dict) or set(dependencies) - {
+        "conda-forge", "pypi"
     }:
         raise ValueError("package dependencies must use conda-forge and pypi only")
     normalized: list[dict[str, str]] = []
@@ -1205,7 +1211,7 @@ def _assemble_compiled_package(
     snapshot: SourceByteSnapshot,
     source_archive: bytes,
     policy: PackageCompilationPolicy,
-    environment_requirements: tuple[dict[str, str], ...],
+    environment_requirements: tuple[dict[str, Any], ...],
     action_name: str,
     module_name: str,
     input_schema: dict[str, Any],
@@ -1354,7 +1360,7 @@ class PinnedRccPackageBuildExecutor:
     def __init__(
         self, prepared_environment: PreparedRccEnvironment | None = None
     ) -> None:
-        self._rcc_binary = Path(__file__).resolve().parents[1] / "bin" / "rcc-18.19.12"
+        self._rcc_binary = Path(__file__).resolve().parents[1] / "bin" / f"rcc-{RCC_VERSION.removeprefix('v')}"
         self._rcc_home: Path | None = None
         self._prepared_environment = prepared_environment
 
@@ -1406,10 +1412,14 @@ class PinnedRccPackageBuildExecutor:
                 "local",
             ]
         )
+        from actions.server._rcc_provider_plan import is_provider_plan
+
+        provider_plan = is_provider_plan(yaml.safe_load(package_yaml.read_text("utf-8")))
         raw = self._run(
             publish_command,
             workspace,
             timeout=RCC_BUILD_TIMEOUT_SECONDS,
+            include_provider_configuration=provider_plan,
         )
         try:
             payload = _extract_json_object(
@@ -1517,14 +1527,25 @@ class PinnedRccPackageBuildExecutor:
         if returned_digest is not None and returned_digest != build.artifact_digest:
             raise RuntimeError("RCC execution returned a different artifact identity")
 
-    def _run(self, argv: list[str], workspace: Path, *, timeout: int) -> bytes:
+    def _run(
+        self,
+        argv: list[str],
+        workspace: Path,
+        *,
+        timeout: int,
+        include_provider_configuration: bool = False,
+    ) -> bytes:
         if not self._rcc_binary.is_file() or not os.access(self._rcc_binary, os.X_OK):
             raise RuntimeError("pinned bundled RCC executable is unavailable")
         try:
             completed = subprocess.run(
                 argv,
                 cwd=workspace,
-                env=self._child_environment(workspace),
+                env=(
+                    self._provider_build_environment(workspace)
+                    if include_provider_configuration
+                    else self._child_environment(workspace)
+                ),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -1540,6 +1561,39 @@ class PinnedRccPackageBuildExecutor:
         if len(completed.stdout) > MAX_RCC_OUTPUT_BYTES:
             raise RuntimeError("RCC output exceeds the compiler output limit")
         return completed.stdout
+
+    def _provider_build_environment(self, workspace: Path) -> dict[str, str]:
+        """Pass only operator RCC channel/transport settings to environment build."""
+
+        from actions.server._rcc_provider_plan import validate_operator_channel_endpoint
+
+        environment = self._child_environment(workspace)
+        for name in (
+            "RCC_ENDPOINT_CONDA",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+        ):
+            value = os.environ.get(name)
+            if value:
+                if name == "RCC_ENDPOINT_CONDA":
+                    value = validate_operator_channel_endpoint(value)
+                environment[name] = value
+        verify_tls = os.environ.get("CONDA_SSL_VERIFY", "").strip().lower()
+        if verify_tls in {"false", "0", "no", "off"}:
+            raise ValueError("managed RCC builds do not permit disabled TLS verification")
+        if verify_tls:
+            environment["CONDA_SSL_VERIFY"] = verify_tls
+        return environment
 
     def _create_execution_dirs(self, workspace: Path) -> None:
         if self._rcc_home is None:

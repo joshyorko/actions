@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[2]
-VERSION = "18.19.12"
+VERSION = "18.20.0"
 DIGEST = "a" * 64
 SOURCE = "b" * 40
 

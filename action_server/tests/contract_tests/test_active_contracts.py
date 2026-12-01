@@ -554,6 +554,8 @@ def test_template_manifests_pin_supported_worker_core():
         "canvas-first-boot": "1.0.3",
         "minimal": "1.0.2",
         "mcp-v2-showcase": "1.0.2",
+        "rattler-uv": "1.1.0",
+        "uv-native": "1.1.0",
         "workflow-producer-consumer": "1.0.2",
     }
     manifests = {
@@ -569,9 +571,14 @@ def test_template_manifests_pin_supported_worker_core():
         }
 
     for template_name, manifest in manifests.items():
+        content = manifest.read_text()
+        if template_name in {"rattler-uv", "uv-native"}:
+            assert "dependencies: rcc-provider-plan-v1" in content
+            assert f"actions-core=={expected_core_versions[template_name]}" in content
+            continue
         dependencies = {
             line.strip()[2:]
-            for line in manifest.read_text().splitlines()
+            for line in content.splitlines()
             if line.strip().startswith("- actions-")
         }
         expected_core = f"actions-core={expected_core_versions[template_name]}"

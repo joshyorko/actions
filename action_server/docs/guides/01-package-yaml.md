@@ -119,6 +119,47 @@ Fields:
   - `conda-forge`: list of conda-forge packages to install.
   - `pypi`: list of pypi packages to install.
 
+## RCC composable package providers
+
+Actions Runtime pins RCC v18.20.0 for the provider-plan format. Existing mapping
+dependencies continue through the legacy Conda conversion unchanged. To select
+RCC's provider-plan decoder, use the scalar guard and schema version together:
+
+```yaml
+spec-version: v2
+dependencies: rcc-provider-plan-v1
+rcc:
+  schema-version: 1
+  layers:
+    - provider: uv-runtime
+      packages: [python=3.12.11]
+    - provider: uv
+      packages: [actions-core==1.1.0]
+```
+
+For a native Conda dependency, use `rattler` or `micromamba` as the first
+provider and follow it with a `uv` or `pip` layer for PyPI packages. Rattler
+requires a named channel. Channel names resolve through the operator's RCC
+profile or `RCC_ENDPOINT_CONDA`; package files must not embed channel URLs,
+credentials, or trust overrides. RCC's Rattler transport fails closed unless
+normal TLS verification is enabled and the operator-approved HTTPS alias is
+configured. Micromamba remains available for packages that require Conda link
+scripts.
+
+Use exact `name=version` pins for Conda providers and exact `name==version`
+pins for UV/pip providers. RCC tool locks pin the UV executable independently
+of the UV package visible to Actions. Operator-selected native tools require a
+version, target, SHA-256, and (for Rattler) protocol `1`. `post-install` is
+still executed by RCC after provider layers; managed package compilation
+rejects executable hooks and development dependencies because they are outside
+its source-admission contract. Provider plans are consumed directly by RCC;
+Actions never translates the guard back into `conda-forge`.
+
+The selectable `uv-native` and `rattler-uv` templates show these two paths.
+Use `uv-native` when the environment needs only Python and PyPI packages. The
+Rattler template's `approved-default` channel is an operator alias; replace it
+with a configured name before building.
+
 See also:
 
 - [Structuring Actions](./09-structuring-actions.md) for more information on how to structure python code in an `Action Package`.

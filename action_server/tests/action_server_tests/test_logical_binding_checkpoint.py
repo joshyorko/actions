@@ -350,22 +350,22 @@ def test_stored_requirement_tamper_is_not_projected(bound):
         g.registry.get_capability(g.capability)
 
 
-def test_zero_requirement_bytes_match_rcc_18_19_12_golden():
+def test_zero_requirement_bytes_match_rcc_18_20_0_golden():
     import hashlib
 
     compiled = compile_fixture().compiled_package
     # The RCC upgrade changes adapterVersionRange and derived Package identity;
     # it must not change the source archive bytes.
     assert (
-        json.loads(compiled.runtime_plan_payload)["adapterVersionRange"] == "==18.19.12"
+        json.loads(compiled.runtime_plan_payload)["adapterVersionRange"] == "==18.20.0"
     )
     assert (
         hashlib.sha256(compiled.manifest_json).hexdigest()
-        == "a89cae62bf34cb9e53be1d90d52a445db0036c56ea0158af46dd38735ce2b307"
+        == "882422b638c287738e3f12227fc49422d50dc0b2f417c28f4c3bc9e26b65f248"
     )
     assert (
         hashlib.sha256(compiled.runtime_plan_payload).hexdigest()
-        == "a5e58a76a114d6d6162b29d91b2789b53f882f7c50a0450bc6ed398bd167feed"
+        == "d5078bc7cf3bb96d39c8aa6e711894c9b56086d5b8d1827df4380d82a69bc081"
     )
     assert (
         hashlib.sha256(compiled.source_archive).hexdigest()

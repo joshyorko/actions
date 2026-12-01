@@ -1,5 +1,5 @@
 {
-  "hash": "c1f1a160f901fda0f81499705e220fe17b0aeb041ae492066062f3edde6d98c5",
+  "hash": "d68c83e42916fffbe2c2d7b86e6bda99f46e285897e082e8b370d0b4afbd4613",
   "schema": 1,
   "templates": {
     "advanced": "Advanced - An example showcasing more advanced configuration features of Actions.",
@@ -7,6 +7,8 @@
     "canvas-query": "Canvas Query - A local typed Action rendered in the Canvas MCP App View.",
     "mcp-v2-showcase": "MCP v2 Showcase - A local example of the stateless core MCP protocol.",
     "minimal": "Minimal - A bare bone starting template.",
+    "rattler-uv": "Rattler + UV - Typed Action using a named RCC channel for native packages and UV for PyPI.",
+    "uv-native": "UV Native - Minimal typed Action using RCC-managed Python and UV without Conda channels.",
     "workflow-producer-consumer": "Workflow/Producer-Consumer - Producer-consumer workflow pattern using work items."
   }
 }

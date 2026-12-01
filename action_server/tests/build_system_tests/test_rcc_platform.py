@@ -43,6 +43,23 @@ def test_existing_targets(platform_module, system, machine, asset):
     assert platform_module.rcc_asset_name(system, machine) == asset
 
 
+def test_v18_20_release_checksums_cover_every_supported_runtime_asset(platform_module):
+    assert platform_module.RCC_RELEASE_SHA256["18.20.0"] == {
+        "rcc-linux64": "b771816ae1f051528867ea4f9ee4fbdc1f47220203b79f083e7b7dc2e22fb72b",
+        "rcc-linuxarm64": "e76be5c1aeb6b060da698c08ac4dad1e42abec5eb5593eba6b535c7fabbd8406",
+        "rcc-macos64": "dc2e73f4ca5ea996e6abfad7299014cef444a3f7fbc97ea6b0a78927cc4693b8",
+        "rcc-macosarm64": "850dc39e16694c77c1cf26c5fd40c039f05a6ecf7b58335a2c4738f6d7c201a0",
+        "rcc-windows64.exe": "6ea8c679c5e947134e4962e580c9e17d53bbfb92ba31ba6e864954d5900deb90",
+    }
+    for asset in platform_module.RCC_RELEASE_SHA256["18.20.0"]:
+        assert platform_module.expected_sha256("18.20.0", asset)
+
+
+def test_unlisted_platform_checksum_is_rejected(platform_module):
+    with pytest.raises(RuntimeError, match="official.*checksum"):
+        platform_module.expected_sha256("18.20.0", "rcc-other")
+
+
 @pytest.mark.parametrize(
     "system,machine",
     [
@@ -189,14 +206,14 @@ def test_official_harness_does_not_override_release_contract():
     assert "get_default_rcc_location" in candidate
 
 
-def test_official_arm_pin_matches_retained_release(platform_module):
+def test_official_runtime_pin_matches_release_metadata(platform_module):
     import json
     import tomllib
 
     receipt = json.loads(
         (
             ROOT.parent
-            / "docs/program/evidence/rcc-v18.19.12/official-release-receipt.json"
+            / "docs/program/evidence/rcc-v18.20.0/release-assets.json"
         ).read_text()
     )
     version = receipt["releaseTag"].removeprefix("v")
@@ -204,8 +221,13 @@ def test_official_arm_pin_matches_retained_release(platform_module):
     assert build.RCC_VERSION == version
     assert (
         platform_module.expected_sha256(version, "rcc-linuxarm64")
-        == receipt["arm64"]["sha256"]
+        == receipt["assets"]["rcc-linuxarm64"]["sha256"]
     )
+    assert platform_module.RCC_RELEASE_SHA256[version] == {
+        asset: metadata["sha256"]
+        for asset, metadata in receipt["assets"].items()
+        if asset.startswith("rcc-")
+    }
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert {
         "path": f"src/actions/server/bin/rcc-{version}*",

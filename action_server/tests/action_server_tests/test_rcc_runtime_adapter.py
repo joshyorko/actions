@@ -31,6 +31,75 @@ def test_artifact_digest_parser_accepts_only_exact_identity():
             parse_artifact_digest(payload)
 
 
+def test_environment_fingerprint_includes_rcc_provider_plan(tmp_path):
+    from actions.server._rcc_runtime_adapter import environment_spec_fingerprint
+
+    base = tmp_path / "base.yaml"
+    changed = tmp_path / "changed.yaml"
+    base.write_text(
+        "spec-version: v2\ndependencies: rcc-provider-plan-v1\n"
+        "rcc:\n  schema-version: 1\n  layers:\n"
+        "    - provider: uv-runtime\n      packages: [python=3.12.11]\n"
+        "    - provider: uv\n      packages: [actions-core==1.1.0]\n"
+    )
+    changed.write_text(base.read_text().replace("3.12.11", "3.12.12"))
+
+    assert environment_spec_fingerprint(base) != environment_spec_fingerprint(changed)
+
+
+def test_provider_fingerprint_binds_operator_channel_endpoint_without_storing_it(
+    tmp_path, monkeypatch
+):
+    from actions.server._rcc_runtime_adapter import environment_spec_fingerprint
+
+    environment = tmp_path / "package.yaml"
+    environment.write_text(
+        "spec-version: v2\ndependencies: rcc-provider-plan-v1\n"
+        "rcc:\n  schema-version: 1\n  layers:\n"
+        "    - provider: rattler\n      channels: [approved-default]\n"
+        "      packages: [python=3.12.15]\n"
+    )
+    monkeypatch.setenv("RCC_ENDPOINT_CONDA", "https://channel.example/repository")
+    first = environment_spec_fingerprint(environment)
+    monkeypatch.setenv("RCC_ENDPOINT_CONDA", "https://mirror.example/repository")
+
+    assert environment_spec_fingerprint(environment) != first
+    assert "channel.example" not in first
+
+
+def test_provider_fingerprint_rejects_credential_bearing_operator_endpoint(
+    tmp_path, monkeypatch
+):
+    from actions.server._rcc_runtime_adapter import RccRuntimeError, environment_spec_fingerprint
+
+    environment = tmp_path / "package.yaml"
+    environment.write_text(
+        "dependencies: rcc-provider-plan-v1\nrcc:\n"
+        "  schema-version: 1\n  layers:\n"
+        "    - provider: rattler\n      channels: [approved-default]\n"
+        "      packages: [python=3.12.15]\n"
+    )
+    monkeypatch.setenv("RCC_ENDPOINT_CONDA", "https://user:secret@channel.example/repo")
+
+    with pytest.raises(RccRuntimeError, match="credential-free HTTPS"):
+        environment_spec_fingerprint(environment)
+
+
+def test_environment_fingerprint_keeps_legacy_projection_stable(tmp_path):
+    from actions.server._rcc_runtime_adapter import environment_spec_fingerprint
+
+    old = tmp_path / "old.yaml"
+    with_new_unknown_field = tmp_path / "unknown.yaml"
+    old.write_text("spec-version: v2\ndependencies: {conda-forge: [python=3.12]}\n")
+    with_new_unknown_field.write_text(
+        old.read_text() + "ignored-provider-metadata: changed\n"
+    )
+
+    assert environment_spec_fingerprint(old) == environment_spec_fingerprint(
+        with_new_unknown_field
+    )
+
+
 def test_publish_artifact_details_preserves_one_pinned_rcc_payload_and_provider():
     from actions.server._rcc_runtime_adapter import (
         RccPublishedArtifactDetails,
@@ -2093,7 +2162,7 @@ dependencies:
     )
     action_file = package_dir / "action.py"
     action_file.write_text(
-        "from actions import action\n\n@action\ndef answer() -> str:\n    return 'rcc-v18.19.12'\n"
+        "from actions import action\n\n@action\ndef answer() -> str:\n    return 'rcc-v18.20.0'\n"
     )
     db = Database(tmp_path / "server.db")
     with db.connect():
@@ -2115,7 +2184,7 @@ dependencies:
             assert expected_artifact_digest.startswith("sha256:")
             assert len(expected_artifact_digest) == len("sha256:") + 64
             assert descriptor["kind"] == "rcc"
-            assert descriptor["rcc_version"] == "v18.19.12"
+            assert descriptor["rcc_version"] == "v18.20.0"
             for forbidden in (
                 "PYTHON_EXE",
                 "CONDA_PREFIX",
@@ -2167,7 +2236,7 @@ dependencies:
                         == 0
                     )
                     assert (
-                        json.loads(result_json.read_text())["result"] == "rcc-v18.19.12"
+                        json.loads(result_json.read_text())["result"] == "rcc-v18.20.0"
                     )
                     receipt = handle._rcc_wrapper.receipt_file
                 assert receipt.exists()
