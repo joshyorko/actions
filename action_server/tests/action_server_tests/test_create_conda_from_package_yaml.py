@@ -60,7 +60,6 @@ rccPostInstall:
 def test_guarded_rcc_provider_plan_is_passed_through_without_conda_forge_rewrite(
     tmp_path,
 ):
-    import yaml
 
     from actions.server._common.action_package_handling import (
         create_conda_contents_from_package_yaml_contents as create_common,

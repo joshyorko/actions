@@ -12,6 +12,11 @@ an Actions Runtime release.
 
 Release candidate. Qualification is in progress.
 
+- Bundle official RCC 18.20.0 and add guarded provider plans, including
+  selectable UV-native and Rattler/UV templates.
+- Add native catalog search, exact descriptions, and generation-bound calls
+  for explicitly read-only, non-destructive tools. Compact listing is opt-in
+  and retains direct-only actions, MCP Apps, and native managed tools.
 - Add `env profile` status, import, and switch commands for the separate
   Actions and Robots RCC homes. Keep certificate verification enabled and
   restore the previous profile files if a Runtime profile operation fails.
