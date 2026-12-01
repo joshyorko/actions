@@ -459,6 +459,15 @@ class ActionPackageHandler:
             from ._rcc import get_rcc
 
             if self._package_yaml_contents:
+                from ._rcc_provider_plan import is_provider_plan, validate_provider_plan
+
+                if is_provider_plan(self._package_yaml_contents):
+                    try:
+                        validate_provider_plan(
+                            self._package_yaml_contents, devenv=devenv
+                        )
+                    except ValueError as exc:
+                        raise ActionServerValidationError(str(exc)) from exc
                 # Verify the version of the package.yaml file.
                 spec_version = self._package_yaml_contents.get("spec-version")
                 if not spec_version:

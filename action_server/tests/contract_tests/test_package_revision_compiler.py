@@ -260,8 +260,8 @@ def test_managed_compile_preserves_provider_and_channel_in_runtime_plan():
             "    - provider: rattler\n      channels: [unrelated-channel]\n      packages: [python=3.12.15, zlib=1.3.2]\n    - provider: uv\n      packages: [actions-core==1.1.0]\n",
         ),
         (
-            "    - provider: micromamba\n      packages: [python=3.12.15]\n    - provider: pip\n      packages: [actions-core==1.1.0]\n",
-            "    - provider: micromamba\n      packages: [python=3.12.15]\n    - provider: pip\n      packages: [actions-core==1.1.1]\n",
+            "    - provider: micromamba\n      channels: [conda-forge]\n      packages: [python=3.12.15]\n    - provider: pip\n      packages: [actions-core==1.1.0]\n",
+            "    - provider: micromamba\n      channels: [conda-forge]\n      packages: [python=3.12.15]\n    - provider: pip\n      packages: [actions-core==1.1.1]\n",
         ),
     ],
 )
@@ -281,7 +281,9 @@ def test_managed_provider_channel_and_pin_changes_change_normalized_identity(
     current = write("current.yaml", rcc_layer)
     changed = write("changed.yaml", changed_layer)
 
-    assert environment_spec_fingerprint(current) != environment_spec_fingerprint(changed)
+    assert environment_spec_fingerprint(current) != environment_spec_fingerprint(
+        changed
+    )
 
 
 def test_prepared_rcc_metadata_keeps_18_19_12_rollback_readable(tmp_path):
@@ -541,7 +543,9 @@ def test_provider_build_transport_settings_are_scoped_to_rcc_publish(
     build_environment = executor._provider_build_environment(tmp_path)
 
     assert "HTTPS_PROXY" not in child_environment
-    assert build_environment["RCC_ENDPOINT_CONDA"] == "https://channel.example/repository"
+    assert (
+        build_environment["RCC_ENDPOINT_CONDA"] == "https://channel.example/repository"
+    )
     assert build_environment["HTTPS_PROXY"] == "http://proxy.example.invalid:8080"
     assert "RCC_ACCOUNT" not in build_environment
 

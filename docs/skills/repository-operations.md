@@ -7942,6 +7942,15 @@ resolve through RCC operator configuration; package files do not supply trust
 or credential settings. The RCC 18.20.0 provider contract and TLS requirements
 are documented in the versioned [RCC provider guide](https://github.com/joshyorko/rcc/blob/v18.20.0/docs/package-providers.md).
 
+For each guarded template, check metadata analysis, installed `new` and
+the public `package metadata` and `package build` commands. Run the same
+manifest with a changed operator profile or local channel and compare the RCC
+specification and artifact digests. The wrapper delegates guarded reuse to RCC
+so its resolver can recompute effective operator identity. Managed compilation
+stages operator inputs only for RCC dependency resolution. Read historical RCC
+receipts with their original version, and require a current preparation for a
+new compilation.
+
 The existing internal-child/descriptor qualification helpers and invoice bundled-binary
 checksum follow the Runtime pin; the outer developer matrix remains `18.19.8`.
 Changing the compiler RCC adapter range intentionally changes generated manifest

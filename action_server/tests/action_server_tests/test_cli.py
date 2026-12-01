@@ -61,6 +61,8 @@ def test_new_list_templates(tmpdir) -> None:
         "mcp-v2-showcase",
         "minimal",
         "workflow-producer-consumer",
+        "uv-native",
+        "rattler-uv",
     }
 
 

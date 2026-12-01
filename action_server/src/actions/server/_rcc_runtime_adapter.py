@@ -466,6 +466,26 @@ def prepare_runtime(
     cache_identity = (environment_identity or environment).resolve()
     provider = _validate_provider_reference(provider)
     environment_fingerprint = environment_spec_fingerprint(environment)
+    import yaml
+    from ._rcc_provider_plan import is_provider_plan
+
+    if is_provider_plan(yaml.safe_load(environment.read_text(encoding="utf-8"))):
+        # RCC, rather than the outer process cache, resolves the effective
+        # operator profile, channel metadata, native tools and wheel inventory.
+        digest = publish_artifact(
+            environment, rcc_location, provider=provider, runner=runner
+        )
+        acquire_artifact(digest, rcc_location, provider=provider, runner=runner)
+        return RccRuntimeDescriptor(
+            artifact_digest=digest,
+            source_generation=source_generation,
+            source_hash=source_generation
+            if source_generation != "unknown"
+            else hashlib.sha256(environment.read_bytes()).hexdigest(),
+            environment_fingerprint=environment_fingerprint,
+            preparation_class="rebuild",
+            provider_reference=provider,
+        )
     cache_key = (cache_identity, environment_fingerprint, provider)
     source_hash = source_generation
     if source_hash == "unknown":
@@ -528,6 +548,7 @@ def prepare_runtime(
                 source_hash=source_hash,
                 environment_fingerprint=environment_fingerprint,
                 preparation_class="warm-reuse",
+                rcc_version=previous_descriptor.rcc_version,
                 provider_reference=provider,
             )
         with _prepared_runtime_cache_lock:

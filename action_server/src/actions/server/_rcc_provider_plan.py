@@ -44,7 +44,9 @@ def validate_operator_channel_endpoint(value: str) -> str:
 
 
 def is_provider_plan(package: object) -> bool:
-    return isinstance(package, dict) and package.get("dependencies") == PROVIDER_PLAN_GUARD
+    return (
+        isinstance(package, dict) and package.get("dependencies") == PROVIDER_PLAN_GUARD
+    )
 
 
 def _reject_embedded_credentials(value: object) -> None:
@@ -52,7 +54,13 @@ def _reject_embedded_credentials(value: object) -> None:
         for key, item in value.items():
             if isinstance(key, str) and any(
                 marker in key.casefold()
-                for marker in ("password", "secret", "credential", "token", "authorization")
+                for marker in (
+                    "password",
+                    "secret",
+                    "credential",
+                    "token",
+                    "authorization",
+                )
             ):
                 raise ValueError("provider plans must not embed credentials")
             _reject_embedded_credentials(item)
@@ -69,10 +77,15 @@ def _reject_embedded_credentials(value: object) -> None:
             raise ValueError("provider plans must not embed credentials or signed URLs")
 
 
-def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
+def validate_provider_plan(
+    package: object, *, devenv: bool = False
+) -> tuple[dict[str, Any], ...]:
     """Validate the supported RCC plan envelope and return cache-visible pins."""
 
-    if not isinstance(package, dict) or package.get("dependencies") != PROVIDER_PLAN_GUARD:
+    if (
+        not isinstance(package, dict)
+        or package.get("dependencies") != PROVIDER_PLAN_GUARD
+    ):
         raise ValueError("provider plan requires dependencies: rcc-provider-plan-v1")
     if package.get("spec-version") != "v2":
         raise ValueError("RCC provider plans require spec-version: v2")
@@ -92,16 +105,17 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
         if not isinstance(layers, list) or not 1 <= len(layers) <= 16:
             raise ValueError("RCC provider plan layers must contain 1 to 16 entries")
     else:
-        if set(plan) != {
+        if set(plan) - {
             "schema-version",
             "package-managers",
             "channels",
             "dependencies",
+            "dev-dependencies",
         }:
             raise ValueError("RCC provider shorthand contains unsupported fields")
-        managers = plan["package-managers"]
-        channels = plan["channels"]
-        dependencies = plan["dependencies"]
+        managers = plan.get("package-managers")
+        dependencies = plan.get("dependencies")
+        channels = plan.get("channels", [])
         if (
             not isinstance(managers, dict)
             or set(managers) - {"conda", "pypi"}
@@ -112,20 +126,33 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
             raise ValueError(
                 "RCC provider shorthand has invalid managers, channels, or dependencies"
             )
+        if not channels and managers.get("conda") != "uv-runtime":
+            channels = ["conda-forge"]
+        dev = plan.get("dev-dependencies", {})
+        if not isinstance(dev, dict) or set(dev) - {"conda-forge", "pypi"}:
+            raise ValueError("RCC provider shorthand dev dependencies are invalid")
+
+        def packages(kind: str) -> list:
+            runtime = dependencies.get(kind, [])
+            development = dev.get(kind, [])
+            if not isinstance(runtime, list) or not isinstance(development, list):
+                raise ValueError("RCC provider dependencies must be lists")
+            return runtime + development if devenv else runtime
+
         layers = []
         if "conda" in managers:
             layers.append(
                 {
                     "provider": managers["conda"],
                     "channels": channels,
-                    "packages": dependencies.get("conda-forge", []),
+                    "packages": packages("conda-forge"),
                 }
             )
         if "pypi" in managers:
             layers.append(
                 {
                     "provider": managers["pypi"],
-                    "packages": dependencies.get("pypi", []),
+                    "packages": packages("pypi"),
                 }
             )
         if not layers:
@@ -141,6 +168,7 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
             "channels",
             "tool-lock",
             "native-tool-pin",
+            "version",
         }:
             raise ValueError("RCC provider layer contains unsupported fields")
         provider = layer.get("provider")
@@ -154,19 +182,26 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
             raise ValueError("RCC uv/pip layers require an earlier Python provider")
 
         packages = layer.get("packages")
-        if not isinstance(packages, list) or len(packages) > 128:
+        if not isinstance(packages, list) or not 1 <= len(packages) <= 128:
             raise ValueError("RCC provider packages must be a bounded list")
         channels = layer.get("channels", [])
-        if provider == "rattler" and not channels:
-            raise ValueError("Rattler layers must name at least one approved channel")
-        if (
-            not isinstance(channels, list)
-            or len(channels) > 32
+        if provider in {"rattler", "micromamba"} and not channels:
+            raise ValueError("RCC Conda providers must name an approved channel")
+        if provider in {"uv", "uv-runtime", "pip"} and channels:
+            raise ValueError("RCC UV and PyPI layers cannot own Conda channels")
+        if provider == "uv-runtime" and (
+            len(packages) != 1
+            or not isinstance(packages[0], str)
+            or not re.fullmatch(r"python=[0-9]+\.[0-9]+\.[0-9]+", packages[0])
         ):
+            raise ValueError("RCC uv-runtime requires one exact Python pin")
+        if not isinstance(channels, list) or len(channels) > 32:
             raise ValueError("RCC provider channels must be a bounded list")
         for channel in channels:
             if not isinstance(channel, str) or not _CHANNEL_RE.fullmatch(channel):
-                raise ValueError("RCC channels must use named operator-configured aliases")
+                raise ValueError(
+                    "RCC channels must use named operator-configured aliases"
+                )
         if len(set(channels)) != len(channels):
             raise ValueError("RCC provider channels must not contain duplicates")
 
@@ -180,8 +215,12 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
                 raise ValueError("RCC provider package pin is invalid")
             match = pin_pattern.fullmatch(package_spec)
             if match is None:
-                operator = "name=version" if pin_pattern is _CONDA_PIN_RE else "name==version"
-                raise ValueError(f"RCC {provider} packages require exact {operator} pins")
+                operator = (
+                    "name=version" if pin_pattern is _CONDA_PIN_RE else "name==version"
+                )
+                raise ValueError(
+                    f"RCC {provider} packages require exact {operator} pins"
+                )
             name = match.group("name").lower()
             identity = (provider, name)
             if identity in seen:
@@ -209,6 +248,18 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
         if tool_lock is not None:
             if provider not in {"uv-runtime", "uv"} or not isinstance(tool_lock, dict):
                 raise ValueError("RCC tool-lock is supported only as a UV lock object")
+            if (
+                set(tool_lock) != {"version", "target", "archiveSHA256", "binarySHA256"}
+                or not all(isinstance(tool_lock[key], str) for key in tool_lock)
+                or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tool_lock["version"])
+                or not all(
+                    re.fullmatch(r"[a-f0-9]{64}", tool_lock[key])
+                    for key in ("archiveSHA256", "binarySHA256")
+                )
+            ):
+                raise ValueError(
+                    "RCC UV tool-lock has an invalid version, target or digest"
+                )
             try:
                 encoded_lock = json.dumps(
                     tool_lock, sort_keys=True, separators=(",", ":")
@@ -221,18 +272,27 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
                 {
                     "kind": "feature",
                     "name": "uv",
-                    "constraint": "sha256:" + hashlib.sha256(encoded_lock.encode("utf-8")).hexdigest(),
+                    "constraint": "sha256:"
+                    + hashlib.sha256(encoded_lock.encode("utf-8")).hexdigest(),
                     "provider": provider,
                 }
             )
 
         native_tool_pin = layer.get("native-tool-pin")
         if native_tool_pin is not None:
-            if provider not in {"micromamba", "rattler"} or not isinstance(native_tool_pin, dict):
-                raise ValueError("RCC native-tool-pin is supported only for Conda providers")
+            if provider not in {"micromamba", "rattler"} or not isinstance(
+                native_tool_pin, dict
+            ):
+                raise ValueError(
+                    "RCC native-tool-pin is supported only for Conda providers"
+                )
             required = {"version", "target", "sha256"}
-            if set(native_tool_pin) - (required | {"protocol"}) or not required <= set(native_tool_pin):
-                raise ValueError("RCC native-tool-pin must name version, target and sha256")
+            if set(native_tool_pin) - (required | {"protocol"}) or not required <= set(
+                native_tool_pin
+            ):
+                raise ValueError(
+                    "RCC native-tool-pin must name version, target and sha256"
+                )
             if (
                 not isinstance(native_tool_pin["version"], str)
                 or not re.fullmatch(
@@ -243,14 +303,17 @@ def validate_provider_plan(package: object) -> tuple[dict[str, Any], ...]:
                 or not isinstance(native_tool_pin["sha256"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", native_tool_pin["sha256"])
             ):
-                raise ValueError("RCC native-tool-pin requires a lowercase SHA-256 digest")
+                raise ValueError(
+                    "RCC native-tool-pin requires a lowercase SHA-256 digest"
+                )
             if provider == "rattler" and native_tool_pin.get("protocol") != "1":
                 raise ValueError("RCC Rattler native-tool-pin requires protocol 1")
             normalized.append(
                 {
                     "kind": "feature",
                     "name": provider,
-                    "constraint": "sha256:" + hashlib.sha256(
+                    "constraint": "sha256:"
+                    + hashlib.sha256(
                         json.dumps(
                             native_tool_pin, sort_keys=True, separators=(",", ":")
                         ).encode()

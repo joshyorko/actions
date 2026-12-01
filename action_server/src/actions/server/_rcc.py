@@ -254,6 +254,7 @@ class Rcc(object):
     def get_package_yaml_hash(self, package_yaml: Path, devenv: bool) -> str:
         args: list[str] = ["ht", "hash"]
         args.append(str(package_yaml))
+        self._add_config_to_args(args)
         args.extend("--silent --no-temp-management --warranty-voided".split())
         if devenv:
             args.append("--devdeps")

@@ -460,6 +460,46 @@ class PackageYamlAnalyzer(BaseAnalyzer):
         )
 
         dependencies = data.get(dependencies_key_entry)
+        from actions.server._rcc_provider_plan import (
+            is_provider_plan,
+            validate_provider_plan,
+        )
+
+        if is_provider_plan(data):
+            location = getattr(
+                dependencies, "as_range", lambda: create_range_from_location(0, 0)
+            )()
+            try:
+                requirements = validate_provider_plan(data)
+            except ValueError as exc:
+                self._additional_load_errors.append(
+                    {
+                        "range": location,
+                        "severity": _DiagnosticSeverity.Error,
+                        "source": "sema4ai",
+                        "message": str(exc),
+                    }
+                )
+                return
+            for requirement in requirements:
+                kind = requirement["kind"]
+                if kind == "python-package":
+                    self._pip_deps.add_dep(
+                        requirement["name"]
+                        + requirement["constraint"].removeprefix("="),
+                        location,
+                    )
+                elif (
+                    kind in {"system-package", "python-version"}
+                    and requirement["provider"] != "uv-runtime"
+                ):
+                    self._conda_deps.add_dep(
+                        requirement["name"]
+                        + requirement["constraint"].removeprefix("="),
+                        location,
+                    )
+            return
+
         if dependencies is None:
             diagnostic = {
                 "range": create_range_from_location(0, 0),
