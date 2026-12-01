@@ -154,10 +154,9 @@ class Action:
             param_type_clsname = "string"
         else:
             if param_type not in SUPPORTED_TYPES_IN_SCHEMA:
-                if not hasattr(param_type, "model_json_schema"):
-                    # Not a pydantic type (nor anything with a `model_json_schema`).
-                    # We need to convert it to a pydantic type.
-
+                if typing.get_origin(param_type) is typing.Annotated or not hasattr(
+                    param_type, "model_json_schema"
+                ):
                     from actions._raw_types_handler import _RawTypesHandler
 
                     if param_name is None:

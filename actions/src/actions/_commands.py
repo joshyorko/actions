@@ -841,7 +841,11 @@ def _validate_and_convert_kwargs(
                         )
 
                 if param_type not in SUPPORTED_TYPES_IN_SCHEMA:
-                    model_validate = getattr(param_type, "model_validate", None)
+                    model_validate = (
+                        None
+                        if get_origin(param_type) is Annotated
+                        else getattr(param_type, "model_validate", None)
+                    )
                     if model_validate is None:
                         from actions._raw_types_handler import _RawTypesHandler
 

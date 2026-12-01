@@ -629,6 +629,9 @@ that conversion succeeds. For raw-type conversion changes, run
 `poetry run pytest tests/actions_tests/test_actions_custom_data_models.py tests/actions_core_tests/test_collect_tasks.py`
 from `actions/` to cover conversion, the public schema golden, and nested
 collection discovery together.
+Exercise directly annotated models and collections separately. Compare the
+direct model's discovery metadata and JSON conversion with Pydantic's
+`TypeAdapter`.
 A single integration PR can update the Core version, Runtime dependency floor,
 and Runtime's directory-source Poetry lock together. Test that PR with the exact
 candidate Core wheel. After merge, publish and verify Core before qualifying

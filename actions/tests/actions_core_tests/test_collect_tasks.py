@@ -300,3 +300,36 @@ def test_annotated_alias_accepts_the_discovered_parameter_name():
     assert key == "records"
     converted, _ = _validate_and_convert_kwargs(pm, task, {key: [1]})
     assert task.run(**converted) == 1
+
+
+def test_direct_annotated_model_preserves_schema_and_validation():
+    from typing import Annotated
+
+    from pydantic import AfterValidator, BaseModel, Field, TypeAdapter
+
+    from actions._action import Action
+    from actions._commands import _validate_and_convert_kwargs
+    from actions._customization._plugin_manager import PluginManager
+
+    class Color(BaseModel):
+        name: str
+
+    annotation = Annotated[
+        Color,
+        Field(description="A color to normalize"),
+        AfterValidator(lambda color: Color(name=color.name.upper())),
+    ]
+    adapter = TypeAdapter(annotation)
+
+    def run(color: annotation) -> str:
+        return color.name
+
+    pm = PluginManager()
+    task = Action(pm, "fixture", __file__, run, {})
+    expected = adapter.json_schema()
+    assert task.input_schema["properties"]["color"]["description"] == expected[
+        "description"
+    ]
+    payload = {"name": "blue"}
+    converted, _ = _validate_and_convert_kwargs(pm, task, {"color": payload})
+    assert task.run(**converted) == adapter.validate_python(payload).name == "BLUE"

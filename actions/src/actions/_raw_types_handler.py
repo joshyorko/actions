@@ -14,7 +14,7 @@ class _RawTypesHandler:
         from actions._remove_refs import replace_refs
 
         schema = self._model.model_json_schema(**kwargs)
-        return replace_refs(schema)["properties"]["value"]
+        return replace_refs(schema, merge_props=True)["properties"]["value"]
 
     def model_validate(self, value, **kwargs):
         # Discovery emits field names, including names on nested models.
