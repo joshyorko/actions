@@ -133,7 +133,6 @@ class ProcessHandle:
             JsonRpcStreamWriter,
         )
         from actions.server._robo_utils.callback import Callback
-        from actions.server._robo_utils.run_in_thread import run_in_thread
 
         from ._actions_run_helpers import (
             _add_preload_actions_dir_to_env_pythonpath,
@@ -235,44 +234,8 @@ class ProcessHandle:
 
         if use_tcp:
             server_socket = _create_server_socket("127.0.0.1", 0)
-            connection_future = None
-            startup_cancelled = threading.Event()
-
-            def cleanup_startup():
-                startup_cancelled.set()
-                try:
-                    try:
-                        server_socket.shutdown(socket_module.SHUT_RDWR)
-                    except (AttributeError, OSError):
-                        pass
-                finally:
-                    try:
-                        server_socket.close()
-                    except (AttributeError, OSError):
-                        pass
-
-                if connection_future is not None:
-                    try:
-                        connection_future.cancel()
-                    except BaseException:
-                        log.debug(
-                            "Unable to cancel the TCP accept future.", exc_info=True
-                        )
-                    try:
-                        late_connection = connection_future.result(timeout=1)
-                    except BaseException:
-                        log.debug(
-                            "TCP accept future finished during startup cleanup.",
-                            exc_info=True,
-                        )
-                    else:
-                        try:
-                            late_connection.close()
-                        except (AttributeError, OSError):
-                            log.debug(
-                                "Unable to close the late TCP worker connection.",
-                                exc_info=True,
-                            )
+            s = None
+            read_from = write_to = None
 
             def cleanup_process():
                 try:
@@ -282,6 +245,7 @@ class ProcessHandle:
                         from ._robo_utils.process import kill_process_and_subprocesses
 
                         kill_process_and_subprocesses(self._process.pid)
+                        self._process.wait(timeout=5)
                 except BaseException:
                     log.exception("Unable to clean up the failed TCP worker startup.")
 
@@ -306,18 +270,7 @@ class ProcessHandle:
                 else:
                     cmdline = worker_command
 
-                def accept_connection():
-                    server_socket.listen(1)
-                    server_socket.settimeout(0.2)
-                    while not startup_cancelled.is_set():
-                        try:
-                            sock, _addr = server_socket.accept()
-                        except socket_module.timeout:
-                            continue
-                        return sock
-                    raise RuntimeError("TCP worker startup was cancelled")
-
-                connection_future = run_in_thread(accept_connection)
+                server_socket.listen(1)
 
                 self._process = subprocess.Popen(cmdline, **subprocess_kwargs)
                 self._rcc_wrapper = (
@@ -343,46 +296,37 @@ class ProcessHandle:
                 )
                 t.name = f"Stdout reader (pid: {pid})"
                 t.start()
-            except BaseException:
-                cleanup_startup()
-                cleanup_process()
-                raise
+                startup_timeout = settings.worker_startup_timeout
+                server_socket.settimeout(startup_timeout)
+                try:
+                    s, _addr = server_socket.accept()
+                except TimeoutError as error:
+                    raise RuntimeError(
+                        "Worker startup connection timed out after "
+                        f"{startup_timeout:g} seconds"
+                    ) from error
 
-            startup_timeout = settings.worker_startup_timeout
-            try:
-                s = connection_future.result(startup_timeout)
-            except TimeoutError as error:
-                log.exception(
-                    "Worker startup connection timed out after %g seconds.",
-                    startup_timeout,
+                s.settimeout(None)
+                read_from = s.makefile("rb")
+                write_to = s.makefile("wb")
+                self._socket = s
+                self._writer = JsonRpcStreamWriter(write_to, sort_keys=True)
+                self._reader = JsonRpcStreamReaderThread(
+                    read_from, self._read_queue, lambda *args, **kwargs: None
                 )
-                cleanup_startup()
-                cleanup_process()
-                raise RuntimeError(
-                    "Worker startup connection timed out after "
-                    f"{startup_timeout:g} seconds"
-                ) from error
-            except Exception:
-                log.exception(
-                    "Worker process failed before establishing its startup connection."
-                )
-                cleanup_startup()
+            except BaseException:
+                for stream in (read_from, write_to, s):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            log.debug(
+                                "Unable to close worker startup stream.", exc_info=True
+                            )
                 cleanup_process()
                 raise
             finally:
-                startup_cancelled.set()
-                try:
-                    server_socket.close()
-                except (AttributeError, OSError):
-                    pass
-            read_from = s.makefile("rb")
-            write_to = s.makefile("wb")
-            self._socket = s
-
-            self._writer = JsonRpcStreamWriter(write_to, sort_keys=True)
-            self._reader = JsonRpcStreamReaderThread(
-                read_from, self._read_queue, lambda *args, **kwargs: None
-            )
+                server_socket.close()
         else:
             # Will start things using the stdin/stdout for communicating.
             worker_command = [
