@@ -5184,6 +5184,12 @@ community with identical complete Git trees. A normal merge may have a different
 commit identity; the bundle retains the actual producer checkout SHAs, qualified
 head, release source and common tree rather than rewriting their provenance.
 
+The Runtime controller accepts stable semantic versions, including a minor
+increment for a compatible feature release. Before choosing a version, check the
+GitHub release and tag endpoints and the exact PyPI version endpoint. Keep
+version selection separate from merge, preparation and protected publication
+approval. RCC's separate release policy does not govern Actions Runtime.
+
 The default `platform_profile=all` preparation requires successful latest exact-head Runtime, Core, HTTP Helper,
 coverage, audit, toolkit and native workflows, including every required job.
 The toolkit currently has eight matrix lanes plus the descriptor and installed

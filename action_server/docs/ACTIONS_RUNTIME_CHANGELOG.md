@@ -8,6 +8,10 @@ an Actions Runtime release.
 
 ## Unreleased
 
+## actions-runtime-1.2.0
+
+Release candidate. Qualification is in progress.
+
 ## actions-runtime-1.1.2
 
 - Add native Ubuntu 24.04 Linux ARM64 standalone and Go-wrapper delivery, with browser, storage and history acceptance. This does not establish Debian 12/Pi standalone compatibility.
