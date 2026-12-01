@@ -82,7 +82,11 @@ def test_package_scoped_http_actions_have_distinct_mcp_tools(monkeypatch, select
                 if selection == "all"
                 else ["do_it"]
             )
-            assert [tool["name"] for tool in tools] == expected_names
+            assert [tool["name"] for tool in tools] == expected_names + [
+                "catalog_call",
+                "catalog_describe",
+                "catalog_search",
+            ]
             for package_name, tool in zip(packages, tools):
                 assert tool["_meta"] == {"package": package_name}
                 assert tool["annotations"]["title"] == "Do It"

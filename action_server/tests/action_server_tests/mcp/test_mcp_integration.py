@@ -958,7 +958,7 @@ def prompt_{suffix}() -> str:
 
     before = run_async_in_new_thread(catalog_names)
     assert before == {
-        "tools": ["tool_before"],
+        "tools": ["tool_before", "catalog_call", "catalog_describe", "catalog_search"],
         "resources": ["catalog://before"],
         "prompts": ["prompt_before"],
         "revision": before["revision"],
@@ -968,7 +968,12 @@ def prompt_{suffix}() -> str:
     def assert_fresh_catalogs() -> None:
         after = run_async_in_new_thread(catalog_names)
         assert after == {
-            "tools": ["tool_after"],
+            "tools": [
+                "tool_after",
+                "catalog_call",
+                "catalog_describe",
+                "catalog_search",
+            ],
             "resources": ["catalog://after"],
             "prompts": ["prompt_after"],
             "revision": after["revision"],

@@ -233,6 +233,16 @@ def _add_start_server_command(command_parser, defaults):
     )
 
     start_parser.add_argument(
+        "--mcp-catalog-mode",
+        choices=("full", "compact"),
+        default="full",
+        help=(
+            "Use the full MCP tool listing by default, or opt in to compact discovery "
+            "with catalog search/describe/call for ordinary Actions."
+        ),
+    )
+
+    start_parser.add_argument(
         "--parent-pid",
         type=int,
         help=(

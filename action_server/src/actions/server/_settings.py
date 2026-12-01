@@ -369,6 +369,7 @@ class Settings:
     worker_startup_timeout: float = 30.0
 
     full_openapi_spec: bool = False
+    mcp_catalog_mode: str = "full"
 
     use_https: bool = False
 
@@ -463,6 +464,7 @@ class Settings:
             "reuse_processes",
             "worker_startup_timeout",
             "full_openapi_spec",
+            "mcp_catalog_mode",
             "ssl_self_signed",
             "ssl_keyfile",
             "ssl_certfile",

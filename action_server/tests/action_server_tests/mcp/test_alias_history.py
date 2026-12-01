@@ -182,6 +182,9 @@ def test_bare_alias_is_not_reassigned_after_collision_arrival_and_removal(
     assert {tool["name"] for tool in request("tools/list")["tools"]} == {
         "package1__do_it",
         "package2__do_it",
+        "catalog_call",
+        "catalog_describe",
+        "catalog_search",
     }
 
 
@@ -326,6 +329,22 @@ def test_alias_ownership_survives_restart_and_action_uuid_change(tmp_path, monke
         assert [tool.name for tool in helper._tools] == ["do_it"]
 
 
+def test_native_catalog_builtin_does_not_reassign_a_retired_tool_name(catalog):
+    from hashlib import sha256
+
+    from actions.server._models import McpCatalogName
+
+    db, routes, _request, _invoked, _insert = catalog
+    name = "catalog_search"
+    key = sha256(
+        b"actions.mcp.catalog-key.v1\0" + json.dumps(["tool", name]).encode("utf-8")
+    ).hexdigest()
+    with db.transaction():
+        db.insert(McpCatalogName(key, "tool", name, "old-package", "old-action"))
+    with pytest.raises(ValueError, match="cannot be assigned to a native catalog tool"):
+        routes.prepare_actions()
+
+
 def test_equivalent_catalogs_ignore_unrelated_reservation_histories(monkeypatch):
     from actions.server import _actions_run
     from actions.server._api_action_routes import _ActionRoutes
@@ -404,7 +423,12 @@ def test_invalid_catalog_does_not_reserve_candidate_names(catalog):
     with pytest.raises(ValueError):
         routes.register_actions()
     assert db.all(McpCatalogName) == original
-    assert [tool["name"] for tool in request("tools/list")["tools"]] == ["valid"]
+    assert [tool["name"] for tool in request("tools/list")["tools"]] == [
+        "valid",
+        "catalog_call",
+        "catalog_describe",
+        "catalog_search",
+    ]
 
 
 def test_v12_migration_creates_empty_history_matching_fresh_schema(tmp_path):

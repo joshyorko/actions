@@ -34,6 +34,21 @@ If False, the tool's domain of interaction is closed. For example, the world of 
 
 - <b>`meta`</b>: Optional JSON metadata to include in the MCP tool's `_meta` field.
 
+Action Server's catalog search recognizes the optional `actions.catalog` object
+inside tool metadata. Its `categories` and `tags` are lists of short strings,
+and `summary` is a short plain-text description. These fields improve discovery;
+they do not grant access or change direct MCP invocation. For example:
+
+```python
+@tool(meta={"actions.catalog": {
+    "categories": ["Recruiting"],
+    "tags": ["jobs", "search"],
+    "summary": "Find current job listings.",
+}})
+def search_jobs(query: str) -> list[dict[str, str]]:
+    ...
+```
+
 **Example:**
 
 ```python

@@ -1541,13 +1541,37 @@ pre-upgrade advertisements. Clients must rediscover on upgrade and after catalog
 changes. This guarantee covers recorded admissions, not arbitrary earlier names.
 
 Retired keys do not forward calls to hidden or disabled actions. Unavailable
-tools return `isError` with `tools/list` guidance; unavailable resources/prompts
-return protocol errors naming their discovery methods. `actions.catalogRevision`
-is a descriptor fingerprint, not a call precondition or authorization grant;
-identical descriptors preserve it, and a call already admitted against an old
-catalog can finish on that generation. Serving whitelists and authentication
-still apply to original package/action identities. External alias-keyed grants
-are not established by reservations.
+direct tools return `isError` with `tools/list` guidance; unavailable
+resources/prompts return protocol errors naming their discovery methods.
+`actions.catalogRevision` remains a descriptor fingerprint for the direct MCP
+surface. Native `catalog_search`, `catalog_describe`, and `catalog_call` bind
+their cursors and exact calls to the current projection revision; a stale
+revision requires rediscovery and never selects a replacement name. These
+builtins read only ordinary admitted MCP tools. MCP App tools with a `ui`
+association, Canvas, Task, and managed Work Items stay on their native direct
+paths. A call through `catalog_call` uses the same admitted callback as
+direct `tools/call`, including request headers/cookies and the normal Run path.
+The three builtin names are reserved from active ordinary tools and checked
+against existing `mcp_catalog_name` history so a retired tool name is never
+reassigned to a discovery builtin.
+
+The default `--mcp-catalog-mode full` keeps direct tools visible and adds the
+three discovery tools. `--mcp-catalog-mode compact` removes ordinary tools from
+the initial listing while retaining MCP App tools and native Canvas, Task, and
+managed tools. Resource and prompt inventories are unchanged. The authenticated
+read-only HTTP projection is `POST /api/catalog/v1/search` and
+`POST /api/catalog/v1/describe`; it shares the same admitted snapshot and
+requires the existing API-key/browser-session authentication when enabled.
+
+Ordinary MCP tool authors may add discovery metadata in `_meta` under
+`actions.catalog`: optional `categories`, `tags` (lists of at most 16 strings,
+each truncated to 64 characters), and `summary` (plain text truncated to 512
+characters). Other metadata does not become search fields. Metadata, search
+queries, filters, cursors, page sizes, result counts, and schema descriptions
+are bounded by `action_server/src/actions/server/mcp/catalog.py`; malformed
+metadata is ignored as discovery metadata rather than treated as authority.
+Serving whitelists and authentication still apply to original package/action
+identities. External alias-keyed grants are not established by reservations.
 
 Concrete resource URI ownership also retains complete admitted routing
 projections in `mcp_resource_routing`, starting with migration 14. Each canonical

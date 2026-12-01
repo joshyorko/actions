@@ -114,6 +114,7 @@ class _ActionRoutes:
         invoice_canvas: "InvoiceCanvasMcp | None" = None,
         canvas_foundry: "CanvasMcp | None" = None,
         task_service: "TaskService | None" = None,
+        compact_discovery: bool = False,
     ):
         """
         Args:
@@ -139,6 +140,7 @@ class _ActionRoutes:
             invoice_canvas=invoice_canvas,
             canvas_foundry=canvas_foundry,
             task_service=task_service,
+            compact_discovery=compact_discovery,
         )
 
     def setup_mcp_server(self, api_key: str | None) -> None:
@@ -265,6 +267,7 @@ class _ActionRoutes:
 
         from . import _actions_run
         from ._models import Action, ActionPackage, McpCatalogName, get_db
+        from .mcp.catalog import BUILTIN_TOOL_NAMES
         from .mcp.setup_mcp_server_from_actions import McpServerSetupHelper
 
         db = get_db()
@@ -306,6 +309,17 @@ class _ActionRoutes:
             actions_to_register.append((action_package, action))
 
         reserved_names = {binding.id: binding for binding in db.all(McpCatalogName)}
+        for builtin_name in BUILTIN_TOOL_NAMES:
+            encoded_key = json.dumps(["tool", builtin_name]).encode("utf-8")
+            key = sha256(b"actions.mcp.catalog-key.v1\0" + encoded_key).hexdigest()
+            previous = reserved_names.get(key)
+            if previous is not None:
+                raise ValueError(
+                    f"MCP tool key {builtin_name!r} is reserved for "
+                    f"{(previous.package_name, previous.action_name)!r}; "
+                    "it cannot be assigned to a native catalog tool. Rename the "
+                    "conflicting action or public key before retrying admission."
+                )
         tool_names = next_mcp_server_setup_helper.resolve_tool_names(
             actions_to_register
         )

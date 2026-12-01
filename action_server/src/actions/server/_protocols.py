@@ -237,6 +237,7 @@ class ArgumentsNamespaceStart(ArgumentsNamespaceBaseImportOrStart):
     ssl_certfile: str
     oauth2_settings: str
     auto_reload: bool
+    mcp_catalog_mode: str
     # Distributed mode (Redis)
     redis_url: Optional[str]
     redis_password: Optional[str]

@@ -54,6 +54,9 @@ def test_embedded_mcp_v2_showcase_template_end_to_end(
     catalogs = observed["catalogs"]
     tools = {tool["name"]: tool for tool in catalogs["tools/list"]["tools"]}
     assert set(tools) == {
+        "catalog_call",
+        "catalog_describe",
+        "catalog_search",
         "lookup_demo_item",
         "search_demo_catalog",
     }
