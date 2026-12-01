@@ -434,3 +434,42 @@ def test_catalog_cursor_round_trips_maximum_unicode_query():
     assert token
     next_page = projection.search(query, limit=1, page_token=token)
     assert page["results"][0]["name"] != next_page["results"][0]["name"]
+
+
+def test_literal_name_wins_and_cursor_distinguishes_normalized_queries():
+    from actions.server.mcp.catalog import McpCatalogProjection
+
+    projection = McpCatalogProjection.from_admitted_tools(
+        [_entry("get_user"), _entry("get__user"), _entry("get_get_user")],
+        revision="r",
+    )
+    for name in ("get_user", "get__user", "get_get_user"):
+        page = projection.search(name, limit=1)
+        assert page["results"][0]["name"] == name
+    page = projection.search("get_user", limit=1)
+    with pytest.raises(ValueError, match="does not match"):
+        projection.search("get__user", limit=1, page_token=page["next_page_token"])
+
+
+def test_bounded_describe_does_not_hide_the_required_tool_schema(monkeypatch):
+    from mcp.types import ToolAnnotations
+
+    from actions.server.mcp import catalog
+
+    monkeypatch.setattr(catalog, "MAX_SCHEMA_BYTES", 64)
+    sample_tool, info = _entry("example")
+    sample_tool.annotations = ToolAnnotations(
+        read_only_hint=True, destructive_hint=False
+    )
+    sample_tool.input_schema = {
+        "type": "object",
+        "properties": {"required_field": {"type": "string", "description": "v" * 100}},
+        "required": ["required_field"],
+    }
+    projection = catalog.McpCatalogProjection.from_admitted_tools(
+        [(sample_tool, info)], revision="r"
+    )
+    result = projection.describe(["example"], revision="r")["results"][0]
+    assert result["input_schema"] is None
+    assert not result["catalog_callable"]
+    assert not projection.can_call("example")

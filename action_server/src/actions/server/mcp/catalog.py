@@ -60,7 +60,8 @@ class _Entry:
 
     def supports_catalog_call(self) -> bool:
         return (
-            self.annotations.get("readOnlyHint") is True
+            self.input_schema_available
+            and self.annotations.get("readOnlyHint") is True
             and self.annotations.get("destructiveHint") is False
         )
 
@@ -334,6 +335,7 @@ class McpCatalogProjection:
             raise ValueError(
                 "package and category filters must be at most 128 characters"
             )
+        literal_name = query.strip()
         query_tokens = _tokens(query)
         if len(query_tokens) > MAX_QUERY_TOKENS:
             raise ValueError("query must contain at most 12 distinct tokens")
@@ -347,7 +349,7 @@ class McpCatalogProjection:
         category_filter = _filter_key(category)
         filter_digest = sha256(
             json.dumps(
-                [list(query_tokens), package_filter, category_filter],
+                [literal_name, list(query_tokens), package_filter, category_filter],
                 ensure_ascii=True,
             ).encode()
         ).hexdigest()
@@ -373,7 +375,11 @@ class McpCatalogProjection:
                 _filter_key(value) for value in entry.categories
             }:
                 continue
-            score = self._score(entry, query_tokens)
+            score = (
+                100_000
+                if entry.name == literal_name
+                else self._score(entry, query_tokens)
+            )
             if score > 0 or not query_tokens:
                 ranked.append((score, entry.name, entry))
         ranked.sort(key=lambda item: (-item[0], item[1]))

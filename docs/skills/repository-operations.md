@@ -1555,10 +1555,17 @@ The three builtin names are reserved from active ordinary tools and checked
 against existing `mcp_catalog_name` history so a retired tool name is never
 reassigned to a discovery builtin.
 
+Qualify exact-call revision fencing by replacing an admitted callback while
+keeping the public descriptor identical. A call using the pre-reload revision
+must return stale with zero invocations of the replacement. Catalog calls
+require explicit read-only and non-destructive action annotations. Actions
+requiring native tool approval remain directly listed in compact mode, as do
+MCP Apps and managed tools; compact size depends on those retained tools.
+
 The default `--mcp-catalog-mode full` keeps direct tools visible and adds the
-three discovery tools. `--mcp-catalog-mode compact` removes ordinary tools from
-the initial listing while retaining MCP App tools and native Canvas, Task, and
-managed tools. Resource and prompt inventories are unchanged. The authenticated
+three discovery tools. `--mcp-catalog-mode compact` hides ordinary tools eligible
+for `catalog_call`. Direct-only Actions, MCP Apps, and native tools remain
+listed, so initial size depends on the retained descriptors. Resource and prompt inventories are unchanged. The authenticated
 read-only HTTP projection is `POST /api/catalog/v1/search` and
 `POST /api/catalog/v1/describe`; it shares the same admitted snapshot and
 requires the existing API-key/browser-session authentication when enabled.
@@ -1935,14 +1942,7 @@ must agree. Native release notes come from
 workflow must leave `release_text` unset so the pinned release action reads
 that file; a non-empty `release_text` bypasses changelog parsing. The action's
 default heading level is H2 and its pinned `submark -O --h2 "$TAG"` lookup
-requires an exact heading such as `Qualify exact-call revision fencing by replacing an admitted callback while
-keeping the public descriptor identical. A call using the pre-reload revision
-must return stale with zero invocations of the replacement. Catalog calls
-require explicit read-only and non-destructive action annotations. Actions
-requiring native tool approval remain directly listed in compact mode, as do
-MCP Apps and managed tools; compact size depends on those retained tools.
-
-## actions-runtime-1.0.3` (a date suffix
+requires an exact heading such as `## actions-runtime-1.0.3` (a date suffix
 does not match). The selected section runs through the next H1 or H2, includes
 any H3 subsections, and omits its matched heading. The generic `inv set-version`
 helper updates the legacy `action_server/docs/CHANGELOG.md` using a dated H2;
