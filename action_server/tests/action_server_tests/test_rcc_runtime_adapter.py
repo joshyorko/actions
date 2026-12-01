@@ -1832,6 +1832,184 @@ def test_process_startup_failure_closes_listener_and_accept_future(
     assert fake_future.result_timeouts
 
 
+def test_worker_startup_timeout_is_actionable_and_cleans_up(monkeypatch, tmp_path):
+    import io
+    from concurrent.futures import TimeoutError
+    from types import SimpleNamespace
+
+    from actions.server import _actions_process_pool as process_pool
+
+    class FakeSocket:
+        def __init__(self):
+            self.closed = False
+
+        def getsockname(self):
+            return ("127.0.0.1", 12345)
+
+        def shutdown(self, _how):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    class FakeFuture:
+        def __init__(self):
+            self.cancel_called = False
+            self.result_timeouts = []
+
+        def cancel(self):
+            self.cancel_called = True
+            return True
+
+        def result(self, timeout=None):
+            self.result_timeouts.append(timeout)
+            if timeout == 1:
+                return late_connection
+            raise TimeoutError()
+
+    class FakeConnection:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        pid = 123
+        stdout = io.BytesIO()
+        stderr = io.BytesIO()
+
+    fake_socket = FakeSocket()
+    late_connection = FakeConnection()
+    fake_future = FakeFuture()
+    fake_process = FakeProcess()
+    terminated = []
+    monkeypatch.setattr(
+        process_pool, "_create_server_socket", lambda *args: fake_socket
+    )
+    monkeypatch.setattr(
+        "actions.server._robo_utils.run_in_thread.run_in_thread",
+        lambda *args, **kwargs: fake_future,
+    )
+    monkeypatch.setattr(
+        process_pool.subprocess, "Popen", lambda *args, **kwargs: fake_process
+    )
+    monkeypatch.setattr(process_pool, "_get_process_handle_key", lambda *args: "key")
+    monkeypatch.setattr(
+        "actions.server._actions_run_helpers.get_action_package_cwd",
+        lambda *args: tmp_path,
+    )
+    monkeypatch.setattr(
+        "actions.server._robo_utils.process.build_subprocess_kwargs",
+        lambda **kwargs: {},
+    )
+    monkeypatch.setattr(
+        "actions.server._robo_utils.process.build_python_launch_env",
+        lambda env: env,
+    )
+    monkeypatch.setattr(
+        "actions.server._actions_run_helpers._add_preload_actions_dir_to_env_pythonpath",
+        lambda env: None,
+    )
+    monkeypatch.setattr(
+        "actions.server._rcc_runtime_adapter.load_descriptor",
+        lambda env_json: None,
+    )
+    monkeypatch.setattr(
+        "actions.server._rcc_runtime_adapter.new_receipt_path",
+        lambda datadir: tmp_path / "receipt.json",
+    )
+    monkeypatch.setattr(
+        "actions.server._robo_utils.process.kill_process_and_subprocesses",
+        lambda pid: terminated.append(pid),
+    )
+
+    settings = SimpleNamespace(
+        datadir=tmp_path,
+        reuse_processes=False,
+        worker_startup_timeout=2.5,
+    )
+    package = SimpleNamespace(
+        id="package",
+        env_json=json.dumps({"PYTHON_EXE": sys.executable}),
+        directory=str(tmp_path),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Worker startup connection timed out after 2.5 seconds",
+    ) as error:
+        process_pool.ProcessHandle(settings, package, None)
+
+    assert str(error.value) == "Worker startup connection timed out after 2.5 seconds"
+    assert fake_future.result_timeouts == [2.5, 1]
+    assert fake_future.cancel_called
+    assert fake_socket.closed
+    assert late_connection.closed
+    assert terminated == [fake_process.pid]
+
+
+def test_process_pool_recovers_capacity_after_worker_startup_timeout(monkeypatch):
+    from types import SimpleNamespace
+
+    from actions.server import _actions_process_pool as process_pool
+
+    class FakeProcess:
+        def __init__(self):
+            self.pid = 456
+            self.key = "key"
+            self.can_reuse = True
+
+        def is_alive(self):
+            return True
+
+        def retire(self):
+            return True
+
+    attempts = []
+    fake_process = FakeProcess()
+
+    def create_process(*args, **kwargs):
+        attempts.append(None)
+        if len(attempts) == 1:
+            raise RuntimeError("Worker startup connection timed out after 2 seconds")
+        return fake_process
+
+    monkeypatch.setattr(process_pool, "ProcessHandle", create_process)
+    monkeypatch.setattr(process_pool, "_get_process_handle_key", lambda *args: "key")
+
+    pool = process_pool.ActionsProcessPool.__new__(process_pool.ActionsProcessPool)
+    pool._settings = SimpleNamespace(
+        max_processes=1, min_processes=0, reuse_processes=False
+    )
+    pool._lock = process_pool.threading.Lock()
+    pool._idle_processes = {}
+    pool._running_processes = {}
+    pool._pending_retirements = {}
+    pool._processes_running_semaphore = process_pool.threading.BoundedSemaphore(1)
+    pool._generation = 0
+    pool._post_run_cmd_args = None
+    pool.actions = [SimpleNamespace(action_package_id="package", name="test-action")]
+    pool.action_package_id_to_action_package = {
+        "package": SimpleNamespace(id="package")
+    }
+    action = pool.actions[0]
+
+    with pytest.raises(RuntimeError, match="Worker startup connection timed out"):
+        with pool.obtain_process_for_action(action):
+            pytest.fail("a worker must not be yielded after startup timeout")
+
+    assert pool._processes_running_semaphore.acquire(blocking=False)
+    pool._processes_running_semaphore.release()
+
+    with pool.obtain_process_for_action(action) as process:
+        assert process is fake_process
+
+    assert len(attempts) == 2
+    assert pool._processes_running_semaphore.acquire(blocking=False)
+    pool._processes_running_semaphore.release()
+
+
 def test_process_pool_releases_capacity_when_warmup_fails(monkeypatch):
     from types import SimpleNamespace
 

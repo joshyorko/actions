@@ -366,6 +366,7 @@ class Settings:
     min_processes: int = 2
     max_processes: int = 20
     reuse_processes: bool = False
+    worker_startup_timeout: float = 30.0
 
     full_openapi_spec: bool = False
 
@@ -460,6 +461,7 @@ class Settings:
             "min_processes",
             "max_processes",
             "reuse_processes",
+            "worker_startup_timeout",
             "full_openapi_spec",
             "ssl_self_signed",
             "ssl_keyfile",

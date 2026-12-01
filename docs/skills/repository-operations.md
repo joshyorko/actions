@@ -31,6 +31,19 @@ full package gate. Keep Poetry on PATH by executing package commands through
 the RCC gateway: a direct package Python invocation can pass ordinary tests yet
 fail clean-wheel tests that launch Poetry themselves.
 
+## Managed worker startup connection timeout
+
+The `action-server start --worker-startup-timeout SECONDS` option bounds the
+worker's TCP connection wait to 1-300 seconds (default 30). A timeout fails the
+current Run with `Worker startup connection timed out after N seconds`; it does
+not retry the action. Startup failure closes the listener, terminates the child,
+and closes a connection accepted during the cleanup race. The process-pool API
+releases the failed worker's capacity so a later request can start a replacement.
+Keep these boundaries covered by
+`test_worker_startup_timeout_is_actionable_and_cleans_up`,
+`test_process_pool_recovers_capacity_after_worker_startup_timeout`, and the
+start-help snapshot.
+
 ## OpenAPI, MCP and publication boundaries
 
 OpenAPI schema inclusion, MCP discovery and authorization are separate

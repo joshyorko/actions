@@ -259,12 +259,20 @@ class ProcessHandle:
                             "Unable to cancel the TCP accept future.", exc_info=True
                         )
                     try:
-                        connection_future.result(timeout=1)
+                        late_connection = connection_future.result(timeout=1)
                     except BaseException:
                         log.debug(
                             "TCP accept future finished during startup cleanup.",
                             exc_info=True,
                         )
+                    else:
+                        try:
+                            late_connection.close()
+                        except (AttributeError, OSError):
+                            log.debug(
+                                "Unable to close the late TCP worker connection.",
+                                exc_info=True,
+                            )
 
             def cleanup_process():
                 try:
@@ -340,11 +348,23 @@ class ProcessHandle:
                 cleanup_process()
                 raise
 
+            startup_timeout = settings.worker_startup_timeout
             try:
-                s = connection_future.result(10)
+                s = connection_future.result(startup_timeout)
+            except TimeoutError as error:
+                log.exception(
+                    "Worker startup connection timed out after %g seconds.",
+                    startup_timeout,
+                )
+                cleanup_startup()
+                cleanup_process()
+                raise RuntimeError(
+                    "Worker startup connection timed out after "
+                    f"{startup_timeout:g} seconds"
+                ) from error
             except Exception:
                 log.exception(
-                    "Process that runs action did not connect back in the available timeout."
+                    "Worker process failed before establishing its startup connection."
                 )
                 cleanup_startup()
                 cleanup_process()

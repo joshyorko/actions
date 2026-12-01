@@ -74,6 +74,20 @@ def str2bool(v):
         raise argparse.ArgumentTypeError("Boolean value expected.")
 
 
+def _worker_startup_timeout(value: str) -> float:
+    try:
+        timeout = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "Worker startup timeout must be a number."
+        ) from error
+    if not 1.0 <= timeout <= 300.0:
+        raise argparse.ArgumentTypeError(
+            "Worker startup timeout must be between 1 and 300 seconds."
+        )
+    return timeout
+
+
 def _add_start_server_command(command_parser, defaults):
     from actions.server._cli_helpers import add_data_args, add_verbose_args
 
@@ -191,6 +205,16 @@ def _add_start_server_command(command_parser, defaults):
             "process (note that in this case care must be taken so that memory leakage "
             "does not happen in the action and that global state from one run does not "
             "interfere with a subsequent run)."
+        ),
+    )
+    start_parser.add_argument(
+        "--worker-startup-timeout",
+        type=_worker_startup_timeout,
+        default=defaults["worker_startup_timeout"],
+        metavar="SECONDS",
+        help=(
+            "Maximum seconds to wait for an action worker to connect during startup "
+            "(1-300, default: %(default)s)."
         ),
     )
 

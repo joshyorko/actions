@@ -223,6 +223,7 @@ class ArgumentsNamespaceStart(ArgumentsNamespaceBaseImportOrStart):
     parent_pid: int
     port: bool
     server_url: str
+    worker_startup_timeout: float
     cors_allow_origins: Sequence[str]
     https: bool
     ssl_self_signed: bool
