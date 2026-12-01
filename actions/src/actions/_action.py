@@ -158,13 +158,13 @@ class Action:
                     # Not a pydantic type (nor anything with a `model_json_schema`).
                     # We need to convert it to a pydantic type.
 
-                    from actions._raw_types_handler import _obtain_raw_types_handler
+                    from actions._raw_types_handler import _RawTypesHandler
 
                     if param_name is None:
                         param_name = "return_value"
 
                     try:
-                        param_type = _obtain_raw_types_handler(param_name, param_type)
+                        param_type = _RawTypesHandler(param_type)
                     except Exception:
                         raise InvalidArgumentsError(
                             f"Error. It was not possible to create the schema for: '{param_name}' in '{method_name}'. Type: {repr(param_type)}."

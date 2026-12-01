@@ -620,10 +620,16 @@ selecting the property first discards sibling `$defs` needed by nested list
 items. Generate action input schemas with `get_type_hints(...,
 include_extras=True)` so `Annotated` field constraints remain visible. Cover both
 the Core `actions list` discovery result and Action Server package
-synchronization plus MCP invocation. Core and Runtime publish through separate
-workflows, and the Runtime lock may hold a specific Core version: publish and
-verify the Core artifact before updating and validating the Runtime consumer
-floor and lock.
+synchronization plus MCP invocation. Preserve validation metadata for ordinary
+JSON parameters and retain the existing managed-parameter injection. Use an
+internal Pydantic field name independent of the public parameter and avoid
+sharing validators by annotation representation across model reloads.
+A single integration PR can update the Core version, Runtime dependency floor,
+and Runtime's directory-source Poetry lock together. Test that PR with the exact
+candidate Core wheel. After merge, publish and verify Core before qualifying
+Runtime against the registry wheel. For RCC-managed packages, verify the Core
+version inside the package worker. An exact worker pin must change for that
+package to receive the fix.
 
 Runtime-executed Action Server test packages must likewise pin the published
 `actions-core=1.0.2` wheel. The Runtime worker imports `EPManagedParameters`,

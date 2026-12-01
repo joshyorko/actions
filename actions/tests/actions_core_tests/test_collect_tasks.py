@@ -223,3 +223,58 @@ def test_collect_duplicated_tasks(datadir, tmpdir) -> None:
     assert "an action with the name 'main' was already found" in str(
         result.stdout.decode("utf-8")
     )
+
+
+def test_annotated_underscore_parameter_discovers_and_converts():
+    from typing import Annotated
+
+    import pytest
+    from pydantic import Field
+
+    from actions._action import Action
+    from actions._commands import _validate_and_convert_kwargs
+    from actions._customization._plugin_manager import PluginManager
+    from actions._exceptions import InvalidArgumentsError
+
+    def run(_value: Annotated[int, Field(gt=0)]) -> int:
+        return _value
+
+    pm = PluginManager()
+    task = Action(pm, "data", __file__, run, {})
+    assert task.input_schema["properties"]["_value"]["exclusiveMinimum"] == 0
+    assert _validate_and_convert_kwargs(pm, task, {"_value": 1})[0] == {"_value": 1}
+    for invalid in (0, "2"):
+        with pytest.raises(InvalidArgumentsError):
+            _validate_and_convert_kwargs(pm, task, {"_value": invalid})
+
+
+def test_annotated_models_enforce_bounds_and_use_current_model_identity():
+    from typing import Annotated
+
+    import pytest
+    from pydantic import Field, create_model
+
+    from actions._action import Action
+    from actions._commands import _validate_and_convert_kwargs
+    from actions._customization._plugin_manager import PluginManager
+    from actions._exceptions import InvalidArgumentsError
+
+    pm = PluginManager()
+    for field_name in ("first", "second"):
+        row = create_model("Row", __module__="billing", **{field_name: (str, ...)})
+
+        def run(
+            sources: Annotated[list[row], Field(min_length=1, max_length=100)],
+        ) -> str:
+            return getattr(sources[0], field_name)
+
+        task = Action(pm, "billing", __file__, run, {})
+        items = task.input_schema["properties"]["sources"]["items"]
+        assert list(items["properties"]) == [field_name]
+        converted, _ = _validate_and_convert_kwargs(
+            pm, task, {"sources": [{field_name: "ok"}]}
+        )
+        assert task.run(**converted) == "ok"
+        for invalid in ([], [{field_name: "extra"}] * 101):
+            with pytest.raises(InvalidArgumentsError):
+                _validate_and_convert_kwargs(pm, task, {"sources": invalid})
