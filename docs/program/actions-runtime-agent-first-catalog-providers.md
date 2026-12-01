@@ -195,6 +195,18 @@ and wiring selection passed all 15 cases on the configured backends
 (exit 0, JUnit SHA-256 `af09a27ecbed6a359a184b4c8ac35fd5bf137ce3d205b211d4cf35a903adec8e`).
 The full hosted invoice gate must still run on the updated PR head.
 
+The Astra review of `2f6df212` passed historical MCP ownership and verified
+the installed wheel against the commit blobs. It found that an existing Core
+regression imported a removed private helper. The test now exercises the
+current raw-type conversion and rejection contract alongside the unchanged
+public schema golden. In `actions/`, `python -m pytest -o addopts= -p no:cacheprovider -q tests/actions_tests/test_actions_custom_data_models.py tests/actions_core_tests/test_collect_tasks.py`
+exited 0 with 27 passes (JUnit SHA-256
+`ef9a6edf897e4b6cc672950eeb4664f48507a0237f1a946e75f55927bf0a32f2`).
+The full Core suite in the prepared Linux CPython 3.12 environment
+(`python -m pytest -o addopts= -p no:cacheprovider -q` in `actions/`)
+exited 0 with 486 passes and five skips. JUnit SHA-256
+`6abf7aac670a3b49fcaae547659590e5dad3c998b5d6080becfa82b22a9cb6bf`.
+
 The [bounded catalog selection model](evidence/actions-runtime-agent-first-catalog-providers/catalog-selection/CatalogSelection.tla)
 uses one caller, one selection, one pending call, and two generations. Run
 `statechart CatalogSelection.tla --config <case>.cfg --out <scratch>`.

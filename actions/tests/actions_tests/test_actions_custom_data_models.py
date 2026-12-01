@@ -319,20 +319,18 @@ def test_table_serialization():
 
 
 def test_custom_pydantic_type():
-    from actions._raw_types_handler import _obtain_raw_types_handler
+    import pytest
+    from pydantic import ValidationError
 
-    NewClass = _obtain_raw_types_handler("lst", list[int])
+    from actions._raw_types_handler import _RawTypesHandler
 
-    lst = NewClass.model_validate([1, 2, 3])
-    assert lst == [1, 2, 3]
-
-    assert NewClass.model_json_schema() == {
-        "items": {"type": "integer"},
-        "title": "Lst",
-        "type": "array",
-    }
-
-    assert NewClass.model_validate([1, 2, 3]) == [1, 2, 3]
+    handler = _RawTypesHandler(list[int])
+    assert handler.model_validate([1, "2", 3]) == [1, 2, 3]
+    with pytest.raises(ValidationError, match="valid integer"):
+        handler.model_validate([1, "invalid"])
+    schema = handler.model_json_schema()
+    assert schema["type"] == "array"
+    assert schema["items"] == {"type": "integer"}
 
 
 def test_list_in_input_output(datadir, data_regression, tmpdir):
