@@ -10,6 +10,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from hashlib import sha256
 from itertools import islice
 from typing import Any
 
@@ -32,6 +33,12 @@ MAX_EXACT_NAME = 256
 BUILTIN_TOOL_NAMES = frozenset({"catalog_search", "catalog_describe", "catalog_call"})
 
 
+def _filter_key(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return unicodedata.normalize("NFKC", value).strip().casefold()
+
+
 @dataclass(frozen=True)
 class _Entry:
     name: str
@@ -46,10 +53,16 @@ class _Entry:
     output_schema: dict[str, Any] | None
     searchable_tokens: frozenset[str]
     name_tokens: frozenset[str]
-    model_visible: bool
+    instructions: str
     input_schema_available: bool
     output_schema_available: bool
     schema_truncated: bool
+
+    def supports_catalog_call(self) -> bool:
+        return (
+            self.annotations.get("readOnlyHint") is True
+            and self.annotations.get("destructiveHint") is False
+        )
 
     def summary_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +73,7 @@ class _Entry:
             "summary": self.summary,
             "categories": list(self.categories),
             "annotations": dict(self.annotations),
+            "catalog_callable": self.supports_catalog_call(),
             "input_schema_available": self.input_schema_available,
             "output_schema_available": self.output_schema_available,
         }
@@ -199,8 +213,11 @@ class McpCatalogProjection:
     ) -> "McpCatalogProjection":
         entries: list[_Entry] = []
         truncated = False
-        for index, (tool, info) in enumerate(tools_and_info):
-            if index >= MAX_CANDIDATES:
+        for tool, info in tools_and_info:
+            metadata = info.mcp_meta if isinstance(info.mcp_meta, dict) else {}
+            if isinstance(metadata.get("ui"), dict):
+                continue
+            if len(entries) >= MAX_CANDIDATES:
                 truncated = True
                 break
             identity = info.identity or ("", info.action.name)
@@ -213,7 +230,6 @@ class McpCatalogProjection:
             except UnicodeEncodeError:
                 truncated = True
                 continue
-            metadata = info.mcp_meta if isinstance(info.mcp_meta, dict) else {}
             catalog_meta = metadata.get("actions.catalog")
             if not isinstance(catalog_meta, dict):
                 catalog_meta = {}
@@ -227,8 +243,6 @@ class McpCatalogProjection:
             )
             input_schema_available = _schema_is_bounded(input_schema)
             output_schema_available = _schema_is_bounded(output_schema)
-            ui_meta = metadata.get("ui")
-            model_visible = not isinstance(ui_meta, dict)
             title = _clean_text(
                 (tool.annotations.title if tool.annotations else None) or tool.name,
                 MAX_METADATA_ITEM_LENGTH,
@@ -275,7 +289,7 @@ class McpCatalogProjection:
                     output_schema=output_schema,
                     searchable_tokens=frozenset(_normalise(searchable).split()),
                     name_tokens=frozenset(_normalise(tool.name).split()),
-                    model_visible=model_visible,
+                    instructions=_clean_text(tool.description or "", 4096),
                     input_schema_available=input_schema_available,
                     output_schema_available=output_schema_available,
                     schema_truncated=not input_schema_available
@@ -284,7 +298,7 @@ class McpCatalogProjection:
             )
         entries.sort(key=lambda item: item.name)
         return cls(
-            tuple(entry for entry in entries if entry.model_visible),
+            tuple(entries),
             revision,
             truncated=truncated,
         )
@@ -297,6 +311,10 @@ class McpCatalogProjection:
 
     def contains(self, name: str) -> bool:
         return name in self._by_name
+
+    def can_call(self, name: str) -> bool:
+        entry = self._by_name.get(name)
+        return entry is not None and entry.supports_catalog_call()
 
     def search(
         self,
@@ -325,18 +343,20 @@ class McpCatalogProjection:
             or not 1 <= limit <= MAX_PAGE_SIZE
         ):
             raise ValueError("limit must be between 1 and 50")
-        package_filter = _normalise(package or "")
-        category_filter = _normalise(category or "")
+        package_filter = _filter_key(package)
+        category_filter = _filter_key(category)
+        filter_digest = sha256(
+            json.dumps(
+                [list(query_tokens), package_filter, category_filter],
+                ensure_ascii=True,
+            ).encode()
+        ).hexdigest()
         offset = 0
         if page_token:
             cursor = self._decode_cursor(page_token)
             if cursor.get("revision") != self.revision:
                 return {"revision": self.revision, "stale": True, "results": []}
-            if cursor.get("filters") != [
-                list(query_tokens),
-                package_filter,
-                category_filter,
-            ]:
+            if cursor.get("filters") != filter_digest:
                 raise ValueError("page token does not match this search")
             offset = cursor.get("offset", 0)
             if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
@@ -344,10 +364,13 @@ class McpCatalogProjection:
 
         ranked: list[tuple[int, str, _Entry]] = []
         for entry in self._entries:
-            if package_filter and _normalise(entry.package) != package_filter:
+            if (
+                package_filter is not None
+                and _filter_key(entry.package) != package_filter
+            ):
                 continue
-            if category_filter and category_filter not in {
-                _normalise(value) for value in entry.categories
+            if category_filter is not None and category_filter not in {
+                _filter_key(value) for value in entry.categories
             }:
                 continue
             score = self._score(entry, query_tokens)
@@ -360,7 +383,7 @@ class McpCatalogProjection:
             self._encode_cursor(
                 {
                     "revision": self.revision,
-                    "filters": [list(query_tokens), package_filter, category_filter],
+                    "filters": filter_digest,
                     "offset": next_offset,
                 }
             )
@@ -411,6 +434,12 @@ class McpCatalogProjection:
                 matched += 2
                 score += 80
                 index += 2
+            elif len(token) >= 3 and any(
+                candidate.startswith(token) for candidate in entry.name_tokens
+            ):
+                matched += 1
+                score += 25
+                index += 1
             elif len(token) >= 5 and any(
                 _within_one_edit(token, candidate)
                 for candidate in searchable_tokens
@@ -424,7 +453,9 @@ class McpCatalogProjection:
         if matched != len(query_tokens):
             return 0
         phrase = " ".join(query_tokens)
-        if phrase in name:
+        if phrase == name:
+            score += 10000
+        elif phrase in name:
             score += 100
         return score
 
@@ -458,6 +489,7 @@ class McpCatalogProjection:
             results.append(
                 {
                     **entry.summary_dict(),
+                    "description": entry.instructions,
                     "input_schema": (
                         copy.deepcopy(entry.input_schema)
                         if entry.input_schema_available

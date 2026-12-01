@@ -238,7 +238,9 @@ def test_exact_catalog_call_reuses_the_admitted_callback_and_compact_mode_keeps_
                 SimpleNamespace(name="jobs"),
                 SimpleNamespace(
                     name="search_jobs",
-                    options="",
+                    options=json.dumps(
+                        {"read_only_hint": True, "destructive_hint": False}
+                    ),
                     input_schema=(
                         '{"type":"object","properties":{"query":{"type":"string"}}}'
                     ),
@@ -298,6 +300,10 @@ def test_exact_catalog_call_reuses_the_admitted_callback_and_compact_mode_keeps_
         }
         compact = helper(compact=True, task=True)
         compact_tools = await compact._list_tools(SimpleNamespace(), None)
+        assert (
+            compact_tools.meta["actions.catalogRevision"]
+            != direct_tools.meta["actions.catalogRevision"]
+        )
         assert {tool.name for tool in compact_tools.tools} == {
             "app_only",
             "model_app",
@@ -340,6 +346,7 @@ def test_exact_catalog_call_reuses_the_admitted_callback_and_compact_mode_keeps_
                 arguments={"name": "app_only", "revision": revision, "arguments": {}},
             ),
         )
+        assert denied.is_error
         assert "unavailable" in denied.content[0].text
         assert len(calls) == 1
         stale = await direct._call_tool(
@@ -352,9 +359,78 @@ def test_exact_catalog_call_reuses_the_admitted_callback_and_compact_mode_keeps_
         assert '"stale": true' in stale.content[0].text
         assert len(calls) == 1
 
+        direct.publish_validated_catalog(helper())
+        replaced = await direct._call_tool(
+            context,
+            CallToolRequestParams(
+                name="catalog_call",
+                arguments={
+                    "name": "search_jobs",
+                    "revision": revision,
+                    "arguments": {},
+                },
+            ),
+        )
+        assert replaced.is_error
+        assert '"stale": true' in replaced.content[0].text
+        assert len(calls) == 1
+
         call_tool = next(
             tool for tool in direct_tools.tools if tool.name == "catalog_call"
         )
         assert call_tool.annotations.read_only_hint is False
 
     run_async_in_new_thread(partial(check))
+
+
+def test_catalog_filters_visibility_before_budget_and_keeps_exact_symbols(monkeypatch):
+    from actions.server.mcp import catalog
+
+    monkeypatch.setattr(catalog, "MAX_CANDIDATES", 2)
+    entries = [
+        _entry("hidden", meta={"ui": {"visibility": ["app"]}}),
+        _entry("categorized", meta={"actions.catalog": {"categories": ["+"]}}),
+        _entry("ordinary"),
+    ]
+    projection = catalog.McpCatalogProjection.from_admitted_tools(entries, revision="r")
+    assert projection.contains("ordinary")
+    assert [item["name"] for item in projection.search(category="+")["results"]] == [
+        "categorized"
+    ]
+
+
+def test_catalog_exact_name_prefix_and_describe_instructions():
+    from actions.server.mcp.catalog import McpCatalogProjection
+
+    projection = McpCatalogProjection.from_admitted_tools(
+        [
+            _entry("a_status"),
+            _entry(
+                "status",
+                meta={"actions.catalog": {"summary": "Short"}},
+                description="Use the exact record ID when calling.",
+            ),
+            _entry("preview_resume"),
+        ],
+        revision="r",
+    )
+    assert projection.search("status")["results"][0]["name"] == "status"
+    assert projection.search("prev")["results"][0]["name"] == "preview_resume"
+    result = projection.describe(["status"], revision="r")["results"][0]
+    assert result["description"] == "Use the exact record ID when calling."
+    assert result["summary"] == "Short"
+
+
+def test_catalog_cursor_round_trips_maximum_unicode_query():
+    from actions.server.mcp.catalog import McpCatalogProjection
+
+    query = "界" * 240
+    projection = McpCatalogProjection.from_admitted_tools(
+        [_entry("one", description=query), _entry("two", description=query)],
+        revision="r",
+    )
+    page = projection.search(query, limit=1)
+    token = page["next_page_token"]
+    assert token
+    next_page = projection.search(query, limit=1, page_token=token)
+    assert page["results"][0]["name"] != next_page["results"][0]["name"]

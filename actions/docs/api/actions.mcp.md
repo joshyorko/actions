@@ -170,3 +170,6 @@ actions run actions.py -a make_a_summary
 ```python
 prompt(*args, **kwargs)
 ```
+
+Use exact catalog invocation only for tools marked read-only and non-destructive.
+Tools requiring native approval and MCP App tools remain available by their direct names.

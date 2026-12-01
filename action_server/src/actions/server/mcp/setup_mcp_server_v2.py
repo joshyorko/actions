@@ -3,10 +3,11 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from mcp import MCPError
 from mcp.types import (
@@ -78,6 +79,7 @@ class _McpCatalog:
     prompts: list[Prompt]
     prompt_name_to_action_info: dict[str, ActionInfo]
     resource_routing_history: tuple[ResourceRoutingProjection, ...] = ()
+    invocation_generation: str = field(default_factory=lambda: uuid4().hex, init=False)
 
 
 class McpResponseHandler:
@@ -268,16 +270,12 @@ class McpServerSetupHelper:
                 native_names.update(TOOL_NAMES)
             if self._managed_work_items is not None:
                 native_names.update(MANAGED_WORK_ITEM_TOOL_NAMES)
-            app_names = {
-                name
-                for name, info in catalog.tool_name_to_action_info.items()
-                if isinstance(info.mcp_meta, dict)
-                and isinstance(info.mcp_meta.get("ui"), dict)
-            }
-            ordinary_names = (
-                set(catalog.tool_name_to_action_info) - app_names - native_names
-            )
-            tools = [tool for tool in tools if tool.name not in ordinary_names]
+            projection = self._catalog_projection(catalog)
+            tools = [
+                tool
+                for tool in tools
+                if tool.name in native_names or not projection.can_call(tool.name)
+            ]
         tools.extend(self._catalog_discovery_tools())
         return ListToolsResult(tools=tools, **self._catalog_result_metadata(catalog))
 
@@ -328,6 +326,12 @@ class McpServerSetupHelper:
                                 "describe again."
                             ),
                         }
+                    elif not projection.can_call(name):
+                        result = {
+                            "revision": projection.revision,
+                            "stale": False,
+                            "error": "This action requires its native direct tool.",
+                        }
                     else:
                         call_arguments = arguments.get("arguments")
                         if not isinstance(call_arguments, dict):
@@ -343,11 +347,12 @@ class McpServerSetupHelper:
             except (TypeError, ValueError) as exc:
                 raise MCPError(INVALID_PARAMS, str(exc)) from exc
             return CallToolResult(
+                is_error=params.name == "catalog_call" and "error" in result,
                 content=[
                     TextContent(
                         type="text", text=json.dumps(result, ensure_ascii=False)
                     )
-                ]
+                ],
             )
         if (
             params.name == "capability_invoke"
@@ -439,11 +444,13 @@ class McpServerSetupHelper:
             and self._catalog_projection_cache is not None
         ):
             return self._catalog_projection_cache
-        revision = self._bound_catalog_revision(catalog)
-        if self.compact_discovery:
-            revision = sha256(
-                (revision + ":actions.compact-catalog/v1").encode()
-            ).hexdigest()
+        revision = sha256(
+            (
+                self._catalog_view_revision(catalog)
+                + ":"
+                + catalog.invocation_generation
+            ).encode()
+        ).hexdigest()
         projection = McpCatalogProjection.from_admitted_tools(
             (
                 (tool, catalog.tool_name_to_action_info[tool.name])
@@ -508,7 +515,7 @@ class McpServerSetupHelper:
                 "tools at the supplied catalog revision."
             ),
             "catalog_call": (
-                "Call one exact ordinary Action tool at the current catalog "
+                "Call one explicitly read-only, non-destructive Action at the current catalog "
                 "revision. Native Task, Canvas, MCP App and managed tools "
                 "remain on their direct paths."
             ),
@@ -716,13 +723,21 @@ class McpServerSetupHelper:
         canonical = json.dumps(catalog_contents, sort_keys=True, separators=(",", ":"))
         return sha256(canonical.encode("utf-8")).hexdigest()
 
+    def _catalog_view_revision(self, catalog: _McpCatalog) -> str:
+        revision = self._bound_catalog_revision(catalog)
+        if self.compact_discovery:
+            return sha256(
+                (revision + ":actions.compact-catalog/v1").encode()
+            ).hexdigest()
+        return revision
+
     def _catalog_result_metadata(
         self, catalog: _McpCatalog | None = None
     ) -> dict[str, Any]:
         if catalog is None:
             catalog = self._catalog
         return {
-            "_meta": {CATALOG_REVISION_META_KEY: self._bound_catalog_revision(catalog)},
+            "_meta": {CATALOG_REVISION_META_KEY: self._catalog_view_revision(catalog)},
             "ttlMs": CATALOG_TTL_MS,
             "cacheScope": CATALOG_CACHE_SCOPE,
         }
