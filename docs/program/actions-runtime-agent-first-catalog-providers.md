@@ -12,7 +12,7 @@ All five implementation worktrees start from that commit. T3 reports Codex `gpt-
 |---|---|---|---|---|
 | [#370](https://github.com/joshyorko/actions/issues/370) | RCC pin, adapters, provider manifests and templates | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-370` | Running | Pending |
 | [#371](https://github.com/joshyorko/actions/issues/371) | MCP/HTTP catalog and exact dispatch | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-371` | Running | Pending |
-| [#359](https://github.com/joshyorko/actions/issues/359) | RCC profile wrapper and env CLI | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-359` | Running | Pending |
+| [#359](https://github.com/joshyorko/actions/issues/359) | RCC profile wrapper and env CLI | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-359` | Implemented and verified locally. Independent review running. | `0ae144b10e646bbadec64053cd985be3c0ae14ac` |
 | [#362](https://github.com/joshyorko/actions/issues/362) | Worker lifecycle and timeout settings/start CLI | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-362` | Running | Pending |
 | [#365](https://github.com/joshyorko/actions/issues/365) | Core schemas and Runtime consumer regression | `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-cd5615d-lane-365` | Running | Pending |
 
@@ -65,6 +65,14 @@ The existing Run/claim model at the base SHA was run via PStack `statechart RunL
 | retained-launch-progress | 1 | 285 | Confirms existing fail-closed retained-launch gap |
 
 The model bounds are one Run/Work Item, two worker identities, and two Attempt/claim epochs. Candidate catalog authorization, ordinary worker startup and SQL replays require their own exact-head evidence. PStack `poteto-mode`, `interrogate` and `statechart` were found. A separate P-SAC or gstack skill was not found in the available skill locations.
+
+## RCC profiles lane evidence
+
+- The worker returned a patch against `cd5615d913772afea518f0a13ed0593cde284147` without a commit. Its Doctor exited 4 with read-only home state and the wrong outer RCC version. The coordinator applied formatting, fixed missing subcommand validation, and added a guard and regression for invalid RCC profile names before committing in the completed lane worktree.
+- Original focused regression against the baseline exited 1 with 6 failures, 2 passes. The new profile-validation regression against the unguarded lane exited 1 with 10 failures. Final focused `python -m pytest -o addopts= -q tests/action_server_tests/test_env_profile.py` in the prepared Runtime environment exited 0 with 18 passes. JUnit SHA-256 `09ef5380f546d57cecf099bfcceed12312dc6d2811a646739bb839c50859b2e7`. Focused Ruff, formatting, import sorting and diff checks passed.
+- Linux source CLI smoke via `python -m actions.server env profile …` completed 12 assertions over independent Actions and Robots homes, import without activation, switch, untargeted parent home isolation, rejected switch and malformed file, TLS status, credential omission and missing operation. Bundled RCC v18.19.12 SHA-256 `0a13e78201a71c1bbc19a2ee8ccc86dd60a67ec4ffa8cd3a9a8f254d148849ee`. CLI receipt SHA-256 `6a99412c96b5c80355719147e241e5ad06aea20be0a0c037668356986f1acaf3`.
+- Independent review task `node:delegated-task:command%3Amcp%3A77a633ff-6ce3-43a2-a0fe-5ca99b886242%3Adelegate-task%3Aactions-rc-359-review-0ae144b1` is running against the immutable lane commit. Integrated RCC 18.20.0, wheel, frozen and Windows corporate-network acceptance remain unverified.
+- Canonical guidance in `docs/skills/repository-operations.md` covers target resolution, profile import validation and secret-free status. The operator guide `action_server/docs/guides/08-clean-tools-caches.md` documents the verified CLI.
 
 ## Documentation receipts
 
