@@ -267,17 +267,17 @@ def test_profile_activation_failure_restores_prior_settings(monkeypatch, tmp_pat
 
     rcc = Rcc(tmp_path / "rcc", tmp_path)
     source = tmp_path / "approved.yaml"
-    source.write_bytes(b"name: corporate\nsettings:\n  meta:\n    name: corporate\n")
+    source.write_bytes("name: ΟΣΛΟΣ\nsettings:\n  meta:\n    name: ΟΣΛΟΣ\n".encode())
     paths = {
         "settings.yaml": b"prior settings",
-        "profile_corporate.yaml": b"prior profile",
+        "profile_οσλοσ.yaml": b"prior profile",
     }
     for leaf, contents in paths.items():
         (tmp_path / leaf).write_bytes(contents)
 
     def fail_after_mutation(*args, **kwargs):
         (tmp_path / "settings.yaml").unlink()
-        (tmp_path / "profile_corporate.yaml").write_bytes(b"new profile")
+        (tmp_path / "profile_οσλοσ.yaml").write_bytes(b"new profile")
         (tmp_path / "ca-bundle.pem").write_bytes(b"partially written certificate")
         return SimpleNamespace(success=False)
 

@@ -35,6 +35,13 @@ _CERTIFICATE_FAILURE_MARKERS = (
 )
 
 
+def _profile_filename(name: str) -> str:
+    # Go strings.ToLower uses a simple per-rune mapping. Whole-string Python
+    # lower casing changes final sigma and expands U+0130 to two code points.
+    normalized = "".join(character.lower()[0] for character in name)
+    return f"profile_{normalized}.yaml"
+
+
 def _is_certificate_failure(message: str) -> bool:
     normalized = message.casefold()
     return any(marker in normalized for marker in _CERTIFICATE_FAILURE_MARKERS)
@@ -587,14 +594,16 @@ class Rcc(object):
                 importing = filename is not None
                 if filename is None:
                     assert name is not None
-                    filename = home / f"profile_{name.lower()}.yaml"
+                    filename = home / _profile_filename(name)
                 profile_name, contents = self._read_profile(filename, activate=activate)
-                if name is not None and profile_name.lower() != name.lower():
+                if name is not None and _profile_filename(
+                    profile_name
+                ) != _profile_filename(name):
                     raise ValueError
 
                 paths = list(_ACTIVE_PROFILE_FILES) if activate else []
                 if importing:
-                    paths.append(f"profile_{profile_name.lower()}.yaml")
+                    paths.append(_profile_filename(profile_name))
                 for leaf in paths:
                     current = home / leaf
                     if current.is_symlink() or (

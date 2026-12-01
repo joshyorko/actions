@@ -2805,7 +2805,8 @@ Activation requires matching `settings.meta.name` and explicitly enabled
 `verify-ssl` when `settings.certificates` is present because bundled RCC treats
 an omitted verification flag in that section as false. Serialize Runtime profile
 mutations with RCC environment builds and restore both active and stored
-profile files on a failed command. Native RCC invocations outside the Runtime
+profile files on a failed command. Test switch and rollback with Unicode
+profile names against the exact filename created by bundled RCC. Native RCC invocations outside the Runtime
 do not acquire this Runtime lock. Resolve relative overrides before RCC enters
 a package's working directory.
 Certificate-related environment
