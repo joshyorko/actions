@@ -14,6 +14,7 @@ from actions.server._api_action_routes import _ActionRoutes
 from actions.server.foundry.bootstrap import create_runtime_canvas
 from actions.server.foundry.mcp import MODEL_TOOLS, URI
 from actions.server.foundry.models import FoundryAccessGrant, FoundryRequest
+from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
 
 pytest_plugins = ["action_server_tests.foundry_fixtures"]
 HTML = '<html><meta name="actions-artifact-content-type" content="text/html;profile=mcp-app"></html>'
@@ -74,7 +75,7 @@ def test_shared_runtime_route_exposes_sql_canvas_without_a_user_package(
                             await session.discover()
                             assert {
                                 tool.name for tool in (await session.list_tools()).tools
-                            } == MODEL_TOOLS
+                            } == MODEL_TOOLS | BUILTIN_TOOL_NAMES
                             resource = await session.read_resource(URI)
                             assert resource.contents[0].text == HTML
                             opened = await session.call_tool("canvas_open", {})

@@ -20,6 +20,7 @@ from actions.server.managed_work_items.contracts import (
     Operation,
     QueueRef,
 )
+from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
 from actions.server.mcp.setup_mcp_server_v2 import McpServerSetupHelper
 from actions.server.run_outputs.types import Actor
 
@@ -129,10 +130,12 @@ def test_setup_helper_lists_and_routes_only_attached_managed_tool():
     app = SimpleNamespace(audience="app")
 
     async def check():
-        assert [
+        assert {
             item.name for item in (await helper._list_tools(model, None)).tools
-        ] == ["managed_queues_list"]
-        assert (await helper._list_tools(app, None)).tools == []
+        } == BUILTIN_TOOL_NAMES | {"managed_queues_list"}
+        assert {
+            item.name for item in (await helper._list_tools(app, None)).tools
+        } == BUILTIN_TOOL_NAMES
         routed = await helper._call_tool(
             model,
             SimpleNamespace(name="managed_queues_list", arguments={"limit": 2}),

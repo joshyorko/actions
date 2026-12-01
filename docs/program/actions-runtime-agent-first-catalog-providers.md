@@ -183,6 +183,18 @@ The six coexistence cases failed before the repair. The alias-history,
 projection, and repeated-directory CLI rerun exited 0 (43 passed, JUnit
 SHA-256 `3ca168211fed6a625b01b82e497f8e245196de5df1c47044bae9a0e42bb94216`).
 
+The [invoice CI job on `a005cbb5`](https://github.com/joshyorko/actions/actions/runs/46767288320/job/143071271571)
+passed RCC acquisition and the 160-case managed subgate. Four Foundry tests
+failed on SQLite and PostgreSQL because the expected inventory omitted the
+generic discovery tools. The diagnostic ZIP matched SHA-256
+`584120fe67e7cb5a7c9a54670b944578a3c180033d76b9db919010e52daf75ad`.
+The tests now assert caller-specific native inventory alongside the builtins,
+keep Canvas UI metadata scoped to Canvas tools, and check that anonymous
+catalog search returns no Invoice Canvas capability. The affected transport
+and wiring selection passed all 15 cases on the configured backends
+(exit 0, JUnit SHA-256 `af09a27ecbed6a359a184b4c8ac35fd5bf137ce3d205b211d4cf35a903adec8e`).
+The full hosted invoice gate must still run on the updated PR head.
+
 The [bounded catalog selection model](evidence/actions-runtime-agent-first-catalog-providers/catalog-selection/CatalogSelection.tla)
 uses one caller, one selection, one pending call, and two generations. Run
 `statechart CatalogSelection.tla --config <case>.cfg --out <scratch>`.

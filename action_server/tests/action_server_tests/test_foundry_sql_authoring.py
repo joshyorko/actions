@@ -288,6 +288,7 @@ def test_genuine_mcp_sdk_authors_and_reconnects_to_common_sql(database_location)
 
     from actions.server.foundry.authoring import FoundryAuthoring
     from actions.server.foundry.mcp import MODEL_TOOLS, URI, CanvasCaller, CanvasMcp
+    from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
     from actions.server.mcp.setup_mcp_server_v2 import McpServerSetupHelper
 
     refs = _refs()
@@ -337,8 +338,11 @@ def test_genuine_mcp_sdk_authors_and_reconnects_to_common_sql(database_location)
 
         async def first_session(session):
             tools = (await session.list_tools()).tools
-            assert {tool.name for tool in tools} == MODEL_TOOLS
+            assert {tool.name for tool in tools} == MODEL_TOOLS | BUILTIN_TOOL_NAMES
             for tool in tools:
+                if tool.name in BUILTIN_TOOL_NAMES:
+                    assert not tool.meta or "ui" not in tool.meta
+                    continue
                 if tool.name == "canvas_inspect":
                     assert "resourceUri" not in tool.meta["ui"]
                 else:
