@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ log = logging.getLogger(__name__)
 RCC_CLOUD_ROBOT_MUTEX_NAME = "rcc_cloud_activity"
 RCC_CREDENTIALS_MUTEX_NAME = "rcc_credentials"
 _PROFILE_NAME = re.compile(r"[^\W_][\w. -]{0,127}")
+_ACTIVE_PROFILE_FILES = ("settings.yaml", "piprc", "micromambarc", "ca-bundle.pem")
 _MAX_PROFILE_BYTES = 8 * 1024 * 1024
 _CERTIFICATE_FAILURE_MARKERS = (
     "certificate",
@@ -111,6 +113,7 @@ class Rcc(object):
         show_interactive_output: bool = False,
         hide_in_log: Optional[str] = None,
         log_output: bool = True,
+        redact_certificate_errors: bool = False,
     ) -> RCCActionResult:
         """
         Returns an ActionResult where the result is the stdout of the executed command.
@@ -176,6 +179,12 @@ class Rcc(object):
             stdout = as_str(e.stdout)
             stderr = as_str(e.stderr)
 
+            if redact_certificate_errors and _is_certificate_failure(stdout + stderr):
+                return RCCActionResult(
+                    cmdline,
+                    success=False,
+                    message="RCC certificate verification failed.",
+                )
             msg = (
                 f"Error running: {cmdline}.\nROBOCORP_HOME: {rcc_home}\n\n"
                 f"Stdout: {stdout}\nStderr: {stderr}"
@@ -337,7 +346,9 @@ class Rcc(object):
             mutex_name=RCC_CLOUD_ROBOT_MUTEX_NAME,
             cwd=str(package_yaml.parent),
             timeout=timeout,  # Creating the env may be really slow!
-            show_interactive_output=logging.root.level <= logging.DEBUG,
+            show_interactive_output=not self.profile_target
+            and logging.root.level <= logging.DEBUG,
+            redact_certificate_errors=bool(self.profile_target),
         )
 
         def return_failure(msg: Optional[str]) -> ActionResult[EnvInfo]:
@@ -452,11 +463,6 @@ class Rcc(object):
 
     def get_profile_status(self) -> ActionResult[dict[str, object]]:
         """Return a credential-free projection of the active RCC profile."""
-        profile_result = self._run_rcc(
-            ["configuration", "switch", "--json"],
-            log_errors=False,
-            log_output=False,
-        )
         settings_result = self._run_rcc(
             ["config", "settings", "--json"],
             log_errors=False,
@@ -465,11 +471,7 @@ class Rcc(object):
         version_result = self._run_rcc(
             ["--version"], log_errors=False, log_output=False
         )
-        if (
-            not profile_result.success
-            or not settings_result.success
-            or not version_result.success
-        ):
+        if not settings_result.success or not version_result.success:
             return ActionResult(
                 False,
                 "Unable to inspect the selected RCC profile. Check the selected home "
@@ -477,11 +479,8 @@ class Rcc(object):
             )
 
         try:
-            profile_data = json.loads(profile_result.result or "")
             settings = json.loads(settings_result.result or "")
-            if not isinstance(profile_data, dict) or not isinstance(settings, dict):
-                raise ValueError("unexpected RCC settings shape")
-            current = profile_data.get("current")
+            current = settings["meta"]["name"]
             certificates = settings.get("certificates")
             if not isinstance(certificates, dict):
                 raise ValueError("unexpected RCC certificate settings")
@@ -490,6 +489,7 @@ class Rcc(object):
             version = (version_result.result or "").strip()
             if (
                 not isinstance(current, str)
+                or not _PROFILE_NAME.fullmatch(current)
                 or not isinstance(verify_ssl, bool)
                 or not isinstance(ssl_no_revoke, bool)
                 or not version
@@ -513,73 +513,148 @@ class Rcc(object):
             },
         )
 
-    def import_profile(self, filename: Path, *, switch: bool) -> ActionResult[None]:
-        """Import a profile into this RCC home without activating by default."""
-        try:
-            with filename.open("rb") as profile_file:
-                contents = profile_file.read(_MAX_PROFILE_BYTES + 1)
-            if len(contents) > _MAX_PROFILE_BYTES:
+    @staticmethod
+    def _read_profile(filename: Path, *, activate: bool) -> tuple[str, bytes]:
+        with filename.open("rb") as profile_file:
+            contents = profile_file.read(_MAX_PROFILE_BYTES + 1)
+        if len(contents) > _MAX_PROFILE_BYTES:
+            raise ValueError
+        profile = yaml.compose(contents, Loader=yaml.SafeLoader)
+
+        def mapping(node: Optional[yaml.Node]) -> dict[str, yaml.Node]:
+            if not isinstance(node, yaml.MappingNode):
                 raise ValueError
-            profile = yaml.compose(contents, Loader=yaml.SafeLoader)
-            if not isinstance(profile, yaml.MappingNode):
-                raise ValueError
-            names = []
-            for key, value in profile.value:
+            items = {}
+            for key, value in node.value:
                 if (
                     not isinstance(key, yaml.ScalarNode)
                     or key.tag != "tag:yaml.org,2002:str"
+                    or key.value in items
                 ):
                     raise ValueError
-                if key.value == "name":
-                    names.append(value)
+                items[key.value] = value
+            return items
+
+        fields = mapping(profile)
+        name = fields.get("name")
+        if (
+            not isinstance(name, yaml.ScalarNode)
+            or name.tag != "tag:yaml.org,2002:str"
+            or not _PROFILE_NAME.fullmatch(name.value)
+        ):
+            raise ValueError
+        if activate:
+            settings = mapping(fields.get("settings"))
+            meta = mapping(settings.get("meta"))
+            active_name = meta.get("name")
             if (
-                len(names) != 1
-                or not isinstance(names[0], yaml.ScalarNode)
-                or names[0].tag != "tag:yaml.org,2002:str"
-                or not _PROFILE_NAME.fullmatch(names[0].value)
+                not isinstance(active_name, yaml.ScalarNode)
+                or active_name.tag != "tag:yaml.org,2002:str"
+                or active_name.value != name.value
             ):
                 raise ValueError
-        except (OSError, ValueError, yaml.YAMLError):
+            if "certificates" in settings:
+                verify_ssl = mapping(settings["certificates"]).get("verify-ssl")
+                if (
+                    not isinstance(verify_ssl, yaml.ScalarNode)
+                    or verify_ssl.tag != "tag:yaml.org,2002:bool"
+                    or verify_ssl.value.lower() != "true"
+                ):
+                    raise ValueError
+        return name.value, contents
+
+    def _mutate_profile(
+        self,
+        *,
+        filename: Optional[Path] = None,
+        name: Optional[str] = None,
+        activate: bool,
+    ) -> ActionResult[None]:
+        from ._robo_utils.system_mutex import timed_acquire_mutex
+
+        home = self.rcc_home
+        if home is None:
+            return ActionResult(False, "An explicit RCC home is required.")
+        home.mkdir(parents=True, exist_ok=True)
+
+        try:
+            with timed_acquire_mutex(
+                RCC_CLOUD_ROBOT_MUTEX_NAME, timeout=15, raise_error_on_timeout=True
+            ), tempfile.TemporaryDirectory(
+                prefix=".actions-rcc-profile-", dir=home
+            ) as temporary:
+                backup = Path(temporary)
+                importing = filename is not None
+                if filename is None:
+                    assert name is not None
+                    filename = home / f"profile_{name.lower()}.yaml"
+                profile_name, contents = self._read_profile(filename, activate=activate)
+                if name is not None and profile_name.lower() != name.lower():
+                    raise ValueError
+
+                paths = list(_ACTIVE_PROFILE_FILES) if activate else []
+                if importing:
+                    paths.append(f"profile_{profile_name.lower()}.yaml")
+                for leaf in paths:
+                    current = home / leaf
+                    if current.is_symlink() or (
+                        current.exists() and not current.is_file()
+                    ):
+                        raise ValueError
+                    if current.exists():
+                        shutil.copy2(current, backup / leaf)
+
+                if importing:
+                    staged = backup / "incoming.yaml"
+                    staged.write_bytes(contents)
+                    args = ["configuration", "import", "--filename", str(staged)]
+                    if activate:
+                        args.append("--switch")
+                else:
+                    args = ["configuration", "switch", "--profile", profile_name]
+
+                def restore() -> None:
+                    for leaf in paths:
+                        saved = backup / leaf
+                        if saved.exists():
+                            saved.replace(home / leaf)
+                        else:
+                            (home / leaf).unlink(missing_ok=True)
+
+                try:
+                    result = self._run_rcc(args, log_errors=False, log_output=False)
+                except BaseException:
+                    restore()
+                    raise
+                if result.success:
+                    return ActionResult(True)
+                try:
+                    restore()
+                except OSError:
+                    return ActionResult(
+                        False,
+                        "RCC profile operation failed and its prior settings could not be restored.",
+                    )
+                return ActionResult(
+                    False, "RCC profile operation failed. Prior settings were restored."
+                )
+        except (OSError, RuntimeError, ValueError, yaml.YAMLError):
             return ActionResult(
                 False,
-                "Unable to read the RCC profile. Use an RCC profile YAML with one "
-                "valid top-level name and a size of at most 8 MiB.",
+                "Unable to use the RCC profile. Check the selected home, profile name "
+                "and file (maximum 8 MiB). Activation requires matching settings.meta.name "
+                "and verify-ssl: true when certificates are configured.",
             )
 
-        # Import the same bytes examined above. RCC derives a filename from the
-        # profile name and expands environment variables in that path.
-        try:
-            with tempfile.TemporaryDirectory(prefix="actions-rcc-profile-") as snapshot:
-                staged_profile = Path(snapshot) / "profile.yaml"
-                staged_profile.write_bytes(contents)
-                args = ["configuration", "import", "--filename", str(staged_profile)]
-                if switch:
-                    args.append("--switch")
-                result = self._run_rcc(args, log_errors=False, log_output=False)
-        except OSError:
-            return ActionResult(False, "Unable to stage the RCC profile for import.")
-        if not result.success:
-            return ActionResult(
-                False,
-                "RCC profile import failed. Check the approved profile file and selected home.",
-            )
-        return ActionResult(True)
+    def import_profile(self, filename: Path, *, switch: bool) -> ActionResult[None]:
+        """Import a profile into this RCC home without activating by default."""
+        return self._mutate_profile(filename=filename, activate=switch)
 
     def switch_profile(self, name: str) -> ActionResult[None]:
         """Activate a named profile only within this RCC home."""
         if not _PROFILE_NAME.fullmatch(name):
             return ActionResult(False, "Invalid RCC profile name.")
-        result = self._run_rcc(
-            ["configuration", "switch", "--profile", name],
-            log_errors=False,
-            log_output=False,
-        )
-        if not result.success:
-            return ActionResult(
-                False,
-                "RCC profile switch failed. Inspect available profiles in the selected home.",
-            )
-        return ActionResult(True)
+        return self._mutate_profile(name=name, activate=True)
 
 
 # Separate RCC instances for actions and robots to avoid holotree lock contention

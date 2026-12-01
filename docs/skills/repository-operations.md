@@ -2797,14 +2797,17 @@ instances: `ACTIONS_HOME`/`~/.actions` and `ROBOTS_HOME`/`~/.robots` are passed
 as the selected subprocess `ROBOCORP_HOME` (Windows defaults are the matching
 `%LOCALAPPDATA%` subdirectories). Keep profile import and activation scoped to
 one explicit `--target`. The command `action-server env profile status --target TARGET --json`
-reads the active profile with `configuration switch --json` and the
-effective certificate booleans from `config settings --json`; only an
-allowlisted projection is printed because the settings response can contain
-proxy and certificate bundle details. Import omits RCC's `--switch` unless the
-operator explicitly requests activation. Validate the unique top-level profile
-name before delegating, because RCC derives an environment-expanded filename
-from the name and accepts a missing name as empty. Import the checked bytes
-through a private temporary file so the validated input and native import agree.
+reads the active name and certificate booleans from one `config settings --json`
+response. Print only allowlisted fields because RCC settings can contain proxy
+and certificate bundle data. Import omits RCC's `--switch` unless activation
+is explicit. Validate the unique top-level name before delegating to RCC.
+Activation requires matching `settings.meta.name` and explicitly enabled
+`verify-ssl` when `settings.certificates` is present because bundled RCC treats
+an omitted verification flag in that section as false. Serialize Runtime profile
+mutations with RCC environment builds and restore both active and stored
+profile files on a failed command. Native RCC invocations outside the Runtime
+do not acquire this Runtime lock. Resolve relative overrides before RCC enters
+a package's working directory.
 Certificate-related environment
 build errors should direct operators to inspect and import an approved profile
 in the failing target's home; preserve verification rather than recommending

@@ -51,7 +51,9 @@ action-server env profile status --target robots --json
 Use an RCC profile export with a unique top-level `name` field. The name must
 start with a letter or digit and may contain letters, digits, underscores,
 periods, spaces and hyphens. The maximum profile size is 8 MiB.
-Import does not activate the profile unless `--switch` is supplied. To activate
+Import does not activate the profile unless `--switch` is supplied.
+Activation requires a matching `settings.meta.name`. If the profile defines
+`settings.certificates`, explicitly set `verify-ssl: true`. To activate
 an already imported profile, use
 `action-server env profile switch --target robots --name PROFILE`. Keep
 certificate verification enabled; do not use cache cleanup or disabled TLS

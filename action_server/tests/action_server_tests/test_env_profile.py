@@ -31,18 +31,12 @@ def test_profile_status_is_allowlisted_and_uses_the_selected_rcc(
 
     def run_rcc(self, args, **kwargs):
         calls.append((self, args, kwargs))
-        if args == ["configuration", "switch", "--json"]:
-            return SimpleNamespace(
-                success=True,
-                result=json.dumps(
-                    {"current": "corporate", "profiles": {"corporate": "approved"}}
-                ),
-            )
         if args == ["config", "settings", "--json"]:
             return SimpleNamespace(
                 success=True,
                 result=json.dumps(
                     {
+                        "meta": {"name": "corporate"},
                         "certificates": {
                             "verify-ssl": True,
                             "ssl-no-revoke": False,
@@ -62,9 +56,8 @@ def test_profile_status_is_allowlisted_and_uses_the_selected_rcc(
     )
     assert handle_env_command(parsed, actions, robots) == 0
     assert calls[0][0] is robots
-    assert calls[0][1] == ["configuration", "switch", "--json"]
+    assert calls[0][1] == ["config", "settings", "--json"]
     assert calls[1][0] is robots
-    assert calls[2][0] is robots
     output = capsys.readouterr().out
     status = json.loads(output)
     assert status["active_profile"] == "corporate"
@@ -104,8 +97,10 @@ def test_profile_mutations_use_only_explicit_robots_target(
     calls = []
 
     original_profile = tmp_path / "approved.yaml"
-    original_bytes = b"name: corporate\n"
+    original_bytes = b"name: corporate\nsettings:\n  meta:\n    name: corporate\n"
     original_profile.write_bytes(original_bytes)
+    robots.rcc_home.mkdir()
+    (robots.rcc_home / "profile_corporate.yaml").write_bytes(original_bytes)
     staged_paths = []
 
     def run_rcc(self, args, **kwargs):
@@ -154,7 +149,8 @@ def test_profile_wrapper_uses_bundled_command_shape(monkeypatch, tmp_path):
     from actions.server._rcc import Rcc
     from actions.server._robo_utils import process
 
-    rcc = Rcc(Path("/bundled/rcc"), tmp_path / "robots")
+    executable = tmp_path / "rcc"
+    rcc = Rcc(executable, tmp_path / "robots")
     observed = {}
 
     def build_subprocess_kwargs(cwd, env, stderr):
@@ -168,7 +164,7 @@ def test_profile_wrapper_uses_bundled_command_shape(monkeypatch, tmp_path):
         ["configuration", "switch", "--profile", "corporate"],
     )
     assert args == [
-        "/bundled/rcc",
+        str(executable),
         "configuration",
         "switch",
         "--profile",
@@ -237,3 +233,99 @@ def test_profile_switch_rejects_unsafe_names(monkeypatch, tmp_path, name):
     result = Rcc(Path("/bundled/rcc"), tmp_path / "robots").switch_profile(name)
     assert not result.success
     assert "profile" in result.message.lower()
+
+
+@pytest.mark.parametrize("via_import", [True, False])
+def test_profile_refuses_to_disable_verification(monkeypatch, tmp_path, via_import):
+    from actions.server._rcc import Rcc
+
+    rcc = Rcc(tmp_path / "rcc", tmp_path)
+    profile = tmp_path / "profile_corporate.yaml"
+    profile.write_text(
+        "name: corporate\nsettings:\n  meta:\n    name: corporate\n"
+        "  certificates:\n    ssl-no-revoke: true\n",
+        encoding="utf-8",
+    )
+    prior = tmp_path / "settings.yaml"
+    prior.write_bytes(b"existing settings")
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Unsafe profile must be refused before mutation")
+
+    monkeypatch.setattr(rcc, "_run_rcc", unexpected_call)
+    result = (
+        rcc.import_profile(profile, switch=True)
+        if via_import
+        else rcc.switch_profile("corporate")
+    )
+    assert not result.success
+    assert prior.read_bytes() == b"existing settings"
+
+
+def test_profile_activation_failure_restores_prior_settings(monkeypatch, tmp_path):
+    from actions.server._rcc import Rcc
+
+    rcc = Rcc(tmp_path / "rcc", tmp_path)
+    source = tmp_path / "approved.yaml"
+    source.write_bytes(b"name: corporate\nsettings:\n  meta:\n    name: corporate\n")
+    paths = {
+        "settings.yaml": b"prior settings",
+        "profile_corporate.yaml": b"prior profile",
+    }
+    for leaf, contents in paths.items():
+        (tmp_path / leaf).write_bytes(contents)
+
+    def fail_after_mutation(*args, **kwargs):
+        (tmp_path / "settings.yaml").unlink()
+        (tmp_path / "profile_corporate.yaml").write_bytes(b"new profile")
+        (tmp_path / "ca-bundle.pem").write_bytes(b"partially written certificate")
+        return SimpleNamespace(success=False)
+
+    monkeypatch.setattr(rcc, "_run_rcc", fail_after_mutation)
+    result = rcc.import_profile(source, switch=True)
+    assert not result.success
+    assert {leaf: (tmp_path / leaf).read_bytes() for leaf in paths} == paths
+    assert not (tmp_path / "ca-bundle.pem").exists()
+
+
+def test_rcc_home_overrides_remain_absolute_in_package_cwd(monkeypatch, tmp_path):
+    from actions.server._settings import get_actions_home, get_robots_home
+
+    monkeypatch.chdir(tmp_path)
+    for variable, getter, name in (
+        ("ACTIONS_HOME", get_actions_home, "action-cache"),
+        ("ROBOTS_HOME", get_robots_home, "robot-cache"),
+    ):
+        getter.cache_clear()
+        try:
+            monkeypatch.setenv(variable, name)
+            assert getter() == tmp_path / name
+        finally:
+            getter.cache_clear()
+
+
+def test_rcc_certificate_error_discards_raw_subprocess_data(
+    monkeypatch, tmp_path, caplog
+):
+    from subprocess import CalledProcessError
+
+    from actions.server._rcc import Rcc
+
+    rcc = Rcc(tmp_path / "rcc", tmp_path, profile_target="robots")
+
+    def fail(args, **kwargs):
+        raise CalledProcessError(
+            1,
+            args,
+            output=b"synthetic-secret",
+            stderr=b"certificate failure synthetic-proxy",
+        )
+
+    monkeypatch.setattr("subprocess.check_output", fail)
+    with caplog.at_level("DEBUG"):
+        result = rcc._create_env_and_get_vars(tmp_path / "package.yaml", "hash", False)
+    assert not result.success
+    assert "env profile status --target robots" in result.message
+    for marker in ("synthetic-secret", "synthetic-proxy"):
+        assert marker not in result.message
+        assert marker not in caplog.text

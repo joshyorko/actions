@@ -304,7 +304,7 @@ def get_actions_home() -> Path:
     """
     actions_home_env = os.environ.get("ACTIONS_HOME")
     if actions_home_env:
-        home = Path(actions_home_env).expanduser()
+        home = Path(actions_home_env).expanduser().absolute()
     else:
         if sys.platform == "win32":
             localappdata = os.environ.get("LOCALAPPDATA")
@@ -329,7 +329,7 @@ def get_robots_home() -> Path:
     """
     robots_home_env = os.environ.get("ROBOTS_HOME")
     if robots_home_env:
-        home = Path(robots_home_env).expanduser()
+        home = Path(robots_home_env).expanduser().absolute()
     else:
         if sys.platform == "win32":
             localappdata = os.environ.get("LOCALAPPDATA")
