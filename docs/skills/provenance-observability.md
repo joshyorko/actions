@@ -58,8 +58,10 @@ aliases in that order. An explicit `file://` URI selects the local development
 backend; it stores files in one shared directory and does not isolate threads.
 Local writes atomically replace a same-named file. Remote duplicate-name
 behavior is defined by the configured service and is not established by this
-SDK. Names are single portable filename components, and the SDK rejects local
-symlink escapes.
+SDK. \`list_files\` sorts returned names lexically in both local and remote modes;
+this makes client output deterministic without imposing ordering on the remote
+service. Names are single portable filename components, and the SDK rejects
+local symlink escapes.
 
 The remote SDK protocol asks a configured service to list, resolve, and create
 thread files, then transfers bytes through the returned HTTPS URL. HTTP is

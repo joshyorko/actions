@@ -211,7 +211,7 @@ def test_local_client_rejects_symlink_escape(tmp_path):
     client = _client._Client(root.as_uri())
     with pytest.raises(ValueError, match="symlink|escapes"):
         client.get_bytes("link.txt", "ignored")
-    with pytest.raises(ValueError, match="symlink"):
+    with pytest.raises(ValueError, match="escapes"):
         client.set_bytes("link.txt", b"synthetic", "ignored")
 
 
@@ -262,9 +262,9 @@ def test_actions_list_files_api(monkeypatch, tmpdir):
     assert files == []
 
     # Add some files
+    chat.attach_file_content("file3.pdf", b"content3")
     chat.attach_file_content("file1.txt", b"content1")
     chat.attach_file_content("file2.json", b"content2")
-    chat.attach_file_content("file3.pdf", b"content3")
 
     # List files
     files = chat.list_files()
@@ -272,6 +272,7 @@ def test_actions_list_files_api(monkeypatch, tmpdir):
     assert "file1.txt" in files
     assert "file2.json" in files
     assert "file3.pdf" in files
+    assert files == ["file1.txt", "file2.json", "file3.pdf"]
 
 
 def test_actions_api_round_trips_synthetic_resume_and_exports(monkeypatch, tmp_path):
@@ -560,7 +561,7 @@ class TestFilenameValidationUnix:
     def test_backslash_is_not_a_portable_filename(self):
         from actions.chat import _check_that_name_is_valid_in_filesystem
 
-        with pytest.raises(ValueError, match="cannot contain"):
+        with pytest.raises(ValueError, match="invalid characters"):
             _check_that_name_is_valid_in_filesystem("nested\\file.txt")
 
 

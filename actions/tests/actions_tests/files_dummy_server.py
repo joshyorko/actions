@@ -2,6 +2,7 @@ import json
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 
 class _SimpleFileServer(BaseHTTPRequestHandler):
@@ -334,7 +335,7 @@ class FilesDummyServer:
     def __init__(self, files_path: Path):
         self.files_path = files_path
         self.write_to_local = False
-        self.upload_metadata = {}
+        self.upload_metadata: dict[str, dict[str, Any]] = {}
 
     def _start_in_thread(self, files_path: Path):
         import threading

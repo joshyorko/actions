@@ -97,9 +97,9 @@ or an explicit local file URI (file:///path/to/directory)."""
             # }
             # The client will then do a GET request to the file_url with the content of the file and
             # should later send the upload complete notification.
-            import actions_http
-
             from urllib.parse import quote
+
+            import actions_http
 
             url = f"{self._url}/threads/{quote(thread_id, safe='')}/file-by-ref"
             headers = {
@@ -269,9 +269,9 @@ or an explicit local file URI (file:///path/to/directory)."""
             # The client will then do a POST request to the url with the content of the file and
             # should later send the upload complete notification.
             import json
-            import actions_http
-
             from urllib.parse import quote
+
+            import actions_http
 
             thread = quote(thread_id, safe="")
             url = f"{self._url}/threads/{thread}/files/request-upload"
@@ -373,12 +373,12 @@ or an explicit local file URI (file:///path/to/directory)."""
                     if file_path.is_file() and not file_path.is_symlink():
                         files.append(file_path.name)
 
-            return files
+            return sorted(files)
         else:
             # In remote mode, call the file management server API
-            import actions_http
-
             from urllib.parse import quote
+
+            import actions_http
 
             url = f"{self._url}/threads/{quote(thread_id, safe='')}/files"
             headers = {
@@ -398,4 +398,4 @@ or an explicit local file URI (file:///path/to/directory)."""
                 self._validate_filename(file_ref)
                 files.append(file_ref)
 
-            return files
+            return sorted(files)
