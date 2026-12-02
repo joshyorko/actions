@@ -58,6 +58,8 @@ def test_recovery_reads_item_and_sanitized_receipts_from_shared_sql(reviewed):
         "reviews.decide",
         "items.enqueue",
     }
+    with pytest.raises(ValueError, match="receipt limit"):
+        service.recovery.read(caller, queue, item_id, limit=True)
     first = service.recovery.read(caller, queue, item_id, limit=1)
     assert first.next_after
     last = service.recovery.read(

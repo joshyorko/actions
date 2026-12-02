@@ -66,7 +66,11 @@ class ManagedRuntimeRecovery:
         limit: int = 50,
     ) -> ManagedRecoveryRecord:
         """Read a page of retained receipts by request ID after checking live grants."""
-        if type(limit) is not int or not 1 <= limit <= _MAX_RECEIPTS:
+        if (
+            not isinstance(limit, int)
+            or isinstance(limit, bool)
+            or not 1 <= limit <= _MAX_RECEIPTS
+        ):
             raise ValueError("receipt limit out of range")
         if after is not None and str(UUID(after)) != after:
             raise ValueError("invalid request cursor")

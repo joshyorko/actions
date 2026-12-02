@@ -488,7 +488,8 @@ another queue in the same database enrolls.
 
 The Runtime candidate exposes a scoped recovery reader on the managed SQL service
 and composite. Pass the same authenticated caller and queue used by `items.get`.
-Page retained mutation receipts by request ID. Retry and cancel go through the
+Page retained mutation receipts by request ID. Supply a positive integer for the
+page size. Boolean limits are rejected. Retry and cancel go through the
 existing intervention contract and its audit transaction. The managed path does
 not enroll an SDK queue. Qualify both SQL engines with
 `test_managed_work_items_recovery.py` and `test_managed_work_items_mutation_recovery.py`
