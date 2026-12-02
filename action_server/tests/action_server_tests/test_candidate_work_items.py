@@ -1,6 +1,5 @@
 """Runtime development must consume an installed candidate, not an import overlay."""
 
-import re
 import sys
 import tomllib
 from importlib.metadata import distribution
@@ -38,7 +37,6 @@ def test_runtime_uses_installed_canvas_core_candidate():
     declared = tomllib.loads(
         (Path(__file__).parents[3] / "actions" / "pyproject.toml").read_text()
     )["tool"]["poetry"]["version"]
-    assert re.fullmatch(r"1\.1\.0(?:a\d+)?", declared)
     assert package.version == declared
     import actions.canvas_contract
     from actions.canvas_contract import validate_canvas_spec
