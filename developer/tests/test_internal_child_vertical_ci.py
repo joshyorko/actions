@@ -27,7 +27,7 @@ def _preparation_module():
 
 
 def _write_core_wheel(path: Path, version: str, package_bytes: bytes) -> None:
-    dist_info = "actions_core-1.1.1.dist-info"
+    dist_info = f"actions_core-{version}.dist-info"
     members = {
         "actions/__init__.py": package_bytes,
         f"{dist_info}/METADATA": (
@@ -61,7 +61,12 @@ def test_source_bound_core_version_excludes_published_release():
     exact = SpecifierSet("==" + version)
     assert Version(version) in exact
     assert Version("1.1.1") not in exact
-    assert version == "1.1.1." + str(int(candidate_hash, 16))
+    assert version == "1.1.1." + str(1 + int(candidate_hash[:15], 16))
+    assert 0 < int(version.rsplit(".", 1)[1]) < 2**64 - 1
+    maximum_hash = "f" * 64
+    maximum_version = module._source_bound_test_version("1.1.1", maximum_hash)
+    assert maximum_version == "1.1.1." + str(1 + int("f" * 15, 16))
+    assert int(maximum_version.rsplit(".", 1)[1]) < 2**64 - 1
     with pytest.raises(ValueError, match="SHA-256"):
         module._source_bound_test_version("1.1.1", "not-a-digest")
 
@@ -70,19 +75,6 @@ def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_p
     module = _preparation_module()
     candidate_hash = "0123456789abcdef" + "0" * 48
     version = module._source_bound_test_version("1.1.1", candidate_hash)
-    manifest = (
-        "name: actions340-real-vertical-action\n"
-        "description: Actions 340 real child vertical Action\n"
-        "dependencies:\n"
-        "  conda-forge:\n"
-        "    - python=3.12.15\n"
-        "    - pip=24\n"
-        "  pypi:\n"
-        f"    - actions-core={version}\n"
-    ).encode()
-    module._validate_action_manifest(manifest, version)
-    with pytest.raises(ValueError, match="exactly pin"):
-        module._validate_action_manifest(manifest, "1.1.1")
 
     project = tomllib.loads(
         (Path(__file__).parents[2] / "action_server/pyproject.toml").read_text()
@@ -118,10 +110,10 @@ def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_p
 def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):
     module = _preparation_module()
     candidate = tmp_path / "candidate.whl"
-    test_candidate = tmp_path / "test-candidate.whl"
     _write_core_wheel(candidate, "1.1.1", b"candidate package bytes")
     candidate_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
     test_version = module._source_bound_test_version("1.1.1", candidate_hash)
+    test_candidate = tmp_path / f"actions_core-{test_version}-py3-none-any.whl"
     _write_core_wheel(test_candidate, test_version, b"candidate package bytes")
     assert (
         module._verify_test_candidate_wheel(

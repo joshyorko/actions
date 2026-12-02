@@ -661,10 +661,14 @@ fourth numeric release component derived from the full candidate wheel
 SHA-256. The production package compiler accepts this exact numeric grammar
 but rejects PEP 440 local labels; keep production policy unchanged. Preflight
 the generated shell negative-control block against the published base
-version, pass the generated `package.yaml` pin through the real compiler, and
-verify the test version satisfies the installed Runtime wheel's
-`Requires-Dist` specifier. The fourth component sorts above the published
-three-component base and remains inside Runtime's `<2.0.0` range. Keep
+version and verify the test version satisfies the installed Runtime wheel's
+`Requires-Dist` specifier in the lightweight developer helper tests. Run the
+generated `package.yaml` pin through the real compiler from the Action Server
+contract suite: the compiler imports Runtime-only dependencies such as
+`rfc8785`, which the outer developer ToolkitTest environment does not provide.
+Do not add these dependencies to the outer environment for this regression.
+The fourth component sorts above the published three-component base and
+remains inside Runtime's `<2.0.0` range. Keep
 candidate package bytes and RECORD rows unchanged, and bind both wheel digests
 to the same source commit/tree. RCC selects cached wheels by canonical
 distribution filename, so staged copies retain the generated basename and

@@ -145,7 +145,7 @@ import sys
 from packaging.version import Version
 
 release = ".".join(str(part) for part in Version(sys.argv[1]).release)
-print(release + "." + str(int(sys.argv[2], 16)))
+print(release + "." + str(1 + int(sys.argv[2][:15], 16)))
 PY
 )"
 core_test_project="$task_root/actions-core-test-project"

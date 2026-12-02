@@ -205,7 +205,9 @@ def _source_bound_test_version(candidate_version: str, candidate_hash: str) -> s
     from packaging.version import Version
 
     release = ".".join(str(part) for part in Version(candidate_version).release)
-    return release + "." + str(int(candidate_hash, 16))
+    # Keep the decimal component below uv's 64-bit filename parser limit.
+    bounded_component = 1 + int(candidate_hash[:15], 16)
+    return release + "." + str(bounded_component)
 
 
 def _verify_staged_test_wheel(
