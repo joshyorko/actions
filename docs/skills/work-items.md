@@ -494,6 +494,12 @@ not enroll an SDK queue. Qualify both SQL engines with
 `test_managed_work_items_recovery.py` and `test_managed_work_items_mutation_recovery.py`
 using the owned `ACTIONS_INVOICE_TEST_POSTGRES` fixture.
 
+On Redis, recovery and ordinary SDK writers acquire an immutable namespace
+marker before the first lifecycle write. Enroll a fresh queue with old writers
+quiesced. The marker outlives item cleanup and also protects cross-queue output
+and explicitly targeted seed operations. See
+`test_redis_legacy_writer_and_enrollment_choose_one_authority`.
+
 ### Artifact and legacy queue boundaries
 
 Action Server filesystem artifacts use canonical, root-relative run keys. The

@@ -295,10 +295,16 @@ class FakeMongoCollection:
 
 class FakeMongoDatabase:
     def __init__(self):
-        self.collections = {}
+        self._handles = {}
+
+    @property
+    def collections(self):
+        # MongoDB materializes collections on write. Reading an absent
+        # collection only produces an empty handle.
+        return {name: coll for name, coll in self._handles.items() if coll.docs or coll.indexes}
 
     def __getitem__(self, name):
-        return self.collections.setdefault(name, FakeMongoCollection())
+        return self._handles.setdefault(name, FakeMongoCollection())
 
 
 class FakeMongoClient:
@@ -355,11 +361,7 @@ class TestDocumentDBAdapterOutputQueueConfig:
         assert adapter.output_queue_name == "qa_forms_input"
         assert "output queue matches input queue" in caplog.text
         db = clients[0]["workitems_test"]
-        # A read of an absent collection creates a fake handle, but MongoDB
-        # creates a collection only when documents or indexes are written.
-        assert {name for name, coll in db.collections.items() if coll.docs or coll.indexes} == {
-            "qa_forms_input_work_items"
-        }
+        assert set(db.collections) == {"qa_forms_input_work_items"}
         doc = db["qa_forms_input_work_items"].find_one({"item_id": item_id})
         assert doc is not None
         assert doc["queue_name"] == "qa_forms_input"
