@@ -104,6 +104,11 @@ assert importlib.metadata.version('actions-work-items') == expected_version
 PY
 
 (
+    cd -- "$venv_dir"
+    "$venv_dir/bin/python" -I "$repo_root/work-items/examples/recover_operation.py"
+)
+
+(
     cd -- "$repo_root"
     git diff --check
 )

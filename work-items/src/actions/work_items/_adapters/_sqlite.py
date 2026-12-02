@@ -31,7 +31,8 @@ from ._base import BaseAdapter
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+LEGACY_SCHEMA_VERSION = 6
 
 
 class SQLiteAdapter(BaseAdapter):
@@ -108,6 +109,10 @@ class SQLiteAdapter(BaseAdapter):
                             f"Database schema version {version} is newer than supported "
                             f"version {SCHEMA_VERSION}"
                         )
+                    if version == 7:
+                        # Recovery v1 adds side tables to the complete v6 layout.
+                        conn.execute("SELECT queue FROM recovery_scope_v1 LIMIT 0")
+                        return
 
                 work_items_exists = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_items'"
@@ -127,7 +132,7 @@ class SQLiteAdapter(BaseAdapter):
                 )
                 conn.execute(
                     "INSERT OR IGNORE INTO schema_version(version) VALUES (?)",
-                    (SCHEMA_VERSION,),
+                    (LEGACY_SCHEMA_VERSION,),
                 )
                 conn.commit()
             except Exception:
@@ -304,11 +309,23 @@ class SQLiteAdapter(BaseAdapter):
         return expected
 
     @staticmethod
+    def _ordinary_queue(conn: sqlite3.Connection, queue_name: str) -> None:
+        if conn.execute("SELECT max(version) FROM schema_version").fetchone()[0] == 7:
+            if conn.execute(
+                "SELECT 1 FROM recovery_scope_v1 WHERE queue=?", (queue_name,)
+            ).fetchone():
+                raise ClaimRejected("Use the recovery API for this queue")
+
+    @staticmethod
     def _legacy_mutation(conn: sqlite3.Connection, item_id: str) -> None:
         # Serialize the check with the mutation, including filesystem effects.
         # Once fenced, even terminal items cannot be changed through ID-only APIs.
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT claim_epoch FROM work_items WHERE id=?", (item_id,)).fetchone()
+        row = conn.execute(
+            "SELECT claim_epoch,queue_name FROM work_items WHERE id=?", (item_id,)
+        ).fetchone()
+        if row is not None:
+            SQLiteAdapter._ordinary_queue(conn, row[1])
         if row is not None and row[0] > 0:
             raise ClaimRejected("fenced Work Item requires current owner and epoch")
 
@@ -342,6 +359,7 @@ class SQLiteAdapter(BaseAdapter):
         validate_lease(lease_seconds)
         with self._get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._ordinary_queue(conn, self._queue_name)
             now_ms = self._clock_ms(conn)
             row = conn.execute(
                 "SELECT id, claim_epoch FROM work_items WHERE queue_name=? AND "
@@ -351,23 +369,27 @@ class SQLiteAdapter(BaseAdapter):
             ).fetchone()
             if row is None:
                 raise EmptyQueue("No claimable Work Item")
-            claim = WorkItemClaim(row["id"], owner_id, row["claim_epoch"] + 1)
-            now = self._now()
-            conn.execute(
-                "UPDATE work_items SET state=?, claim_owner=?, claim_epoch=?, "
-                "claim_deadline_ms=?, reserved_at=?, updated_at=? WHERE id=?",
-                (
-                    State.IN_PROGRESS.value,
-                    owner_id,
-                    claim.epoch,
-                    now_ms + lease_seconds * 1000,
-                    now,
-                    now,
-                    claim.item_id,
-                ),
-            )
-            conn.commit()
-            return claim
+            return self._claim_row(conn, row, owner_id, lease_seconds)
+
+    def _claim_row(
+        self, conn: sqlite3.Connection, row: sqlite3.Row, owner_id: str, lease_seconds: int
+    ) -> WorkItemClaim:
+        claim = WorkItemClaim(row["id"], owner_id, row["claim_epoch"] + 1)
+        now = self._now()
+        conn.execute(
+            "UPDATE work_items SET state=?, claim_owner=?, claim_epoch=?, "
+            "claim_deadline_ms=?, reserved_at=?, updated_at=? WHERE id=?",
+            (
+                State.IN_PROGRESS.value,
+                owner_id,
+                claim.epoch,
+                self._clock_ms(conn) + lease_seconds * 1000,
+                now,
+                now,
+                claim.item_id,
+            ),
+        )
+        return claim
 
     def renew_fenced(self, claim: WorkItemClaim, *, lease_seconds: int) -> None:
         validate_lease(lease_seconds)
@@ -403,6 +425,9 @@ class SQLiteAdapter(BaseAdapter):
         ids = [str(uuid.uuid4()) for _ in outputs]
         with self._get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._ordinary_queue(conn, self._queue_name)
+            if outputs:
+                self._ordinary_queue(conn, self._output_queue_name)
             self._require_claim(conn, claim)
             now = self._now()
             for item_id, payload in zip(ids, serialized, strict=False):
@@ -462,6 +487,7 @@ class SQLiteAdapter(BaseAdapter):
         verify_retry(claim, evidence, verify_receipt)
         with self._get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            self._ordinary_queue(conn, self._queue_name)
             self._require_claim(conn, claim)
             payload = self._normalize_payload(
                 conn.execute(
@@ -503,6 +529,7 @@ class SQLiteAdapter(BaseAdapter):
             for _ in range(3):
                 try:
                     conn.execute("BEGIN IMMEDIATE")
+                    self._ordinary_queue(conn, self._queue_name)
                     row = conn.execute(
                         """
                         SELECT id FROM work_items
@@ -618,6 +645,7 @@ class SQLiteAdapter(BaseAdapter):
 
         with self._get_conn() as conn:
             self._legacy_mutation(conn, parent_id)
+            self._ordinary_queue(conn, self._output_queue_name)
             conn.execute(
                 """
                 INSERT INTO work_items
@@ -652,6 +680,8 @@ class SQLiteAdapter(BaseAdapter):
         payload_json = json.dumps(payload) if payload is not None else None
 
         with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._ordinary_queue(conn, target_queue)
             conn.execute(
                 """
                 INSERT INTO work_items

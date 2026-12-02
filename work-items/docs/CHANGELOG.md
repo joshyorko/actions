@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0rc1 - Unreleased
+
+- Add opt-in standalone SQLite business operation recovery, guarded replay, result publication, downstream acknowledgment and bounded batch reconciliation. See the [candidate contract and rollback procedure](recovery.md).
+
 ## 0.5.0 - 2026-11-12
 
 - Add fenced SQLite/PostgreSQL claim, heartbeat and completion contracts with

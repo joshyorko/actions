@@ -474,6 +474,18 @@ RCC execution or output files; use the separately measured bounded composition
 above for those claims. Generic retry/dead-letter policy, external-effect
 deduplication and the complete release workflow remain open gates.
 
+### Standalone business recovery
+
+The [SDK recovery contract](../../work-items/docs/recovery.md) covers opt-in
+SQLite schema 7 enrollment and rollback. A lost lease requires a conclusive
+application probe before an expired operation can advance. A terminal result,
+publication and downstream acknowledgment can be recovered independently.
+Use `work-items/tests/work_items_tests/test_recovery.py` for crash, stale-plan
+and fencing regressions, then run `python -I work-items/examples/recover_operation.py`
+with the installed candidate. This exercises worker-process exit and delivery
+resume outside the managed Runtime. Ordinary queues stay at schema 6 until
+another queue in the same database enrolls.
+
 ### Artifact and legacy queue boundaries
 
 Action Server filesystem artifacts use canonical, root-relative run keys. The

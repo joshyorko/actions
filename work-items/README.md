@@ -207,6 +207,10 @@ curl 'http://localhost:8080/api/work-items/stats?queue_name=orders'
 This integration does not make the Action Server UI/API a manager for Redis,
 DocumentDB, or custom adapters.
 
+## Business operation recovery
+
+The opt-in standalone SQLite API tracks business identity, fenced attempts, reviewed replay and downstream receipts. See the [operator workflow, backend matrix and schema rollback](docs/recovery.md) and the [offline Python example](examples/recover_operation.py).
+
 ## Safety and Determinism
 
 - Attachment names are a single safe filename component. Empty/dot names,
