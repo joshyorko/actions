@@ -8,8 +8,8 @@ import pytest
 
 from actions.work_items._fencing import ClaimRejected
 from actions.work_items._postgres_recovery import PostgreSQLRecoveryQueue
-from actions.work_items.recovery import Evidence, Outcome, RetryPolicy
 from actions.work_items._types import State
+from actions.work_items.recovery import Evidence, Outcome
 
 from . import test_fenced_queue_conformance as fixtures
 
@@ -147,13 +147,16 @@ def test_result_and_outbox_failures_roll_back_the_whole_recovery_write(postgres_
     plan = reopened.plan("rollback")
     with psycopg.connect(postgres_backend.queue._dsn) as conn:
         conn.execute(
-            sql.SQL("CREATE FUNCTION {}.fail_outbox() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic outbox failure'; END $$").format(
-                sql.Identifier(postgres_backend.queue._schema)
-            )
+            sql.SQL(
+                "CREATE FUNCTION {}.fail_outbox() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic outbox failure'; END $$"
+            ).format(sql.Identifier(postgres_backend.queue._schema))
         )
         conn.execute(
-            sql.SQL("CREATE TRIGGER fail_outbox BEFORE INSERT ON {}.recovery_outbox_v1 FOR EACH ROW EXECUTE FUNCTION {}.fail_outbox()").format(
-                sql.Identifier(postgres_backend.queue._schema), sql.Identifier(postgres_backend.queue._schema)
+            sql.SQL(
+                "CREATE TRIGGER fail_outbox BEFORE INSERT ON {}.recovery_outbox_v1 FOR EACH ROW EXECUTE FUNCTION {}.fail_outbox()"
+            ).format(
+                sql.Identifier(postgres_backend.queue._schema),
+                sql.Identifier(postgres_backend.queue._schema),
             )
         )
     assert reopened.repair_publications([plan])[0].status == "storage_error"
@@ -182,10 +185,13 @@ def test_migration_transaction_refuses_existing_items_and_partial_schema(postgre
         PostgreSQLRecoveryQueue(queue)
     # Failed enrollment must leave no recovery objects behind.
     with psycopg.connect(queue._dsn) as conn:
-        assert conn.execute(
-            "SELECT count(*) FROM pg_tables WHERE schemaname=%s AND tablename LIKE 'recovery_%_v1'",
-            (queue._schema,),
-        ).fetchone()[0] == 0
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM pg_tables WHERE schemaname=%s AND tablename LIKE %s",
+                (queue._schema, "recovery_%_v1"),
+            ).fetchone()[0]
+            == 0
+        )
     clean = queue.__class__(queue._dsn, schema=queue._schema, queue_name="empty_recovery")
     recovery = PostgreSQLRecoveryQueue(clean)
     assert recovery.page() == ()

@@ -1954,3 +1954,11 @@ container-local replica member and uses a direct replica-set connection through
 the ephemeral loopback port. The launcher removes anonymous database volumes
 along with the owned containers. Check the recorded tests and cleanup status
 before claiming any backend; a wheel build alone does not qualify recovery.
+
+PostgreSQL recovery enrollment advances the fenced schema marker atomically with
+creation of the recovery ledger. Stop older writers before enrollment and retain a
+database backup. Old fenced clients reject the new marker on their next transaction.
+Within the enrolled scope, ordinary SDK mutations are rejected. The reviewed retry
+and result writes use the same canonical PostgreSQL item and claim epoch. Use
+`test_postgres_recovery.py` with the owned PostgreSQL fixture for migration,
+rollback and contention checks.

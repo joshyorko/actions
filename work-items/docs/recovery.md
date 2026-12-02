@@ -21,7 +21,8 @@ actions-work-items 0.5.0 and actions-runtime 1.2.0.
 |---|---|
 | Local SQLite | One database on a local filesystem with SQLite locking. Each enrolled queue is one batch scope. Operation keys, input bindings and downstream IDs are stable across process restarts. |
 | Existing ordinary queues | Continue using their existing producer/consumer and attachment APIs. Raw lifecycle writes to enrolled queues fail closed. Existing items must remain in their original queue. |
-| PostgreSQL fenced adapter, Redis, MongoDB, AWS DocumentDB, File, Yorko, custom adapters | Opening the recovery API raises `NotImplementedError`. Their existing queue contracts are independent. |
+| PostgreSQL fenced adapter | Enroll an empty named queue with `open_recovery_queue`. Enrollment transactionally upgrades the fenced schema marker and keeps the item rows authoritative. A dedicated schema backup is required for rollback to the older fenced SDK. |
+| Redis, MongoDB, AWS DocumentDB, File, Yorko, custom adapters | Opening the recovery API raises `NotImplementedError`. Their existing queue contracts are independent. |
 | Managed Runtime | Run admission, scoped SQL, review, cancellation and publication remain Runtime-owned. Runtime 1.2.0 declares SDK `>=0.5.0,<0.6.0`. Install this standalone candidate in a separate worker environment. |
 
 ## Run and repair
@@ -54,7 +55,7 @@ with each page of findings. The final page reports aggregate completeness and
 applies the success threshold. A malformed manifest entry contributes a count
 without disclosing its contents. Duplicates crossing page boundaries are counted.
 
-For SQLite, keep one `with queue.accounting_snapshot() as read` block around
+For SQLite or PostgreSQL, keep one `with queue.accounting_snapshot() as read` block around
 the scan. That snapshot expires when the transaction ends. After restart use a
 durable immutable snapshot, or restart the scan. For resumable operation, the
 revision callback must identify both the manifest and the exact ledger cut,

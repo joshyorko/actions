@@ -92,6 +92,11 @@ def recovery_queue(request, tmp_path, monkeypatch):
         monkeypatch.setenv("ACTIONS_RECOVERY_POSTGRES_DSN", dsn)
         monkeypatch.setenv("ACTIONS_RECOVERY_POSTGRES_SCHEMA", schema)
         adapter = PostgreSQLFencedQueue(dsn, schema=schema, queue_name=queue_name)
+        import psycopg
+        from psycopg import sql
+
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         adapter.initialize_empty_schema()
 
     policy = RetryPolicy(max_attempts=4, abandonment_grace_seconds=0)

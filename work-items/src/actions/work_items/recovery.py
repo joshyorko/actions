@@ -185,6 +185,77 @@ class Accounting:
     attempt_counts: tuple[tuple[int, int], ...]
 
 
+def _plan_from_row(queue: str, operation: str, row, policy: RetryPolicy, now: int) -> Plan:
+    """Apply the common eligibility and publication policy to a fenced ledger read."""
+    outcome = (
+        Outcome(row["category"], row["stage"], row["effect"], row["digest"])
+        if row["category"]
+        else None
+    )
+    state = row["state"]
+    published = row["delivery"] is not None
+    if state == State.PENDING:
+        action, reason = "queued", "await_claim"
+    elif state == State.IN_PROGRESS:
+        action, reason = (
+            ("active", "current_lease")
+            if row["claim_deadline_ms"] > now
+            else ("reconcile_effect", "expired_lease")
+        )
+        if (
+            action == "reconcile_effect"
+            and now < row["claim_deadline_ms"] + policy.abandonment_grace_seconds * 1000
+        ):
+            action, reason = "wait", "abandonment_grace"
+    elif outcome is None:
+        action, reason = "review", "missing_result"
+    elif outcome.effect == "unknown":
+        action, reason = "reconcile_effect", "unknown_effect"
+    elif outcome.category in ("application", "infrastructure") and outcome.effect in (
+        "failed",
+        "not_attempted",
+    ):
+        if (
+            row["claim_epoch"] >= policy.max_attempts
+            or now - row["created_ms"] > 1000 * policy.max_age_seconds
+        ):
+            action, reason = "review", "retry_budget"
+        elif outcome.stage not in policy.stages:
+            action, reason = "review", "retry_stage"
+        elif now < row["at_ms"] + 1000 * policy.delay_seconds:
+            action, reason = "wait", "retry_not_before"
+        else:
+            action, reason = "retry", "verified_failure"
+    elif outcome.category != "success":
+        action, reason = "review", outcome.category
+    elif not published:
+        action, reason = "publish", "missing_projection"
+    elif row["ack"] is None:
+        action, reason = "deliver", "delivery_failed" if row["failures"] else "await_ack"
+    else:
+        action, reason = "none", "acknowledged"
+    return Plan(
+        1,
+        queue,
+        operation,
+        row["item"],
+        row["claim_epoch"],
+        row["attempts"],
+        row["schema_id"],
+        row["input_digest"],
+        row["provenance"],
+        state,
+        row["claim_deadline_ms"],
+        outcome,
+        published,
+        row["ack"] is not None,
+        row["failures"] or 0,
+        row["superseded"],
+        action,
+        reason,
+    )
+
+
 class RecoveryBackend(Protocol):
     """Portable business recovery operations for a single enrolled queue."""
 
@@ -424,69 +495,7 @@ class RecoveryQueue:
         if row is None:
             raise KeyError("operation missing")
         now = self.adapter._clock_ms(conn)
-        outcome = self._outcome(row) if row["category"] else None
-        state = row["state"]
-        published = row["delivery"] is not None
-        if state == State.PENDING:
-            action, reason = "queued", "await_claim"
-        elif state == State.IN_PROGRESS:
-            action, reason = (
-                ("active", "current_lease")
-                if row["claim_deadline_ms"] > now
-                else ("reconcile_effect", "expired_lease")
-            )
-            if (
-                action == "reconcile_effect"
-                and now < row["claim_deadline_ms"] + self.policy.abandonment_grace_seconds * 1000
-            ):
-                action, reason = "wait", "abandonment_grace"
-        elif outcome is None:
-            action, reason = "review", "missing_result"
-        elif outcome.effect == "unknown":
-            action, reason = "reconcile_effect", "unknown_effect"
-        elif outcome.category in ("application", "infrastructure") and outcome.effect in (
-            "failed",
-            "not_attempted",
-        ):
-            if (
-                row["claim_epoch"] >= self.policy.max_attempts
-                or now - row["created_ms"] > 1000 * self.policy.max_age_seconds
-            ):
-                action, reason = "review", "retry_budget"
-            elif outcome.stage not in self.policy.stages:
-                action, reason = "review", "retry_stage"
-            elif now < row["at_ms"] + 1000 * self.policy.delay_seconds:
-                action, reason = "wait", "retry_not_before"
-            else:
-                action, reason = "retry", "verified_failure"
-        elif outcome.category != "success":
-            action, reason = "review", outcome.category
-        elif not published:
-            action, reason = "publish", "missing_projection"
-        elif row["ack"] is None:
-            action, reason = "deliver", "delivery_failed" if row["failures"] else "await_ack"
-        else:
-            action, reason = "none", "acknowledged"
-        return Plan(
-            1,
-            self.queue,
-            operation,
-            row["item"],
-            row["claim_epoch"],
-            row["attempts"],
-            row["schema_id"],
-            row["input_digest"],
-            row["provenance"],
-            state,
-            row["claim_deadline_ms"],
-            outcome,
-            published,
-            row["ack"] is not None,
-            row["failures"] or 0,
-            row["superseded"],
-            action,
-            reason,
-        )
+        return _plan_from_row(self.queue, operation, row, self.policy, now)
 
     def plan(self, operation: str) -> Plan:
         with self._transaction() as conn:
@@ -742,4 +751,10 @@ def open_recovery_queue(adapter: object, *, policy: RetryPolicy | None = None) -
     """Explicitly enroll a supported adapter. Legacy-only adapters fail closed."""
     if isinstance(adapter, SQLiteAdapter):
         return RecoveryQueue(adapter, policy=policy)
+    from ._adapters._postgres_fenced import PostgreSQLFencedQueue
+
+    if isinstance(adapter, PostgreSQLFencedQueue):
+        from ._postgres_recovery import PostgreSQLRecoveryQueue
+
+        return PostgreSQLRecoveryQueue(adapter, policy=policy)
     raise NotImplementedError("adapter does not provide transactional business recovery")

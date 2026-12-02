@@ -117,7 +117,10 @@ class PostgreSQLFencedQueue:
         row = conn.execute(
             f"SELECT version,format FROM {self._metadata} WHERE singleton=1 FOR SHARE"
         ).fetchone()
-        if row is None or row["version"] != SCHEMA_VERSION or row["format"] != FORMAT:
+        if row is None or (row["version"], row["format"]) not in (
+            (SCHEMA_VERSION, FORMAT),
+            (2, "actions.work-items.fenced-postgresql/recovery-v1"),
+        ):
             raise ValueError("Unsupported fenced PostgreSQL schema; no automatic migration")
         # Prevent an ALTER/DROP between shape validation and the guarded write;
         # ACCESS SHARE permits concurrent queue writers and row-level claims.
@@ -219,10 +222,13 @@ class PostgreSQLFencedQueue:
             "SELECT to_regclass(%s) AS relation",
             (f'"{self._schema}".recovery_scope_v1',),
         ).fetchone()["relation"]
-        if exists is not None and conn.execute(
-            f"SELECT 1 FROM \"{self._schema}\".recovery_scope_v1 WHERE queue=%s",
-            (queue_name,),
-        ).fetchone():
+        if (
+            exists is not None
+            and conn.execute(
+                f'SELECT 1 FROM "{self._schema}".recovery_scope_v1 WHERE queue=%s',
+                (queue_name,),
+            ).fetchone()
+        ):
             raise ClaimRejected("Use the recovery API for this queue")
 
     def reserve_fenced(self, owner_id: str, *, lease_seconds: int) -> WorkItemClaim:
