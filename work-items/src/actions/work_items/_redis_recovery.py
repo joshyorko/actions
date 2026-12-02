@@ -189,6 +189,9 @@ class RedisRecoveryQueue:
             raise
         finally: pipe.reset()
 
+    def read_input(self, claim: WorkItemClaim) -> JSONType:
+        return json.loads(self._find_claim(claim)["payload"])
+
     def renew(self, claim: WorkItemClaim, *, lease_seconds: int) -> None:
         validate_lease(lease_seconds)
         old = self._find_claim(claim)

@@ -271,6 +271,8 @@ class RecoveryBackend(Protocol):
 
     def claim(self, operation: str, owner: str, *, lease_seconds: int) -> WorkItemClaim: ...
 
+    def read_input(self, claim: WorkItemClaim) -> JSONType: ...
+
     def renew(self, claim: WorkItemClaim, *, lease_seconds: int) -> None: ...
 
     def finish(self, claim: WorkItemClaim, outcome: Outcome) -> None: ...
@@ -409,6 +411,15 @@ class RecoveryQueue:
                 "INSERT INTO recovery_claim_v1 VALUES (?,?,?)", (claim.item_id, claim.epoch, owner)
             )
             return claim
+
+    def read_input(self, claim: WorkItemClaim) -> JSONType:
+        """Read the immutable business input under a current claim."""
+        with self._transaction() as conn:
+            self.adapter._require_claim(conn, claim)
+            row = conn.execute(
+                "SELECT payload FROM work_items WHERE id=?", (claim.item_id,)
+            ).fetchone()
+            return json.loads(row["payload"])
 
     def renew(self, claim: WorkItemClaim, *, lease_seconds: int) -> None:
         self.adapter.renew_fenced(claim, lease_seconds=lease_seconds)
@@ -751,7 +762,18 @@ def open_recovery_queue(adapter: object, *, policy: RetryPolicy | None = None) -
     """Explicitly enroll a supported adapter. Legacy-only adapters fail closed."""
     if isinstance(adapter, SQLiteAdapter):
         return RecoveryQueue(adapter, policy=policy)
+    from ._adapters._docdb import DocumentDBAdapter
     from ._adapters._postgres_fenced import PostgreSQLFencedQueue
+    from ._adapters._redis import RedisAdapter
+
+    if isinstance(adapter, DocumentDBAdapter):
+        from ._mongo_recovery import MongoRecoveryQueue
+
+        return MongoRecoveryQueue(adapter, policy=policy)
+    if isinstance(adapter, RedisAdapter):
+        from ._redis_recovery import RedisRecoveryQueue
+
+        return RedisRecoveryQueue(adapter, policy=policy)
 
     if isinstance(adapter, PostgreSQLFencedQueue):
         from ._postgres_recovery import PostgreSQLRecoveryQueue

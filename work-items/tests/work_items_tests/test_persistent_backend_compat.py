@@ -32,6 +32,9 @@ class _RedisWriteFake:
         self.mappings = {}
         self.values = {}
 
+    def exists(self, key):
+        return int(key in self.values or key in self.mappings)
+
     def _record(self, key, *args, **kwargs):
         self.keys.append(key)
         self.keys.extend(arg for arg in args if isinstance(arg, str) and ":" in arg)

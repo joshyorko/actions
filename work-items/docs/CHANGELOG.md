@@ -2,7 +2,7 @@
 
 ## 0.6.0rc1 - Unreleased
 
-- Add opt-in standalone SQLite business operation recovery, guarded replay, result publication, downstream acknowledgment and bounded batch reconciliation. See the [candidate contract and rollback procedure](recovery.md).
+- Add opt-in operation recovery, fenced replay, independent result publication and delivery acknowledgments. Reconcile large batches using bounded, resumable pages. The adapter matrix identifies the qualification status of each persistence engine. See the [candidate contract and rollback procedure](recovery.md).
 
 ## 0.5.0 - 2026-11-12
 

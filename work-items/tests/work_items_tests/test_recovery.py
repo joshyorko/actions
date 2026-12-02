@@ -355,3 +355,22 @@ def test_process_death_and_duplicate_replay_converge(tmp_path, moment):
     with pytest.raises(ClaimRejected):
         restarted.claim("alpha", str(uuid4()), lease_seconds=30)
     assert [row.outcome for row in restarted.history("alpha")] == [FAIL]
+
+
+def test_live_claim_reads_immutable_business_input(tmp_path):
+    queue = open_queue(tmp_path)
+    queue.submit("input", ["synthetic", 5])
+    claim = queue.claim("input", str(uuid4()), lease_seconds=30)
+    assert queue.read_input(claim) == ["synthetic", 5]
+    queue.finish(claim, OK)
+    with pytest.raises(ClaimRejected):
+        queue.read_input(claim)
+
+
+def test_portable_factory_rejects_legacy_adapters():
+    from actions.work_items import FileAdapter, YorkoAdapter
+    from actions.work_items.recovery import open_recovery_queue
+
+    for adapter in (object(), object.__new__(FileAdapter), object.__new__(YorkoAdapter)):
+        with pytest.raises(NotImplementedError):
+            open_recovery_queue(adapter)

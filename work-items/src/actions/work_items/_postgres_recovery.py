@@ -239,6 +239,14 @@ class PostgreSQLRecoveryQueue:
             )
             return claim
 
+    def read_input(self, claim: WorkItemClaim) -> JSONType:
+        with self.adapter._transaction() as conn:
+            self.adapter._require_claim(conn, claim)
+            row = conn.execute(
+                f"SELECT payload FROM {self.adapter._table} WHERE id=%s", (claim.item_id,)
+            ).fetchone()
+            return row["payload"]
+
     def renew(self, claim: WorkItemClaim, *, lease_seconds: int) -> None:
         validate_lease(lease_seconds)
         with self.adapter._transaction() as conn:

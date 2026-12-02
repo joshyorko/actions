@@ -26,7 +26,8 @@ def open_queue(directory: Path) -> RecoveryQueue:
 
 def interrupted_worker(directory: Path) -> None:
     queue = open_queue(directory)
-    queue.claim("sample", str(uuid4()), lease_seconds=1)
+    claim = queue.claim("sample", str(uuid4()), lease_seconds=1)
+    assert queue.read_input(claim) == {"units": 2}
     # The synthetic destination records the operation before the worker exits.
     with (directory / "sample.receipt").open("xb") as dest:
         dest.write(b"synthetic accepted sample")

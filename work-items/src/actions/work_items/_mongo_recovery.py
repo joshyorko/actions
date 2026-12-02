@@ -220,6 +220,10 @@ class MongoRecoveryQueue:
             raise ClaimRejected("claim changed or expired")
         return doc
 
+    def read_input(self, claim: WorkItemClaim) -> JSONType:
+        with self._transaction() as session:
+            return self._require_claim(session, claim)["payload"]
+
     def renew(self, claim: WorkItemClaim, *, lease_seconds: int):
         validate_lease(lease_seconds)
         with self._transaction() as session:

@@ -355,7 +355,11 @@ class TestDocumentDBAdapterOutputQueueConfig:
         assert adapter.output_queue_name == "qa_forms_input"
         assert "output queue matches input queue" in caplog.text
         db = clients[0]["workitems_test"]
-        assert set(db.collections) == {"qa_forms_input_work_items"}
+        # A read of an absent collection creates a fake handle, but MongoDB
+        # creates a collection only when documents or indexes are written.
+        assert {name for name, coll in db.collections.items() if coll.docs or coll.indexes} == {
+            "qa_forms_input_work_items"
+        }
         doc = db["qa_forms_input_work_items"].find_one({"item_id": item_id})
         assert doc is not None
         assert doc["queue_name"] == "qa_forms_input"
