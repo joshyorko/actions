@@ -473,6 +473,7 @@ class InvoiceWorkerService:
                 "claim": ClaimValue.of(ticket.claim).model_dump(),
                 "fence": ticket.fence.model_dump(),
                 "rows": rows,
+                "sdk_version": actions.work_items.__version__,
                 "sdk_module_sha256": hashlib.sha256(
                     sdk_module.read_bytes()
                 ).hexdigest(),
@@ -622,7 +623,7 @@ class InvoiceWorkerService:
             or task.get("execution_input_digest") != launch["input_digest"]
             or task.get("sdk")
             != {
-                "version": "0.5.0",
+                "version": inputs.get("sdk_version", "0.5.0"),
                 "wheel_sha256": self.plan.sdk_wheel_sha256,
                 "module_sha256": inputs["sdk_module_sha256"],
             }

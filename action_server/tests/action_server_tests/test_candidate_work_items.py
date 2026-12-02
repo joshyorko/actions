@@ -13,7 +13,9 @@ def test_runtime_uses_installed_fenced_sdk_candidate():
     import actions.work_items
 
     package = distribution("actions-work-items")
-    assert package.version == "0.5.0"
+    assert package.version == tomllib.loads(
+        (Path(__file__).parents[3] / "work-items/pyproject.toml").read_text()
+    )["project"]["version"]
     module = Path(actions.work_items.__file__).resolve()
     assert module.is_relative_to(Path(sys.prefix).resolve())
     assert callable(actions.work_items.SQLiteAdapter.reserve_fenced)
