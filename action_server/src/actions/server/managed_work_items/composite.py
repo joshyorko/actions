@@ -40,6 +40,7 @@ class CompositeManagedWorkItemsService:
             raise ValueError("one common SQL authority required")
         self.reviewed, self.deployments, self.outputs = reviewed, deployments, outputs
         self.db = outputs.db
+        self.recovery = reviewed.recovery
 
     def _services(self, caller: ManagedCaller, workspace: WorkspaceId):
         services = {}
