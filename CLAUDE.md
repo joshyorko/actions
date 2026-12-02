@@ -16,7 +16,7 @@ This is a monorepo with several Python packages:
 - `actions/` - Core `actions-core` library with `@action` decorator and MCP v2 surface
 - `mcp/` - MCP protocol implementation with `@tool`, `@resource`, `@prompt` decorators
 - `common/` - Shared utilities across packages
-- `build_common/` - Shared build utilities
+- `action_server/src/actions/server/_build_common/` - Action Server build and packaging helpers
 - `actions-http-helper/` - HTTP helper utilities
 - `templates/` - Project templates for `action-server new`
 

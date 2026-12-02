@@ -1270,7 +1270,7 @@ This is a Poetry-managed Python monorepo. Work from the affected package directo
 - `action_server/`: CLI, FastAPI service, frontend, build and bundled RCC.
 - `actions/`, `mcp/`: agent-facing action and MCP libraries.
 - `work-items/`: producer/consumer library and storage adapters.
-- `common/`, `build_common/`, `devutils/`: shared runtime, build, and development utilities.
+- `common/` and `devutils/`: shared runtime and development utilities. Action Server build helpers are package-owned under `action_server/src/actions/server/_build_common/`.
 - `templates/`: generated package/workflow sources; changes require template-level regression coverage.
 
 At Community base `7c982360`, every template `package.yaml` pins the published
@@ -7287,9 +7287,11 @@ expected Markdown inventory and actual exported API content with a baseline, and
 check D420/D421 behavior separately. Stock lazydocs 0.4.8 on Python 3.12 returned
 success while obsolete discovery omitted ten module files; fixing only discovery
 still omitted the root API and re-exported classes. Active package locks now use
-the owned adapter and official checker; orphan locks in retired common, mcp and
-build_common directories have no pyproject or active toolkit package and remain
-historical evidence, not active dependencies.
+the owned adapter and official checker; orphan locks in retired common and mcp
+directories have no pyproject or active toolkit package and remain historical
+evidence, not active dependencies. The former top-level `build_common` lock is
+archived at `docs/archive/sema4ai-build-common-poetry.lock` for provenance; it is
+not an active package lock.
 
 Owned-doc validation filters private directories relative to the selected root,
 not its absolute ancestors. A checkout beneath `_temp` still validates its public

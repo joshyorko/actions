@@ -36,6 +36,16 @@
   typecheck              Type check code
 ```
 
+The build helpers are owned under `src/actions/server/_build_common/` and are
+invoked through `tasks.py`. `build-executable --go-wrapper` runs the PyInstaller
+onedir build, includes the pinned RCC and MCP runtime bundles from
+`action-server.spec`, then packages the assets with the Go wrapper. Native
+release workflows are generated from `.github/workflows/_gen_workflows.py`.
+Signing is optional: the generated workflow selects it only when the complete
+platform credential set is available; otherwise it builds unsigned artifacts.
+See [Action Server builds](../../docs/skills/action-server-builds.md) for the
+owned build path, signing behavior, and legacy-reference audit.
+
 - The `cloud list-organizations` CLI regression uses a deterministic HTTP-client response and synthetic credentials. It does not require a hosted Control Room account; use real credentials only when manually exercising a configured Control Room.
 - To run individual tests: `python -m pytest tests/action_server_tests/mcp/test_mcp_integration.py::test_mcp_integration_with_actions_in_no_conda_mcp -v`
 

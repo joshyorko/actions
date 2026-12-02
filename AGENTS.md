@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This repository is a Poetry-managed Python monorepo. `action_server/` contains the CLI, FastAPI service, frontend, build pipeline, and bundled RCC integration. `actions/`, `mcp/`, and `work-items/` provide agent-facing libraries. `common/`, `build_common/`, and `devutils/` contain shared runtime and build utilities. Package tests live under each package's `tests/`; generated starting points live under `templates/`.
+This repository is a Poetry-managed Python monorepo. `action_server/` contains the CLI, FastAPI service, frontend, build pipeline, and bundled RCC integration. `actions/`, `mcp/`, and `work-items/` provide agent-facing libraries. `common/` and `devutils/` contain shared runtime and development utilities. Action Server build helpers live in `action_server/src/actions/server/_build_common/`. Package tests live under each package's `tests/`; generated starting points live under `templates/`.
 
 Read [the canonical guide index](docs/skills/README.md) before changing code. Read [.agents/skills/actions-repository/SKILL.md](.agents/skills/actions-repository/SKILL.md) and use that repository-local `actions-repository` skill for implementation, review, debugging, testing, release, or reconnaissance work in this checkout.
 
