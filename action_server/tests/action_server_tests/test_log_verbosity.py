@@ -48,7 +48,7 @@ def test_verbose_server_startup_redacts_database_url_credentials(
         action_package_id_to_action_package: ClassVar[dict[str, Any]] = {}
         actions: ClassVar[list[Any]] = []
 
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             pass
 
         def setup_mcp_server(self, *args):

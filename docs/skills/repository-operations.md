@@ -2832,6 +2832,8 @@ Startup redaction tests must patch `actions.server._app.get_settings` when
 `actions.server._app` may already be imported: that module binds the settings
 lookup at import time, and its cached `get_app()` can otherwise expose
 import-order-dependent setup failures.
+The startup log test's route double accepts positional and keyword arguments
+so route configuration changes do not prevent the test from checking redaction.
 The lexer treats `SELECT` and `AS` as SQL boundary words, so an aliased
 parameter such as `SELECT ? AS value` is counted and translated before its
 values are checked; this remains a lexical adapter, not a general SQL parser.
