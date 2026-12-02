@@ -13,7 +13,7 @@ def test_provider_shorthand_normalizes_rattler_and_pip_layers():
             "channels": ["approved-default"],
             "dependencies": {
                 "conda-forge": ["python=3.12.15", "zlib=1.3.2"],
-                "pypi": ["actions-core==1.1.0"],
+                "pypi": ["Actions_Core==1.1.0"],
             },
         },
     }
@@ -33,6 +33,9 @@ def test_provider_shorthand_normalizes_rattler_and_pip_layers():
         "constraint": "==1.1.0",
         "provider": "pip",
     } in requirements
+    plan["rcc"]["dependencies"]["pypi"].append("actions.core==1.1.0")
+    with pytest.raises(ValueError, match="duplicate package pins"):
+        validate_provider_plan(plan)
 
 
 @pytest.mark.parametrize("pypi_provider", ["pip", "uv"])

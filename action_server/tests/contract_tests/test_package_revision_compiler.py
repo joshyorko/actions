@@ -198,7 +198,7 @@ def test_managed_compiler_retains_guarded_provider_plan_identity():
         b"    - provider: uv-runtime\n"
         b"      packages: [python=3.12.11]\n"
         b"    - provider: uv\n"
-        b"      packages: [actions-core==1.1.0]\n"
+        b"      packages: [actions_core==1.1.0]\n"
     )
     entries = _generated_action_entries()
     entries[0] = _entry("package.yaml", provider_package)

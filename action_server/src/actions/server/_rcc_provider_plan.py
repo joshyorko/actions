@@ -8,6 +8,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 PROVIDER_PLAN_GUARD = "rcc-provider-plan-v1"
@@ -254,6 +255,8 @@ def validate_provider_plan(
                     f"RCC {provider} packages require exact {operator} pins"
                 )
             name = match.group("name").lower()
+            if pin_pattern is _PYPI_PIN_RE:
+                name = canonicalize_name(name)
             identity = (provider, name)
             if identity in seen:
                 raise ValueError("RCC provider plan contains duplicate package pins")
