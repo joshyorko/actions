@@ -477,7 +477,7 @@ deduplication and the complete release workflow remain open gates.
 ### Standalone business recovery
 
 The [SDK recovery contract](../../work-items/docs/recovery.md) covers opt-in
-SQLite schema 7 enrollment and rollback. A lost lease requires a conclusive
+SQLite, PostgreSQL, MongoDB replica-set and Redis AOF enrollment and rollback. A lost lease requires a conclusive
 application probe before an expired operation can advance. A terminal result,
 publication and downstream acknowledgment can be recovered independently.
 Use `work-items/tests/work_items_tests/test_recovery.py` for crash, stale-plan
@@ -1995,3 +1995,9 @@ Exercise enrollment, write conflict and acknowledgment recovery using
 
 The Work Items verify job passes its built wheel to the direct recovery gate.
 Use `--pull-images` to acquire the pinned local fixture images when needed.
+
+The release verification job also runs the [Floci provisioning gate](../../work-items/docs/floci-recovery.md)
+with the same wheel. Read its provisioning, restart, SDK topology refusal and cleanup
+fields independently of the direct service matrix. The shared crash tests cover worker
+exit, reservation replay, stale finalization and lost delivery acknowledgments on
+four backends. Native primary failover and AWS DocumentDB require separate evidence.

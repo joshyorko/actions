@@ -1,0 +1,11 @@
+{
+    "name": "Actions — local Floci qualification",
+    "build": {"dockerfile": "../Dockerfile", "context": "../.."},
+    "remoteUser": "vscode",
+    "updateRemoteUserUID": true,
+    "runArgs": ["--network=host", "--group-add", "${localEnv:FLOCI_DOCKER_GID}"],
+    "mounts": [
+        "source=/var/run/docker.sock,target=/var/run/docker.sock,type=bind",
+        "source=${localEnv:FLOCI_DOCKER_CLI},target=/usr/local/bin/docker,type=bind,readonly"
+    ]
+}

@@ -23,6 +23,7 @@ actions-work-items 0.5.0 and actions-runtime 1.2.0.
 | Existing ordinary queues | Continue using their existing producer/consumer and attachment APIs. Raw lifecycle writes to enrolled queues fail closed. Existing items must remain in their original queue. |
 | PostgreSQL fenced adapter | Enroll an empty named queue with `open_recovery_queue`. Enrollment transactionally upgrades the fenced schema marker and keeps the item rows authoritative. A dedicated schema backup is required for rollback to the older fenced SDK. |
 | MongoDB replica set | Candidate transaction-backed ledger opened through `DocumentDBAdapter`. The local replica-set gate covers competing clients, guarded completion, replay, and enrollment races. Ordinary standalone MongoDB lacks multi-document transactions. |
+| Floci DocumentDB fixture | The [local provisioning gate](floci-recovery.md) checks AWS management calls and the discovered MongoDB data path. Standalone MongoDB must refuse recovery enrollment. |
 | AWS DocumentDB | Native engine unverified. Use the isolated acceptance procedure below before enabling recovery. |
 | Redis | Candidate recovery enrollment requires a standalone primary, AOF with `appendfsync always` and `noeviction`. Fsync must continue during AOF rewrites. The local gate exercises competing clients, an owned process crash and a persistent volume restart. |
 | File, Yorko, custom adapters | `open_recovery_queue` raises `NotImplementedError`. Ordinary producer/consumer operations remain available. |

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "work-items/**"
+      - ".devcontainer/floci/devcontainer.json"
       - ".devcontainer/bin/verify-work-items"
       - ".devcontainer/bin/smoke-host"
       - ".devcontainer/bin/bootstrap"
@@ -17,6 +18,7 @@ on:
       - "actions-work-items-*"
     paths:
       - "work-items/**"
+      - ".devcontainer/floci/devcontainer.json"
       - ".devcontainer/bin/verify-work-items"
       - ".devcontainer/bin/smoke-host"
       - ".devcontainer/bin/bootstrap"
@@ -34,6 +36,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
       - name: Checkout pinned custom adapter reference
@@ -82,6 +85,23 @@ jobs:
           test "${#wheels[@]}" -eq 1
           python work-items/scripts/verify_recovery_services.py --pull-images \
             --wheel "${wheels[0]}" --evidence-dir "$RUNNER_TEMP/work-items-recovery"
+
+      - name: Verify Floci DocumentDB provisioning and SDK topology handling
+        run: |
+          set -euo pipefail
+          wheels=(work-items/dist/actions_work_items-*.whl)
+          test "${#wheels[@]}" -eq 1
+          python work-items/scripts/verify_floci_recovery.py --pull-images \
+            --wheel "${wheels[0]}" --evidence-dir "$RUNNER_TEMP/work-items-floci"
+
+      - name: Retain Floci qualification receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: work-items-floci
+          path: |
+            ${{ runner.temp }}/work-items-floci/*/receipt.json
+            ${{ runner.temp }}/work-items-floci/*/mongodb.xml
 
       - name: Retain synthetic recovery qualification
         if: always()
