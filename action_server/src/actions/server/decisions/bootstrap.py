@@ -60,7 +60,8 @@ class Config(Value):
 
 def _read_private(path: Path, limit: int) -> bytes:
     _owned(path.parent, directory=True)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         _private(os.fstat(stream.fileno()), directory=False)
         raw = stream.read(limit + 1)

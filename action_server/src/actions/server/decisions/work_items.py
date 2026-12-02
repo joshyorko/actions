@@ -78,9 +78,9 @@ class ManagedEvidence:
 
 
 class ClaimedReceipt(Value):
-    schema_version: Literal["actions.claimed-decision/v1"] = (
+    schema_version: Literal[
         "actions.claimed-decision/v1"
-    )
+    ] = "actions.claimed-decision/v1"
     receipt_id: str
     actor_id: str
     claim: ClaimRef
@@ -101,9 +101,9 @@ class ClaimedReceipt(Value):
 
 
 class DecisionResolution(Value):
-    schema_version: Literal["actions.decision-resolution/v1"] = (
+    schema_version: Literal[
         "actions.decision-resolution/v1"
-    )
+    ] = "actions.decision-resolution/v1"
     receipt_id: str
     input_digest: Digest
     decision: Literal["approve", "reject"]
@@ -113,9 +113,9 @@ class DecisionResolution(Value):
 
 
 class ClaimedDecisionStatus(Value):
-    schema_version: Literal["actions.claimed-decision-status/v1"] = (
+    schema_version: Literal[
         "actions.claimed-decision-status/v1"
-    )
+    ] = "actions.claimed-decision-status/v1"
     receipt: ClaimedReceipt
     resolution: DecisionResolution | None = None
     claim_current: bool

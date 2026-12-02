@@ -1812,7 +1812,10 @@ configuration, wrong Workspace, disabled hosted egress, or unavailable
 credential. Check the actual HTTP status and diagnostic after restart. A
 configured headless Linux Runtime can serve Decisions without Canvas HTML.
 The API key, Linux private store and managed execution-profile requirements
-still apply. Tasks policy and the Data/Knowledge registry are independent.
+still apply. The configuration module remains safe to import on other
+platforms for static/package checks, but unsupported hosts do not receive the
+Decision composition. Tasks policy and the Data/Knowledge registry are
+independent.
 
 No database migration is needed for this binding. Preserve the existing
 datadir and authorization through the upgrade. Unset `ACTIONS_DECISIONS_CONFIG`

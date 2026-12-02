@@ -59,14 +59,18 @@ class EvidenceProjection(Value):
         for name, rule in self.fields.items():
             value = inputs.get(name)
             if isinstance(rule, BooleanField):
-                valid = type(value) is bool
+                valid = isinstance(value, bool)
             elif isinstance(rule, EnumField):
-                valid = type(value) is str and value in rule.values
+                valid = isinstance(value, str) and value in rule.values
             elif isinstance(rule, IntegerField):
-                valid = type(value) is int and rule.minimum <= value <= rule.maximum
+                valid = (
+                    isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and rule.minimum <= value <= rule.maximum
+                )
             else:
                 valid = (
-                    type(value) is str
+                    isinstance(value, str)
                     and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
                 )
             if not valid:

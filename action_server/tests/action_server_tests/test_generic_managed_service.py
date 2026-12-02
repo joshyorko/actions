@@ -177,6 +177,21 @@ def test_claimed_decisions_use_only_the_configured_generic_projection(
     assert seen == [{"source_kind": "managed_input", "fields": {"value": "managed"}}]
 
 
+def test_claimed_decisions_integer_projection_rejects_boolean():
+    from actions.server.decisions.projection import EvidenceProjection
+    from actions.server.managed_work_items.api import ManagedError
+
+    projection = EvidenceProjection.model_validate(
+        {
+            "revision": "sha256:" + "a" * 64,
+            "fields": {"score": {"kind": "integer", "minimum": 0, "maximum": 1}},
+        }
+    )
+
+    with pytest.raises(ManagedError, match="changed_input"):
+        projection.project({"score": True})
+
+
 def test_discovery_enqueue_restart_single_receipt(generic):
     g = generic()
     s = service(g)

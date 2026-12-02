@@ -40,9 +40,9 @@ from .openai import ProviderFailure
 
 
 class DecisionReceipt(Value):
-    schema_version: Literal["actions.decision-receipt/v1"] = (
+    schema_version: Literal[
         "actions.decision-receipt/v1"
-    )
+    ] = "actions.decision-receipt/v1"
     receipt_id: str
     input_digest: Digest
     question_schema_digest: Digest

@@ -13,7 +13,8 @@ from .models import DecisionInput, Digest, ProviderResult, Value
 class Provider(Protocol):
     identity: str
 
-    def evaluate(self, request: DecisionInput) -> ProviderResult: ...
+    def evaluate(self, request: DecisionInput) -> ProviderResult:
+        ...
 
 
 class Binding(Value):
