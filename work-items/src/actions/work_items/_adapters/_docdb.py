@@ -286,13 +286,22 @@ class DocumentDBAdapter(BaseAdapter):
     def _collection(self, queue: str | None = None):
         """Get collection for queue with document post-processing."""
         queue_name = queue or self.queue_name
-        # Business recovery owns all lifecycle writes after explicit enrollment.
-        # The recovery SDK accesses the raw collection inside its transactions.
+        self._guard_legacy_queue(queue_name)
+        return _CollectionWrapper(
+            self._db[f"{queue_name}_work_items"],
+            guard=lambda: self._guard_legacy_queue(queue_name),
+        )
+
+    def _guard_legacy_queue(self, queue_name: str):
+        # Check at call time as well as lookup time so a collection handle
+        # retained before enrollment cannot perform a later legacy write.
+        fake_collections = getattr(self._db, "collections", None)
+        if isinstance(fake_collections, dict) and "recovery_scope_v1" not in fake_collections:
+            return
         if self._db["recovery_scope_v1"].find_one({"_id": queue_name}):
             from .._fencing import ClaimRejected
 
             raise ClaimRejected("legacy queue access is disabled for an enrolled recovery queue")
-        return _CollectionWrapper(self._db[f"{queue_name}_work_items"])
 
     @staticmethod
     def _make_file_key(name: str) -> str:
@@ -1047,14 +1056,37 @@ class DocumentDBAdapter(BaseAdapter):
 class _CollectionWrapper:
     """Wrap PyMongo collections to expose processed documents."""
 
-    def __init__(self, collection: Any):
+    _WRITE_METHODS = frozenset(
+        {
+            "insert_one",
+            "insert_many",
+            "update_one",
+            "update_many",
+            "replace_one",
+            "delete_one",
+            "delete_many",
+            "find_one_and_update",
+            "find_one_and_replace",
+            "find_one_and_delete",
+            "bulk_write",
+            "drop",
+            "drop_index",
+            "drop_indexes",
+            "rename",
+        }
+    )
+
+    def __init__(self, collection: Any, guard=None):
         self._collection = collection
+        self._guard = guard
 
     def find_one(self, *args, **kwargs):
         doc = self._collection.find_one(*args, **kwargs)
         return self._transform(doc)
 
     def find_one_and_update(self, *args, **kwargs):
+        if self._guard is not None:
+            self._guard()
         doc = self._collection.find_one_and_update(*args, **kwargs)
         return self._transform(doc)
 
@@ -1070,7 +1102,15 @@ class _CollectionWrapper:
         return processed
 
     def __getattr__(self, name: str):
-        return getattr(self._collection, name)
+        method = getattr(self._collection, name)
+        if self._guard is None or name not in self._WRITE_METHODS:
+            return method
+
+        def guarded(*args, **kwargs):
+            self._guard()
+            return method(*args, **kwargs)
+
+        return guarded
 
 
 class _FilesView(MutableMapping[str, Any]):
