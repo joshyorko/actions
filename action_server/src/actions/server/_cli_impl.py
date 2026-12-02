@@ -444,6 +444,17 @@ def _add_new_command(command_subparser, defaults):
     )
 
     new_parser.add_argument(
+        "--template-version",
+        help="Exact independently released template version; unavailable versions fail",
+    )
+
+    new_parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Use only the installed verified catalog and bundled starters",
+    )
+
+    new_parser.add_argument(
         "--force",
         action="store_true",
         help="Force the project to be created even if it already exists",
@@ -459,6 +470,30 @@ def _add_new_command(command_subparser, defaults):
 
     add_verbose_args(list_templates_parser, defaults)
     add_json_output_args(list_templates_parser)
+
+
+def _add_templates_command(command_subparser, defaults):
+    from actions.server._cli_helpers import add_json_output_args, add_verbose_args
+
+    parser = command_subparser.add_parser(
+        "templates",
+        help="Inspect and explicitly refresh the independently released template catalog",
+    )
+    subparsers = parser.add_subparsers(dest="templates_command")
+
+    list_parser = subparsers.add_parser(
+        "list", help="List the installed verified catalog"
+    )
+    add_json_output_args(list_parser)
+    add_verbose_args(list_parser, defaults)
+
+    refresh_parser = subparsers.add_parser(
+        "refresh",
+        help="Install a catalog using an independently trusted SHA-256",
+    )
+    refresh_parser.add_argument("--catalog-url", required=True)
+    refresh_parser.add_argument("--catalog-sha256", required=True)
+    add_verbose_args(refresh_parser, defaults)
 
 
 def _add_cloud_command(command_subparser, defaults):
@@ -637,6 +672,7 @@ def _create_parser():
 
     # New project from template
     _add_new_command(command_subparser, defaults)
+    _add_templates_command(command_subparser, defaults)
 
     # Version
     command_subparser.add_parser(
@@ -1005,6 +1041,15 @@ def _main_retcode(
                 subprocess.list2cmdline(_redact_cli_arguments(sys.argv)),
             )
             log.debug(f"CWD: {os.path.abspath(os.getcwd())}")
+
+        # Project creation and catalog operations use verified local bytes or
+        # an explicitly digest-pinned release; neither needs RCC bootstrap.
+        if command in ("new", "templates"):
+            from ._new_project import handle_new_command, handle_templates_command
+
+            if command == "new":
+                return handle_new_command(base_args)
+            return handle_templates_command(base_args)
 
     from ._download_rcc import download_rcc
 

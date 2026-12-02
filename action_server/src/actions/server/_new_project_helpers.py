@@ -203,19 +203,92 @@ def _parse_templates_metadata(yaml_content: str) -> ActionTemplatesMetadata | No
         return None
 
 
-def _unpack_template(template_name: str, directory: str = ".") -> None:
-    template_path = _get_action_templates_dir_path() / f"{template_name}.zip"
+def _unpack_template(
+    template_name: str,
+    directory: str = ".",
+    template_version: str | None = None,
+    offline: bool = False,
+    force: bool = False,
+) -> None:
+    from ._template_catalog import (
+        CatalogError,
+        _validate_archive,
+        extract_verified_archive,
+        resolve_template,
+    )
 
-    if not os.path.isfile(template_path):
-        raise RuntimeError(f"Template {template_name} does not exist")
+    remote_path = resolve_template(template_name, template_version)
+    if remote_path is None:
+        if template_version is not None:
+            mode = "offline cache" if offline else "verified catalog"
+            raise RuntimeError(
+                f"Template {template_name} version {template_version} is not available in the {mode}. "
+                "Refresh from a trusted, digest-pinned Actions Templates release."
+            )
+        template_path = _get_action_templates_dir_path() / f"{template_name}.zip"
+        if not template_path.is_file():
+            raise RuntimeError(f"Template {template_name} does not exist")
+    else:
+        template_path = remote_path
 
-    os.makedirs(directory, exist_ok=True)
+    destination = Path(directory)
+    if destination.is_symlink():
+        raise RuntimeError("Project destination must not be a symlink")
+    if (
+        destination.exists()
+        and destination.is_dir()
+        and os.listdir(destination)
+        and not force
+    ):
+        raise RuntimeError(
+            f"The folder: {directory} already exists and is not empty. Use --force to override."
+        )
+    parent = destination.parent if str(destination.parent) else Path(".")
+    parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".action-server-template-", dir=parent))
+    try:
+        data = template_path.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = archive.infolist()
+            names = [member.filename for member in members]
+            if len(names) != len(set(names)):
+                raise ValueError(
+                    f"Template {template_name} contains duplicate archive members"
+                )
+        _validate_archive(data, names)
+        if remote_path is not None:
+            extract_verified_archive(template_path, staging)
+        else:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                archive.extractall(staging)
 
-    with zipfile.ZipFile(template_path, "r") as zip_ref:
-        members = zip_ref.infolist()
-        if any(not _safe_zip_member(member) for member in members):
-            raise ValueError(f"Template {template_name} contains an unsafe path")
-        zip_ref.extractall(directory)
+        if destination.exists():
+            if not destination.is_dir():
+                raise RuntimeError(
+                    f"Project destination {directory} is not a directory"
+                )
+            if not os.listdir(destination):
+                destination.rmdir()
+                os.replace(staging, destination)
+            else:
+                # Preserve the established explicit --force overlay behavior.
+                for source in staging.rglob("*"):
+                    relative = source.relative_to(staging)
+                    target = destination / relative
+                    if source.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(source, target)
+        else:
+            os.replace(staging, destination)
+    except CatalogError:
+        raise
+    finally:
+        if staging.exists():
+            import shutil
+
+            shutil.rmtree(staging)
 
 
 def _get_action_templates_dir_path() -> Path:
