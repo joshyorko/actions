@@ -4,6 +4,8 @@
 
 - Resolve nested Pydantic model references during discovery. Preserve
   `Annotated` constraints during discovery and JSON invocation.
+- Add the native `ACTIONS_FILE_MANAGEMENT_URL` configuration with deprecated
+  legacy aliases, bounded local storage and hardened remote attachment transfers.
 
 ## 1.1.0 - 2026-11-12
 

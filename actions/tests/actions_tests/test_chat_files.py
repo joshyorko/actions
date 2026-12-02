@@ -26,6 +26,15 @@ def test_client_local_mode(tmpdir):
     assert client.get_bytes("test.txt", thread_id="some-thread-id") == b"some-content"
 
 
+def test_local_profile_accepts_synthetic_resume_and_documents_shared_scope(tmpdir):
+    from actions.chat import _client
+
+    client = _client._Client(Path(tmpdir).as_uri())
+    resume = b"Name: Example Person\nExperience: Synthetic test data\n"
+    client.set_bytes("synthetic-resume.txt", resume, thread_id="thread-a")
+    assert client.get_bytes("synthetic-resume.txt", thread_id="thread-b") == resume
+
+
 def test_client_local_mode_list_files(tmpdir):
     from actions.chat import _client
 
@@ -96,21 +105,147 @@ def test_client_server_write_to_url(dummy_server):
     assert not client.is_local_mode()
 
     client.set_bytes("test.txt", b"some-content", thread_id="some-thread-id")
+    assert client.get_bytes("test.txt", thread_id="some-thread-id") == b"some-content"
+
+
+def test_client_remote_round_trip_preserves_file_bytes_and_content_type(dummy_server):
+    from actions.chat import _client
+
+    client = _client._Client(f"http://localhost:{dummy_server.get_port()}")
+    csv_bytes = b"id,name\n1,synthetic\n"
+    json_bytes = b'{"ok":true,"sample":"synthetic"}'
+    client.set_bytes("export.csv", csv_bytes, "thread-one", "text/csv")
+    client.set_bytes("export.json", json_bytes, "thread-one", "application/json")
+
+    assert client.list_files("thread-one") == ["export.csv", "export.json"]
+    assert client.get_bytes("export.csv", "thread-one") == csv_bytes
+    assert client.get_bytes("export.json", "thread-one") == json_bytes
+    assert dummy_server.upload_metadata["export.csv"]["content_type"] == "text/csv"
     assert (
-        client.get_bytes("test.txt", thread_id="some-thread-id")
-        == b"content-gotten-from-download"
+        dummy_server.upload_metadata["export.json"]["content_type"]
+        == "application/json"
     )
+    client.set_bytes("export.csv", b"id,name\n2,replaced\n", "thread-one", "text/csv")
+    assert client.get_bytes("export.csv", "thread-one") == b"id,name\n2,replaced\n"
+
+
+def test_failed_remote_upload_does_not_confirm_publication(monkeypatch):
+    from actions.chat import _client
+
+    class Response:
+        def __init__(self, status, body=None):
+            self.status = status
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        if url.endswith("request-upload"):
+            return Response(
+                200,
+                {
+                    "url": "https://storage.example.test/upload",
+                    "form_data": {},
+                    "file_id": "synthetic-id",
+                    "file_ref": "export.csv",
+                },
+            )
+        return Response(500)
+
+    monkeypatch.setattr("actions_http.post", post)
+    client = _client._Client("https://attachments.example.test")
+    with pytest.raises(ValueError, match="Status: 500"):
+        client.set_bytes("export.csv", b"id,status\n1,synthetic\n", "thread")
+    assert len(calls) == 2
+    assert "confirm-upload" not in calls[-1][0]
+    assert calls[0][1]["redirect"] is False
+    assert calls[1][1]["redirect"] is False
+
+
+def test_native_config_precedes_deprecated_aliases(monkeypatch, tmpdir):
+    from actions.chat import _client
+
+    monkeypatch.setenv("ACTIONS_FILE_MANAGEMENT_URL", Path(tmpdir, "native").as_uri())
+    monkeypatch.setenv("SEMA4AI_FILE_MANAGEMENT_URL", Path(tmpdir, "legacy").as_uri())
+    monkeypatch.setenv("FILE_MANAGEMENT_URL", Path(tmpdir, "old").as_uri())
+    client = _client._Client()
+    assert client._local_path == str(Path(tmpdir, "native"))
+
+
+@pytest.mark.parametrize(
+    "alias", ["SEMA4AI_FILE_MANAGEMENT_URL", "FILE_MANAGEMENT_URL"]
+)
+def test_deprecated_config_aliases_remain_supported(monkeypatch, tmpdir, alias):
+    from actions.chat import _client
+
+    monkeypatch.delenv("ACTIONS_FILE_MANAGEMENT_URL", raising=False)
+    monkeypatch.delenv("SEMA4AI_FILE_MANAGEMENT_URL", raising=False)
+    monkeypatch.delenv("FILE_MANAGEMENT_URL", raising=False)
+    monkeypatch.setenv(alias, Path(tmpdir).as_uri())
+    assert _client._Client().is_local_mode()
+
+
+@pytest.mark.parametrize(
+    "name", ["../outside", "..\\outside", "nested/name", "nested\\name"]
+)
+def test_local_client_rejects_path_components(tmpdir, name):
+    from actions.chat import _client
+
+    client = _client._Client(Path(tmpdir).as_uri())
+    with pytest.raises(ValueError, match="safe filename"):
+        client.set_bytes(name, b"synthetic", "ignored")
+
+
+def test_local_client_rejects_symlink_escape(tmp_path):
+    from actions.chat import _client
+
+    root = tmp_path / "attachments"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"private")
+    (root / "link.txt").symlink_to(outside)
+    client = _client._Client(root.as_uri())
+    with pytest.raises(ValueError, match="symlink|escapes"):
+        client.get_bytes("link.txt", "ignored")
+    with pytest.raises(ValueError, match="symlink"):
+        client.set_bytes("link.txt", b"synthetic", "ignored")
+
+
+@pytest.mark.parametrize(
+    "file_url",
+    [
+        "file:///etc/passwd",
+        "http://127.0.0.1:22/private",
+        "https://user:secret@example.com/file",
+    ],
+)
+def test_remote_protocol_rejects_unsafe_file_urls(monkeypatch, file_url):
+    from actions.chat import _client
+
+    client = _client._Client("https://attachments.example.test")
+    monkeypatch.setattr(
+        "actions_http.get",
+        lambda *args, **kwargs: type(
+            "Response", (), {"status": 200, "json": lambda self: {"file_url": file_url}}
+        )(),
+    )
+    with pytest.raises(ValueError, match="unsafe URL|HTTPS"):
+        client.get_bytes("file.txt", "thread")
 
 
 def test_actions_file_api(monkeypatch, tmpdir):
-    monkeypatch.setenv("SEMA4AI_FILE_MANAGEMENT_URL", Path(tmpdir).as_uri())
+    monkeypatch.setenv("ACTIONS_FILE_MANAGEMENT_URL", Path(tmpdir).as_uri())
 
     from actions import chat
 
     chat.attach_file_content("my-file.txt", b"some text")
     assert chat.get_file_content("my-file.txt") == b"some text"
 
-    # By default, the file is not overwritten!
+    # Repeated names replace the existing file atomically.
     chat.attach_file_content("my-file.txt", b"another text")
 
     # Previous content is preserved
@@ -118,7 +253,7 @@ def test_actions_file_api(monkeypatch, tmpdir):
 
 
 def test_actions_list_files_api(monkeypatch, tmpdir):
-    monkeypatch.setenv("SEMA4AI_FILE_MANAGEMENT_URL", Path(tmpdir).as_uri())
+    monkeypatch.setenv("ACTIONS_FILE_MANAGEMENT_URL", Path(tmpdir).as_uri())
 
     from actions import chat
 
@@ -137,6 +272,22 @@ def test_actions_list_files_api(monkeypatch, tmpdir):
     assert "file1.txt" in files
     assert "file2.json" in files
     assert "file3.pdf" in files
+
+
+def test_actions_api_round_trips_synthetic_resume_and_exports(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACTIONS_FILE_MANAGEMENT_URL", tmp_path.as_uri())
+    from actions import chat
+
+    resume = b"Name: Example Person\nExperience: Synthetic test data\n"
+    chat.attach_file_content("synthetic-resume.txt", resume, "text/plain")
+    chat.attach_file_content("export.csv", b"id,status\n1,synthetic\n", "text/csv")
+    chat.attach_file_content(
+        "export.json", b'{"status":"synthetic"}', "application/json"
+    )
+
+    assert chat.get_file_content("synthetic-resume.txt") == resume
+    assert chat.get_file_content("export.csv") == b"id,status\n1,synthetic\n"
+    assert chat.get_file_content("export.json") == b'{"status":"synthetic"}'
 
 
 def test_actions_with_agent_headers_call_from_agent_server(datadir: Path):
@@ -404,6 +555,13 @@ class TestFilenameValidationUnix:
 
         with pytest.raises(ValueError):
             _check_that_name_is_valid_in_filesystem(invalid_name)
+
+    @patch("sys.platform", new="linux")
+    def test_backslash_is_not_a_portable_filename(self):
+        from actions.chat import _check_that_name_is_valid_in_filesystem
+
+        with pytest.raises(ValueError, match="cannot contain"):
+            _check_that_name_is_valid_in_filesystem("nested\\file.txt")
 
 
 class TestFilenameValidationEdgeCases:
