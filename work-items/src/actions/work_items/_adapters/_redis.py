@@ -157,6 +157,11 @@ class RedisAdapter(BaseAdapter):
         # Cache for resolved queues to avoid redundant lookups
         self._queue_cache: dict[str, str] = {}
 
+    def _reject_if_recovery_owned(self) -> None:
+        """Keep legacy SDK lifecycle writes from bypassing a recovery ledger."""
+        if self._client.exists(f"{self.queue_name}:recovery:authority"):
+            raise RuntimeError("queue is owned by RedisRecoveryQueue")
+
     def _key(self, suffix: str, queue: str | None = None, item_id: str = "") -> str:
         """Generate Redis key with queue namespace.
 
@@ -347,6 +352,7 @@ class RedisAdapter(BaseAdapter):
             EmptyQueue: No pending work items available
             DatabaseTemporarilyUnavailable: Redis connection error (retried)
         """
+        self._reject_if_recovery_owned()
         LOGGER.debug("Reserving next input work item from queue: %s", self.queue_name)
 
         try:
@@ -410,6 +416,7 @@ class RedisAdapter(BaseAdapter):
             ValueError: Invalid state or missing exception for FAILED
             DatabaseTemporarilyUnavailable: Redis connection error (retried)
         """
+        self._reject_if_recovery_owned()
         if exception is not None:
             if exception_type is not None or code is not None or message is not None:
                 raise TypeError("release_input() received both exception and split exception fields")
@@ -522,6 +529,7 @@ class RedisAdapter(BaseAdapter):
         Raises:
             DatabaseTemporarilyUnavailable: Redis connection error (retried)
         """
+        self._reject_if_recovery_owned()
         item_id = str(uuid.uuid4())
         payload_data = payload if payload is not None else {}
         output_queue = self.output_queue_name
@@ -597,6 +605,7 @@ class RedisAdapter(BaseAdapter):
         Returns:
             str: New work item ID
         """
+        self._reject_if_recovery_owned()
         item_id = str(uuid.uuid4())
         payload_data = payload if payload is not None else {}
         target_queue = queue_name or self.queue_name
@@ -671,6 +680,7 @@ class RedisAdapter(BaseAdapter):
 
     def delete_item(self, item_id: str) -> None:
         """Delete a work item and its files."""
+        self._reject_if_recovery_owned()
         queue_name = self._resolve_item_queue(item_id)
 
         file_refs = self._client.hgetall(self._key("files", queue=queue_name, item_id=item_id))
@@ -794,6 +804,7 @@ class RedisAdapter(BaseAdapter):
             ValueError: Work item not found
             DatabaseTemporarilyUnavailable: Redis connection error (retried)
         """
+        self._reject_if_recovery_owned()
         LOGGER.debug("Saving payload for work item: %s", item_id)
 
         try:
@@ -922,6 +933,7 @@ class RedisAdapter(BaseAdapter):
             FileExistsError: File already exists
             DatabaseTemporarilyUnavailable: Redis connection error (retried)
         """
+        self._reject_if_recovery_owned()
         if isinstance(original_name, bytes | bytearray):
             if content is not None:
                 raise TypeError(
@@ -1004,6 +1016,7 @@ class RedisAdapter(BaseAdapter):
             FileNotFoundError: File not found
             DatabaseTemporarilyUnavailable: Redis connection error (retried)
         """
+        self._reject_if_recovery_owned()
         LOGGER.debug("Removing file '%s' from work item %s", name, item_id)
 
         try:
@@ -1039,6 +1052,7 @@ class RedisAdapter(BaseAdapter):
         Returns:
             list[str]: List of recovered work item IDs
         """
+        self._reject_if_recovery_owned()
         cutoff_time = datetime.now(timezone.utc) - timedelta(minutes=self.orphan_timeout_minutes)
 
         LOGGER.info(
