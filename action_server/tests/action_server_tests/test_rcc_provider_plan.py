@@ -173,7 +173,7 @@ def test_uv_layer_version_must_match_inherited_runtime_lock():
                     "packages": ["python=3.12.15"],
                     "tool-lock": {
                         "version": "0.9.26",
-                        "target": "linux_amd64",
+                        "target": "x86_64-unknown-linux-gnu",
                         "archiveSHA256": "a" * 64,
                         "binarySHA256": "b" * 64,
                     },
@@ -189,6 +189,46 @@ def test_uv_layer_version_must_match_inherited_runtime_lock():
         item["constraint"] == "==1!2.9.0.post0"
         for item in validate_provider_plan(package)
     )
+    package["rcc"]["layers"][0]["tool-lock"]["target"] = "linux_amd64"
+    with pytest.raises(ValueError, match="UV tool-lock has an invalid"):
+        validate_provider_plan(package)
+
+
+@pytest.mark.parametrize(
+    ("version", "protocol", "error"),
+    [
+        ("1", "", "valid version"),
+        ("1.2.3", "1", "does not support a protocol pin"),
+    ],
+)
+def test_micromamba_native_pin_requires_rcc_version_and_empty_protocol(
+    version, protocol, error
+):
+    pin = {
+        "version": version,
+        "protocol": protocol,
+        "target": "linux_amd64",
+        "sha256": "a" * 64,
+    }
+    plan = {
+        "spec-version": "v2",
+        "dependencies": "rcc-provider-plan-v1",
+        "rcc": {
+            "schema-version": 1,
+            "layers": [
+                {
+                    "provider": "micromamba",
+                    "channels": ["conda-forge"],
+                    "packages": ["python=3.12.15"],
+                    "native-tool-pin": pin,
+                }
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match=error):
+        validate_provider_plan(plan)
+    pin.update(version="1.2.3", protocol="")
+    assert validate_provider_plan(plan)
 
 
 @pytest.mark.parametrize("template", ["uv-native", "rattler-uv"])

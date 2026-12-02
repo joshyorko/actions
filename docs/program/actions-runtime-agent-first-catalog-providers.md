@@ -236,6 +236,12 @@ conflicts, and managed shorthand development-dependency rejection. In
 `action_server/`, the provider, package conversion, templates and compiler
 selection passed 85 tests with one skip (exit 0, JUnit SHA-256
 `dba049834a45818367e0ba44a75c891b3bdbbd125939a3700252bed9baa8cc73`).
+The Astra review at `acf2c9dd` confirmed those repairs and identified two
+remaining RCC 18.20.0 pin-validation mismatches. The follow-up uses the pinned
+UV target vocabulary and native version and protocol rules. The provider,
+package conversion, template and compiler selection passed 87 cases with one
+skip (exit 0, JUnit SHA-256
+`7191144b66974b83349a035a88240b38ed200ffe6223644b9440d22d44e05dcd`).
 The release-line selection passed nine tests (exit 0, JUnit SHA-256
 `5041f0f7803dca211fb56d30b9f37287321dce7c304e99cf2228fe39ce267908`).
 

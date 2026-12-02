@@ -7998,6 +7998,9 @@ channel identity, and rejects unconfigured feature fields. Verify that an exact
 PyPI post-release pin such as `python-dateutil==1!2.9.0.post0` passes both
 metadata analyzers. Shorthand requires an interpreter-owning Conda manager.
 A downstream UV version must match its inherited runtime lock.
+UV locks use release target triples such as `x86_64-unknown-linux-gnu`.
+Native tool pins use RCC platform names such as `linux_amd64` and
+three-component versions. Only Rattler accepts a nonempty protocol pin.
 The first layer must pin the interpreter. A later PyPI package named `python`
 is an ordinary requirement. Named channels
 resolve through RCC operator configuration; package files do not supply trust

@@ -13,6 +13,14 @@ from packaging.version import InvalidVersion, Version
 PROVIDER_PLAN_GUARD = "rcc-provider-plan-v1"
 _PROVIDERS = {"micromamba", "rattler", "uv-runtime", "uv", "pip"}
 _CHANNEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
+_UV_TARGETS = {
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+}
+_NATIVE_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?")
 _CONDA_PIN_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)=(?P<version>[0-9]+(?:\.[0-9]+)*(?:[A-Za-z][0-9A-Za-z]*(?:[.+_-][0-9A-Za-z]+)*)?)$"
 )
@@ -300,6 +308,7 @@ def validate_provider_plan(
             if (
                 set(tool_lock) != {"version", "target", "archiveSHA256", "binarySHA256"}
                 or not all(isinstance(tool_lock[key], str) for key in tool_lock)
+                or tool_lock["target"] not in _UV_TARGETS
                 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tool_lock["version"])
                 or not all(
                     re.fullmatch(r"[a-f0-9]{64}", tool_lock[key])
@@ -346,19 +355,19 @@ def validate_provider_plan(
                 )
             if (
                 not isinstance(native_tool_pin["version"], str)
-                or not re.fullmatch(
-                    r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}", native_tool_pin["version"]
-                )
+                or not _NATIVE_VERSION_RE.fullmatch(native_tool_pin["version"])
                 or not isinstance(native_tool_pin["target"], str)
                 or not re.fullmatch(r"[a-z0-9]+_[a-z0-9]+", native_tool_pin["target"])
                 or not isinstance(native_tool_pin["sha256"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", native_tool_pin["sha256"])
             ):
                 raise ValueError(
-                    "RCC native-tool-pin requires a lowercase SHA-256 digest"
+                    "RCC native-tool-pin requires a valid version, target and lowercase SHA-256 digest"
                 )
             if provider == "rattler" and native_tool_pin.get("protocol") != "1":
                 raise ValueError("RCC Rattler native-tool-pin requires protocol 1")
+            if provider == "micromamba" and native_tool_pin.get("protocol", "") != "":
+                raise ValueError("RCC micromamba does not support a protocol pin")
             normalized.append(
                 {
                     "kind": "feature",
