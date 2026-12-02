@@ -93,6 +93,20 @@ def test_projection_searches_admitted_tools_with_categories_and_bounded_fuzzy_ma
     assert projection.categories()[0] == {"name": "Recruiting", "count": 1}
 
 
+@pytest.mark.parametrize("revision", ["rev", "stale"])
+def test_describe_bounds_suggestions_for_long_name(revision):
+    from actions.server.mcp.catalog import McpCatalogProjection
+
+    projection = McpCatalogProjection.from_admitted_tools(
+        [_entry("alpha")], revision="rev"
+    )
+    name = "a" * 255 + "B"
+    result = projection.describe([name], revision=revision)
+    assert result["missing"] == [name]
+    assert result["stale"] is (revision == "stale")
+    assert name in result["suggestions"]
+
+
 def test_projection_omits_non_utf8_schema():
     from actions.server.mcp.catalog import McpCatalogProjection
 

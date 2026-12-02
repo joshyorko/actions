@@ -21,6 +21,13 @@ _UV_TARGETS = {
     "x86_64-pc-windows-msvc",
 }
 _NATIVE_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?")
+_NATIVE_TARGETS = {
+    "linux_amd64",
+    "linux_arm64",
+    "darwin_amd64",
+    "darwin_arm64",
+    "windows_amd64",
+}
 _CONDA_PIN_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]*)=(?P<version>[0-9]+(?:\.[0-9]+)*(?:[A-Za-z][0-9A-Za-z]*(?:[.+_-][0-9A-Za-z]+)*)?)$"
 )
@@ -357,7 +364,7 @@ def validate_provider_plan(
                 not isinstance(native_tool_pin["version"], str)
                 or not _NATIVE_VERSION_RE.fullmatch(native_tool_pin["version"])
                 or not isinstance(native_tool_pin["target"], str)
-                or not re.fullmatch(r"[a-z0-9]+_[a-z0-9]+", native_tool_pin["target"])
+                or native_tool_pin["target"] not in _NATIVE_TARGETS
                 or not isinstance(native_tool_pin["sha256"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", native_tool_pin["sha256"])
             ):

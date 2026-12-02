@@ -195,19 +195,20 @@ def test_uv_layer_version_must_match_inherited_runtime_lock():
 
 
 @pytest.mark.parametrize(
-    ("version", "protocol", "error"),
+    ("version", "protocol", "target", "error"),
     [
-        ("1", "", "valid version"),
-        ("1.2.3", "1", "does not support a protocol pin"),
+        ("1", "", "linux_amd64", "valid version"),
+        ("1.2.3", "1", "linux_amd64", "does not support a protocol pin"),
+        ("1.2.3", "", "linux_x64", "valid version, target"),
     ],
 )
 def test_micromamba_native_pin_requires_rcc_version_and_empty_protocol(
-    version, protocol, error
+    version, protocol, target, error
 ):
     pin = {
         "version": version,
         "protocol": protocol,
-        "target": "linux_amd64",
+        "target": target,
         "sha256": "a" * 64,
     }
     plan = {
@@ -227,7 +228,7 @@ def test_micromamba_native_pin_requires_rcc_version_and_empty_protocol(
     }
     with pytest.raises(ValueError, match=error):
         validate_provider_plan(plan)
-    pin.update(version="1.2.3", protocol="")
+    pin.update(version="1.2.3", protocol="", target="linux_amd64")
     assert validate_provider_plan(plan)
 
 

@@ -546,6 +546,13 @@ def test_prepared_rcc_child_environment_stays_sanitized(
     assert not any("account" in name.casefold() for name in child_environment)
 
 
+def test_compiler_uses_windows_bundle_filename(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert PinnedRccPackageBuildExecutor()._rcc_binary.name == "rcc-18.20.0.exe"
+
+
 def test_provider_build_transport_settings_are_scoped_to_rcc_publish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

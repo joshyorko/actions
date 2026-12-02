@@ -245,6 +245,13 @@ skip (exit 0, JUnit SHA-256
 The Neon review at `acf2c9dd` identified failing static gates. The follow-up
 passed package-local `inv lint` and `inv typecheck` in both `actions/` and
 `action_server/`. Markdown lint was unavailable to the optional local hook.
+The Astra review of `c1cb0d41` confirmed static closure and found native platform
+pin, bundled Windows filename, and catalog suggestion bounds issues. The
+targeted follow-up passed 84 tests and skipped the prepared-receipt RCC case
+(exit 0, JUnit SHA-256
+`a224f42050a3b9bdb7e3f785a6c46ad046290893de65f59a156446dd04a006b2`).
+Runtime lint and typecheck passed. The Windows filename test simulates the
+platform and leaves actual Windows execution open.
 The release-line selection passed nine tests (exit 0, JUnit SHA-256
 `5041f0f7803dca211fb56d30b9f37287321dce7c304e99cf2228fe39ce267908`).
 

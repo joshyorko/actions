@@ -522,7 +522,7 @@ class McpCatalogProjection:
     def _suggestions(self, names: tuple[str, ...]) -> dict[str, list[dict[str, Any]]]:
         suggestions = {}
         for name in names:
-            query = " ".join(_tokens(name)[:MAX_QUERY_TOKENS])
+            query = " ".join(_tokens(name)[:MAX_QUERY_TOKENS])[:MAX_QUERY_LENGTH]
             suggestions[name] = self.search(query, limit=5)["results"] if query else []
         return suggestions
 

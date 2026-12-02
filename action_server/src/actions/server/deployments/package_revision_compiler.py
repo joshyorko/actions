@@ -1370,11 +1370,9 @@ class PinnedRccPackageBuildExecutor:
     def __init__(
         self, prepared_environment: PreparedRccEnvironment | None = None
     ) -> None:
-        self._rcc_binary = (
-            Path(__file__).resolve().parents[1]
-            / "bin"
-            / f"rcc-{RCC_VERSION.removeprefix('v')}"
-        )
+        from actions.server._download_rcc import get_default_rcc_location
+
+        self._rcc_binary = get_default_rcc_location()
         self._rcc_home: Path | None = None
         self._prepared_environment = prepared_environment
 
