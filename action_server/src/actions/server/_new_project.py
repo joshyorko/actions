@@ -7,6 +7,7 @@ from ._protocols import (
     ArgumentsNamespace,
     ArgumentsNamespaceNew,
     ArgumentsNamespaceNewTemplates,
+    ArgumentsNamespaceTemplatesRefresh,
 )
 
 log = logging.getLogger(__name__)
@@ -184,7 +185,10 @@ def handle_templates_command(args: ArgumentsNamespace) -> int:
 
     try:
         if getattr(args, "templates_command", None) == "refresh":
-            receipt = refresh_catalog(args.catalog_url, args.catalog_sha256)
+            refresh_args = typing.cast(ArgumentsNamespaceTemplatesRefresh, args)
+            receipt = refresh_catalog(
+                refresh_args.catalog_url, refresh_args.catalog_sha256
+            )
             sys.stdout.write(json.dumps(receipt, sort_keys=True) + "\n")
             return 0
         catalog = list_catalog()

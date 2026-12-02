@@ -112,6 +112,7 @@ class ArgumentsNamespace(Protocol):
         "expose",
         "version",
         "new",
+        "templates",
         "migrate",
         "env",
         "cloud",
@@ -134,6 +135,13 @@ class ArgumentsNamespaceNewTemplates(ArgumentsNamespace):
     new_command: Literal["list-templates"]
     force: bool
     json: bool
+
+
+class ArgumentsNamespaceTemplatesRefresh(ArgumentsNamespace):
+    command: Literal["templates"]
+    templates_command: Literal["refresh"]
+    catalog_url: str
+    catalog_sha256: str
 
 
 class ArgumentsNamespaceEnv(ArgumentsNamespace):

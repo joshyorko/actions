@@ -8155,6 +8155,12 @@ description}` objects. Template catalog operations run before RCC initialization
 offline project creation still needs prepared worker dependencies for later
 execution.
 
+When changing the root CLI, check `action-server --help` against
+`action_server/tests/action_server_tests/test_cli/test_help_-h.txt`. Both the
+CLI regression and the RCC toolkit's `test_root_help_snapshot_includes_explicit_offline_command`
+use that snapshot. Run the package's `invoke lint` and `invoke typecheck` as
+well, since the format check does not check import order or argparse protocols.
+
 External catalog refresh is explicit and requires both an immutable
 `joshyorko/actions-templates` GitHub Release `catalog.json` URL and a SHA-256
 obtained independently of that download. The digest verifies bytes; it is not a

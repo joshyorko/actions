@@ -2,8 +2,8 @@ import hashlib
 import io
 import json
 import stat
-from concurrent.futures import ThreadPoolExecutor
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -286,9 +286,8 @@ def test_cached_legacy_generation_remains_independent_of_external_refresh(
 def test_action_server_new_is_offline_and_does_not_initialize_rcc(
     monkeypatch, tmp_path
 ):
-    from actions.server import _download_rcc
+    from actions.server import _download_rcc, _new_project_helpers
     from actions.server._cli_impl import _main_retcode
-    from actions.server import _new_project_helpers
 
     monkeypatch.setattr(
         _new_project_helpers,

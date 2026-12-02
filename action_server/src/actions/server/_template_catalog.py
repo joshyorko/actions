@@ -8,16 +8,16 @@ import io
 import json
 import logging
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
 import tempfile
 import time
-from typing import Any
-from urllib.parse import urljoin, urlsplit
 import uuid
 import zipfile
 import zlib
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 from packaging.version import InvalidVersion, Version
 
@@ -308,8 +308,8 @@ def _validate_zip(
 
 
 def _runtime_tuple() -> tuple[str, str, str]:
-    from ._download_rcc import RCC_VERSION
     from . import __version__
+    from ._download_rcc import RCC_VERSION
 
     return (
         __version__,
