@@ -114,14 +114,15 @@ def test_crash_replay_fencing_probe_publication_delivery_and_accounting(recovery
     backend, queue = recovery_queue
     operation = "op_" + uuid4().hex
     payload = {"record": "synthetic", "backend": backend}
-    item = queue.submit(operation, payload, schema_id="recovery-conformance/v1", provenance=DIGEST)
-    assert queue.submit(
-        operation, payload, schema_id="recovery-conformance/v1", provenance=DIGEST
-    ) == item
+    item = queue.submit(operation, payload, schema_id="recovery-conformance-v1", provenance=DIGEST)
+    assert (
+        queue.submit(operation, payload, schema_id="recovery-conformance-v1", provenance=DIGEST)
+        == item
+    )
     with pytest.raises(ValueError):
-        queue.submit(operation, {"record": "changed"}, schema_id="recovery-conformance/v1")
+        queue.submit(operation, {"record": "changed"}, schema_id="recovery-conformance-v1")
 
-    first = queue.claim(operation, str(uuid4()), lease_seconds=1)
+    first = queue.claim(operation, str(uuid4()), lease_seconds=30)
     process = multiprocessing.get_context("spawn").Process(
         target=_finish_then_crash, args=(first, FAILURE)
     )
@@ -178,7 +179,56 @@ def test_crash_replay_fencing_probe_publication_delivery_and_accounting(recovery
 
     report = reopened.reconcile([operation], minimum_success=1)
     assert report.complete and report.success_guard_met
-    assert (report.results, report.successful, report.published, report.acknowledged) == (1, 1, 1, 1)
+    assert (report.results, report.successful, report.published, report.acknowledged) == (
+        1,
+        1,
+        1,
+        1,
+    )
     malformed = reopened.reconcile([operation, operation, "bad key", "absent"])
     assert not malformed.complete
     assert (malformed.duplicates, malformed.malformed, malformed.missing) == (1, 1, ("absent",))
+
+
+def test_competing_clients_and_large_manifest(recovery_queue):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from actions.work_items.reconciliation import reconcile_page
+
+    _, ledger = recovery_queue
+    keys = [f"row-{index:03}" for index in range(111)]
+    for key in keys:
+        ledger.submit(key, {})
+    other = open_recovery_queue(_adapter_from_environment())
+
+    def try_claim(client):
+        try:
+            return client.claim(keys[0], str(uuid4()), lease_seconds=30)
+        except ClaimRejected:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        claims = [claim for claim in pool.map(try_claim, [ledger, other]) if claim]
+    assert len(claims) == 1
+    ledger.finish(claims[0], FAILURE)
+    reviewed = ledger.plan(keys[0])
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(lambda client: client.retry(reviewed), [ledger, other])) == [
+            False,
+            True,
+        ]
+    # All writers are joined; this fixture is the sole owner of both inputs.
+    cursor = None
+    while True:
+        page = reconcile_page(
+            ledger.page,
+            lambda i, n: keys[i : i + n],
+            lambda: "fixture-cut",
+            checkpoint=cursor,
+            limit=17,
+        )
+        cursor = page.checkpoint
+        if page.finished:
+            break
+    assert cursor.expected == cursor.discrepancies == len(keys)
+    assert not page.complete

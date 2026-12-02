@@ -1947,3 +1947,10 @@ merging a sorted immutable manifest with the ledger. Resume against a durable
 cut only when its revision covers both sources. See the
 [operator procedure](../../work-items/docs/recovery.md#accounting-across-pages)
 and `work-items/tests/work_items_tests/test_reconciliation.py`.
+
+Run `work-items/scripts/verify_recovery_services.py --evidence-dir ABSOLUTE_EMPTY_DIRECTORY`
+for the isolated wheel/service matrix. The direct Mongo fixture advertises its
+container-local replica member and uses a direct replica-set connection through
+the ephemeral loopback port. The launcher removes anonymous database volumes
+along with the owned containers. Check the recorded tests and cleanup status
+before claiming any backend; a wheel build alone does not qualify recovery.

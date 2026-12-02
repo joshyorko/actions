@@ -105,22 +105,59 @@ def main():
 
         output("docker", "volume", "create", "--label", f"{label_key}={attempt}", volume)
         redis = output(
-            "docker", "run", "--detach", "--pull=never", "--name", f"actions-recovery-redis-{attempt}",
-            "--label", f"{label_key}={attempt}", "--publish", "127.0.0.1::6379",
-            "--mount", f"type=volume,source={volume},target=/data", args.redis_image,
-            "redis-server", "--appendonly", "yes", "--appendfsync", "always",
+            "docker",
+            "run",
+            "--detach",
+            "--pull=never",
+            "--name",
+            f"actions-recovery-redis-{attempt}",
+            "--label",
+            f"{label_key}={attempt}",
+            "--publish",
+            "127.0.0.1::6379",
+            "--mount",
+            f"type=volume,source={volume},target=/data",
+            args.redis_image,
+            "redis-server",
+            "--appendonly",
+            "yes",
+            "--appendfsync",
+            "always",
         )
         containers.append(redis)
         mongo = output(
-            "docker", "run", "--detach", "--pull=never", "--name", f"actions-recovery-mongo-{attempt}",
-            "--label", f"{label_key}={attempt}", "--publish", "127.0.0.1::27017",
-            args.mongo_image, "mongod", "--replSet", "rs0", "--bind_ip_all",
+            "docker",
+            "run",
+            "--detach",
+            "--pull=never",
+            "--name",
+            f"actions-recovery-mongo-{attempt}",
+            "--label",
+            f"{label_key}={attempt}",
+            "--publish",
+            "127.0.0.1::27017",
+            args.mongo_image,
+            "mongod",
+            "--replSet",
+            "rs0",
+            "--bind_ip_all",
         )
         containers.append(mongo)
         postgres = output(
-            "docker", "run", "--detach", "--pull=never", "--name", f"actions-recovery-postgres-{attempt}",
-            "--label", f"{label_key}={attempt}", "--memory=256m", "--cpus=1",
-            "--publish", "127.0.0.1::5432", "--env", "POSTGRES_PASSWORD=synthetic-recovery-only",
+            "docker",
+            "run",
+            "--detach",
+            "--pull=never",
+            "--name",
+            f"actions-recovery-postgres-{attempt}",
+            "--label",
+            f"{label_key}={attempt}",
+            "--memory=256m",
+            "--cpus=1",
+            "--publish",
+            "127.0.0.1::5432",
+            "--env",
+            "POSTGRES_PASSWORD=synthetic-recovery-only",
             args.postgres_image,
         )
         containers.append(postgres)
@@ -134,30 +171,57 @@ def main():
 
         wait_for(
             lambda: output(
-                "docker", "exec", mongo, "mongosh", "--quiet", "--eval",
-                'db.adminCommand("ping").ok', check=False,
-            ) == "1",
+                "docker",
+                "exec",
+                mongo,
+                "mongosh",
+                "--quiet",
+                "--eval",
+                'db.adminCommand("ping").ok',
+                check=False,
+            )
+            == "1",
             "MongoDB process readiness",
         )
         wait_for(
             lambda: run(
-                "docker", "exec", postgres, "pg_isready", "-h", "127.0.0.1",
-                "-U", "postgres", check=False,
-            ).returncode == 0,
+                "docker",
+                "exec",
+                postgres,
+                "pg_isready",
+                "-h",
+                "127.0.0.1",
+                "-U",
+                "postgres",
+                check=False,
+            ).returncode
+            == 0,
             "PostgreSQL TCP readiness",
         )
         output(
-            "docker", "exec", mongo, "mongosh", "--quiet", "--eval",
-            f'rs.initiate({{_id:"rs0",members:[{{_id:0,host:"127.0.0.1:{mongo_port}"}}]}})',
+            "docker",
+            "exec",
+            mongo,
+            "mongosh",
+            "--quiet",
+            "--eval",
+            'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})',
         )
         wait_for(
             lambda: output(
-                "docker", "exec", mongo, "mongosh", "--quiet", "--eval",
-                'db.hello().isWritablePrimary', check=False,
-            ) == "true",
+                "docker",
+                "exec",
+                mongo,
+                "mongosh",
+                "--quiet",
+                "--eval",
+                "db.hello().isWritablePrimary",
+                check=False,
+            )
+            == "true",
             "MongoDB replica-set primary readiness",
         )
-        mongo_uri = f"mongodb://127.0.0.1:{mongo_port}/?replicaSet=rs0"
+        mongo_uri = f"mongodb://127.0.0.1:{mongo_port}/?replicaSet=rs0&directConnection=true"
         with tempfile.TemporaryDirectory(prefix="codex-recovery-conformance-") as scratch:
             scratch_path = Path(scratch)
             wheel = args.wheel.resolve() if args.wheel else None
@@ -165,8 +229,15 @@ def main():
                 wheel_dir = args.evidence_dir / "wheel"
                 wheel_dir.mkdir()
                 run(
-                    "poetry", "build", "--format", "wheel", "--output", str(wheel_dir),
-                    timeout=180, capture=False, cwd=ROOT / "work-items",
+                    "poetry",
+                    "build",
+                    "--format",
+                    "wheel",
+                    "--output",
+                    str(wheel_dir),
+                    timeout=180,
+                    capture=False,
+                    cwd=ROOT / "work-items",
                 )
                 wheels = list(wheel_dir.glob("actions_work_items-*.whl"))
                 if len(wheels) != 1:
@@ -182,13 +253,20 @@ def main():
             if os.name == "nt":
                 python = str(venv / "Scripts/python.exe")
             run(
-                python, "-m", "pip", "--disable-pip-version-check", "install",
-                f"{wheel}[postgres,redis,docdb]", "pytest",
+                python,
+                "-m",
+                "pip",
+                "--disable-pip-version-check",
+                "install",
+                f"{wheel}[postgres,redis,docdb]",
+                "pytest",
                 timeout=240,
                 capture=False,
             )
             probe = run(
-                python, "-I", "-c",
+                python,
+                "-I",
+                "-c",
                 "import importlib.metadata as m, actions.work_items as w; "
                 "d=m.distribution('actions-work-items'); "
                 "assert d.locate_file('actions/work_items/__init__.py').resolve()==__import__('pathlib').Path(w.__file__).resolve(); "
@@ -197,12 +275,14 @@ def main():
             receipt["wheel"]["installed_version"] = probe.stdout.strip()
 
             test_env = os.environ.copy()
-            test_env.update({
-                "ACTIONS_RECOVERY_SERVICES": "owned",
-                "TEST_REDIS_URL": f"redis://127.0.0.1:{redis_port}/15",
-                "TEST_MONGODB_URI": mongo_uri,
-                "TEST_POSTGRES_DSN": f"postgresql://postgres:synthetic-recovery-only@127.0.0.1:{postgres_port}/postgres",
-            })
+            test_env.update(
+                {
+                    "ACTIONS_RECOVERY_SERVICES": "owned",
+                    "TEST_REDIS_URL": f"redis://127.0.0.1:{redis_port}/15",
+                    "TEST_MONGODB_URI": mongo_uri,
+                    "TEST_POSTGRES_DSN": f"postgresql://postgres:synthetic-recovery-only@127.0.0.1:{postgres_port}/postgres",
+                }
+            )
             junit = args.evidence_dir / "recovery-conformance.xml"
             log = args.evidence_dir / "recovery-conformance.log"
             with log.open("w") as output_file:
@@ -218,14 +298,18 @@ def main():
             receipt["tests"] = {"exit_code": result.returncode}
             if junit.exists():
                 cases = ET.parse(junit).findall(".//testcase")
-                receipt["tests"].update({
-                    "count": len(cases),
-                    "skipped": sum(case.find("skipped") is not None for case in cases),
-                    "failures": sum(case.find("failure") is not None for case in cases),
-                    "errors": sum(case.find("error") is not None for case in cases),
-                })
+                receipt["tests"].update(
+                    {
+                        "count": len(cases),
+                        "skipped": sum(case.find("skipped") is not None for case in cases),
+                        "failures": sum(case.find("failure") is not None for case in cases),
+                        "errors": sum(case.find("error") is not None for case in cases),
+                    }
+                )
             if result.returncode or not junit.exists() or not cases or receipt["tests"]["skipped"]:
-                raise RuntimeError("recovery service conformance failed or skipped required backend cells")
+                raise RuntimeError(
+                    "recovery service conformance failed or skipped required backend cells"
+                )
         receipt["status"] = "PASS"
     except Exception as error:
         receipt["failure"] = f"{type(error).__name__}: {error}"
@@ -235,7 +319,10 @@ def main():
         for container in reversed(containers):
             try:
                 owner = output(
-                    "docker", "inspect", container, "--format",
+                    "docker",
+                    "inspect",
+                    container,
+                    "--format",
                     f'{{{{index .Config.Labels "{label_key}"}}}}',
                 )
                 if owner != attempt:
@@ -243,12 +330,16 @@ def main():
                 (args.evidence_dir / f"{container[:12]}.log").write_text(
                     output("docker", "logs", container, check=False)
                 )
-                output("docker", "rm", "--force", container)
+                output("docker", "rm", "--force", "--volumes", container)
             except Exception as error:
                 cleanup_errors.append(f"container cleanup: {type(error).__name__}")
         try:
             owner = output(
-                "docker", "volume", "inspect", volume, "--format",
+                "docker",
+                "volume",
+                "inspect",
+                volume,
+                "--format",
                 f'{{{{index .Labels "{label_key}"}}}}',
             )
             if owner != attempt:
@@ -274,5 +365,8 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as error:
-        print(f"recovery service verification failed: {type(error).__name__}: {error}", file=sys.stderr)
-        raise SystemExit(1)
+        print(
+            f"recovery service verification failed: {type(error).__name__}: {error}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from error
