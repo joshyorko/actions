@@ -12,6 +12,7 @@ Example, after setting ACTIONS_INTERNAL_CHILD_PREPARE_RCC=1::
     python developer/tests/prepare_internal_child_real_vertical_rcc.py \\
       --rcc /path/to/pinned/rcc \\
       --core-wheel /path/to/actions_core-1.1.0a8-py3-none-any.whl \\
+      --test-core-wheel /path/to/actions_core-1.1.0a8+ci.candidate0123456789abcdef-py3-none-any.whl \\
       --action-manifest /path/to/action-package.yaml \\
       --robot-manifest /path/to/robot-package.yaml \\
       --output-dir /path/to/new/private/preparation \\
@@ -199,7 +200,26 @@ def _source_bound_test_version(candidate_version: str, candidate_hash: str) -> s
         raise ValueError("candidate Core version is invalid")
     if "+" in candidate_version:
         raise ValueError("release candidate version already has a local label")
-    return candidate_version + "+ci." + candidate_hash[:16]
+    return candidate_version + "+ci.candidate" + candidate_hash[:16]
+
+
+def _verify_staged_test_wheel(
+    source_wheel: Path, staged_wheel: Path, expected_hash: str
+) -> None:
+    if (
+        source_wheel.name != staged_wheel.name
+        or source_wheel.resolve() == staged_wheel.resolve()
+    ):
+        raise ValueError("a distinct same-name staged test wheel is required")
+    for path in (source_wheel, staged_wheel):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or path.is_symlink():
+            raise ValueError("regular non-symlink test wheel required")
+        actual_hash = hashlib.sha256(
+            _read_regular(path, byte_limit=_MAX_WHEEL_BYTES)
+        ).hexdigest()
+        if actual_hash != expected_hash:
+            raise ValueError("staged test wheel SHA-256 differs")
 
 
 def _verify_test_candidate_wheel(
@@ -593,8 +613,11 @@ def main(argv: list[str] | None = None) -> int:
         != test_core_hash
     ):
         raise RuntimeError("source-bound test wheel changed while staging")
-    action_test_wheel = action_role.directory / "actions-core-test-candidate.whl"
+    action_test_wheel = action_role.directory / args.test_core_wheel.name
     _write_new(action_test_wheel, test_wheel_bytes)
+    _verify_staged_test_wheel(
+        args.test_core_wheel, action_test_wheel, test_core_hash
+    )
     source_commit = subprocess.check_output(
         ["git", "-C", str(_repo_root()), "rev-parse", "HEAD"], text=True
     ).strip()
@@ -646,12 +669,9 @@ def main(argv: list[str] | None = None) -> int:
         parse_published_artifact_details,
         args.minimum_free_bytes,
     )
-    if (
-        hashlib.sha256(
-            _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
-        ).hexdigest()
-        != test_core_hash
-    ):
+    if hashlib.sha256(
+        _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
+    ).hexdigest() != test_core_hash:
         raise RuntimeError("RCC changed the staged source-bound test wheel")
     robot_details = _publish_and_acquire(
         rcc,
@@ -670,13 +690,13 @@ def main(argv: list[str] | None = None) -> int:
             != expected_manifest
         ):
             raise RuntimeError("RCC preparation changed an exact package.yaml")
-    if (
-        hashlib.sha256(
-            _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
-        ).hexdigest()
-        != test_core_hash
-    ):
+    if hashlib.sha256(
+        _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
+    ).hexdigest() != test_core_hash:
         raise RuntimeError("source-bound test wheel changed after publication")
+    _verify_staged_test_wheel(
+        args.test_core_wheel, action_test_wheel, test_core_hash
+    )
 
     # Stage and validate both receipts before making either visible. The two
     # renames cannot be one filesystem transaction, so if the second rename

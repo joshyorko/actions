@@ -117,7 +117,7 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
     action_receipt = Path(values[_ACTION_RECEIPT]).resolve(strict=True)
     robot_receipt = Path(values[_ROBOT_RECEIPT]).resolve(strict=True)
     core_wheel = Path(values[_CORE_WHEEL]).resolve(strict=True)
-    test_core_wheel = Path(values[_TEST_CORE_WHEEL]).resolve(strict=True)
+    test_core_build_wheel = Path(values[_TEST_CORE_WHEEL]).resolve(strict=True)
     runtime_wheel = Path(values[_RUNTIME_WHEEL]).resolve(strict=True)
     work_items_wheel = Path(values[_WORK_ITEMS_WHEEL]).resolve(strict=True)
     rcc = Path(values[_RCC]).resolve(strict=True)
@@ -131,7 +131,7 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         not action_receipt.is_file()
         or not robot_receipt.is_file()
         or not core_wheel.is_file()
-        or not test_core_wheel.is_file()
+        or not test_core_build_wheel.is_file()
         or not runtime_wheel.is_file()
         or not work_items_wheel.is_file()
         or not rcc.is_file()
@@ -144,20 +144,27 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         pytest.fail("opt-in real vertical prerequisite path or hash is invalid")
     for path, expected in (
         (core_wheel, expected_hashes[_CORE_WHEEL]),
-        (test_core_wheel, expected_hashes[_TEST_CORE_WHEEL]),
+        (test_core_build_wheel, expected_hashes[_TEST_CORE_WHEEL]),
         (runtime_wheel, expected_hashes[_RUNTIME_WHEEL]),
         (work_items_wheel, expected_hashes[_WORK_ITEMS_WHEEL]),
     ):
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             pytest.fail(f"host candidate wheel SHA-256 differs: {path.name}")
     provenance_path = action_receipt.parent / "candidate-wheel-provenance.json"
-    staged_test_wheel = action_receipt.parent / "actions-core-test-candidate.whl"
+    staged_test_wheel = action_receipt.parent / test_core_build_wheel.name
     if (
         provenance_path.is_symlink()
         or not provenance_path.is_file()
-        or staged_test_wheel.resolve(strict=True) != test_core_wheel
+        or staged_test_wheel.is_symlink()
+        or not staged_test_wheel.is_file()
+        or staged_test_wheel.resolve(strict=True) == test_core_build_wheel
     ):
         pytest.fail("source-bound Core test wheel receipt is missing")
+    if hashlib.sha256(staged_test_wheel.read_bytes()).hexdigest() != expected_hashes[
+        _TEST_CORE_WHEEL
+    ]:
+        pytest.fail("staged source-bound Core test wheel SHA-256 differs")
+    test_core_wheel = staged_test_wheel.resolve(strict=True)
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
     candidate_version, _ = _wheel_identity(core_wheel)
     test_version, _ = _wheel_identity(test_core_wheel)
@@ -174,7 +181,7 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         or provenance.get("candidateCoreVersion") != candidate_version
         or provenance.get("testCoreVersion") != test_version
         or test_version
-        != candidate_version + "+ci." + expected_hashes[_CORE_WHEEL][:16]
+        != candidate_version + "+ci.candidate" + expected_hashes[_CORE_WHEEL][:16]
     ):
         pytest.fail("source-bound Core test wheel identity does not match the candidate")
     _verify_test_core_payload(core_wheel, test_core_wheel)
@@ -434,11 +441,11 @@ def _verify_core_wheel_matches_source(core_wheel: Path) -> None:
     if (
         wheel_version is None
         or not wheel_version.group(1).startswith(
-            project["tool"]["poetry"]["version"] + "+ci."
+            project["tool"]["poetry"]["version"] + "+ci.candidate"
         )
         or not re.fullmatch(
             re.escape(project["tool"]["poetry"]["version"])
-            + r"\+ci\.[0-9a-f]{16}",
+            + r"\+ci\.candidate[0-9a-f]{16}",
             wheel_version.group(1),
         )
     ):

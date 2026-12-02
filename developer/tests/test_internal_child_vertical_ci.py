@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -76,6 +77,15 @@ def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):
             candidate.read_bytes(), test_candidate.read_bytes(), candidate_hash
         )
         == test_version
+    )
+    staged_directory = tmp_path / "action-role"
+    staged_directory.mkdir()
+    staged_candidate = staged_directory / test_candidate.name
+    shutil.copyfile(test_candidate, staged_candidate)
+    module._verify_staged_test_wheel(
+        test_candidate,
+        staged_candidate,
+        hashlib.sha256(test_candidate.read_bytes()).hexdigest(),
     )
     _write_core_wheel(test_candidate, test_version, b"changed package bytes")
     with pytest.raises(ValueError, match="changed candidate package bytes"):

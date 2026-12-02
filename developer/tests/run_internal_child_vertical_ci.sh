@@ -140,7 +140,7 @@ with zipfile.ZipFile(sys.argv[1]) as wheel:
     print(Parser().parsestr(wheel.read(metadata).decode()).get('Version'))
 PY
 )"
-core_test_version="${core_version}+ci.${core_hash:0:16}"
+core_test_version="${core_version}+ci.candidate${core_hash:0:16}"
 core_test_project="$task_root/actions-core-test-project"
 mkdir -m 700 "$core_test_project"
 cp "$repo_root/actions/pyproject.toml" "$repo_root/actions/README.md" "$core_test_project/"
