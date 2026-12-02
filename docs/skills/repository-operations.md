@@ -5265,6 +5265,44 @@ overview labels, preserving the actual exported variable across Python versions.
 
 ### Manual Runtime release preparation and publication
 
+#### Check the assembled candidate
+
+Run affected consumers together when the first combined tree is ready, while
+independent review and native CI proceed. For a Core, startup or catalog
+change, run this from `action_server/` in the prepared Runtime environment
+with the candidate Core wheel installed. Append the candidate's regression
+nodes for changed contracts (for example, shared pip/UV package identity).
+
+```sh
+poetry run python -m pytest -o addopts= --maxfail=0 -n 0 -ra \
+  tests/action_server_tests/test_candidate_work_items.py::test_runtime_uses_installed_canvas_core_candidate \
+  tests/action_server_tests/test_log_verbosity.py::test_verbose_server_startup_redacts_database_url_credentials \
+  tests/action_server_tests/test_server.py::test_action_package_rename
+```
+
+Verify every selected node executed and passed. When checks need separate
+environments, run each even if an earlier suite fails, retain each exit status
+and report failure if any required check failed or skipped. Record every
+distinct failing node with its SHA, run attempt and job. Recheck older signals
+on the current tree. Preserve the full suites, exact inventory assertions,
+redaction checks and hosted binary integration gates.
+
+For each bundled native dependency, pin the upstream version, OS/architecture,
+asset and independently trusted release checksum. Before bundling, compare the
+actual input bytes with that pin. After freezing, signing or wrapping, extract
+the dependency from each finished artifact and hash it again. Bind both digests
+to the producer commit/tree, job/attempt and outer artifact digest. If a
+documented transform changes bytes, verify the transform provenance and the
+expected output identity under the consumer's trust policy. An unexplained
+mismatch blocks qualification; never replace the trusted pin with the observed
+hash. On each target, launch the distributed entry point and exercise an
+operation that loads the bundled dependency. Retain its identity and result;
+a version banner alone cannot establish which bytes the consumer loaded.
+For Runtime, use the frozen and Go-wrapper launches in the
+[packaged Work Items acceptance workflow](../../.github/workflows/frontend-build-unauthenticated.yml).
+
+#### Qualify and publish the Runtime
+
 Before public qualification, compare current dependency alerts with the candidate's
 actual lock versions and shipped paths. Default-branch alert totals do not prove
 candidate exposure or safety. Security floors needed by a published wheel belong
