@@ -1,0 +1,94 @@
+# Action Server builds
+
+Action Server owns its build implementation under
+`action_server/src/actions/server/_build_common/`. `action_server/tasks.py`
+loads those helpers for `build-executable`, `clean`, RCC download, and Go-wrapper
+tasks. The root-level `build_common/` package was retired; its old README was
+removed because it named a different distribution and documented obsolete
+Sema4AI signing secrets. Its changelog and lockfile are retained as historical
+records under `docs/archive/` and are not build inputs.
+
+## Build and packaging path
+
+The repository's RCC developer toolkit prepares the pinned toolchain and package
+environments. From `action_server/`, `inv build-executable --go-wrapper` runs the
+owned PyInstaller workflow. The checked-in `action-server.spec` includes the
+MCP runtime modules and bundled RCC data; `_download_rcc.py` downloads the
+version-pinned RCC release asset and verifies its expected SHA-256 before the
+spec packages it. PyInstaller currently builds an onedir distribution.
+
+When requested, the Go wrapper packages the PyInstaller output with version and
+asset metadata and produces the final wrapper executable. Native release
+workflows are generated from `.github/workflows/_gen_workflows.py`; the
+generated `actions_runtime_binary_release.yml` runs frontend and OAuth config
+builds, then the executable build with the Go wrapper.
+
+Signing is optional. The release generator supplies secrets named with the
+`ACTIONS_RUNTIME` suffix. It selects the signed build only when all credentials
+required for that platform are present; partial credentials fail, while absent
+credentials select the unsigned build. Linux builds are unsigned. Do not report
+a build as signed from configuration alone: use the workflow's signing status
+receipt and native release notes. macOS signing/notarization and Windows
+Azure Key Vault signing follow their respective platform paths.
+
+## Active vendor boundaries and legacy references
+
+- `action_server/src/actions/server/_download_rcc.py:54` builds the RCC
+  `18.19.12` URL under `joshyorko/rcc/releases`; lines 35 and 67–82 verify the
+  pinned asset digest before use. `action_server/tasks.py:502–509` exposes the
+  download task and `action-server.spec:26` consumes RCC bundle metadata. This
+  is an intentional, maintained build dependency. Safe upgrades change the
+  version and trusted digest together after reviewing the matching release
+  asset.
+- `action_server/src/actions/server/_build_common/signing.py:220–232` installs
+  `AzureSignTool` version `3.0.0` with `dotnet tool install` only on the Windows
+  signing path; lines 243–260 invoke it and DigiCert's RFC 3161 timestamp
+  service. Keep the version explicit and review the tool release before
+  upgrading it. No signing action occurs unless the build selects the Windows
+  signing path.
+- `.github/workflows/_gen_workflows.py:551–590` maps platform secrets ending in
+  `_ACTIONS_RUNTIME` to generic signing environment names; lines 607–622 fail
+  on partial credentials and select an unsigned build when credentials are
+  absent. This is active release configuration, not a stale Sema4AI secret
+  contract.
+- `SEMA4AI_INTEGRATION_TEST_ACTION_SERVER_EXECUTABLE` and
+  `SEMA4AI_INTEGRATION_TEST_GO_WRAPPER` remain active native-test selectors in
+  `action_server/tasks.py:587`, `action_server/src/actions/server/_selftest.py:116,467–469`,
+  `action_server/scripts/frozen_wrapper_acceptance_plugin.py:38,126`, and
+  generated native acceptance workflows. They select the executable under
+  test; they are not signing credentials. Preserve this compatibility contract
+  unless a separate migration updates its producers and consumers together.
+- `action_server/scripts/qualify_consumer_inventory_327.py:15–18` names
+  `sema4ai-http-helper` and `sema4ai-common` as forbidden legacy distributions;
+  the qualification reader rejects them at lines 22–28. This is an active
+  negative control, not a dependency declaration. `action_server/tests/build_system_tests/test_tree_shaker.py:160`
+  likewise tests rejection of legacy Sema4AI imports. Keep these checks until
+  their retired-import contract changes.
+- `devutils.invoke_utils.build_common_tasks` is a separate shared task factory
+  used by package task files. Its `build_common` name does not import or depend
+  on the retired top-level Python package.
+
+The old `build_common/README.md` was the only tracked source of the
+`sema4ai-build-common` import examples and `*_SEMA4AI` signing-secret examples.
+Do not revive those imports or secret names. The remaining legacy variables are
+outside this build-common cleanup and remain unchanged:
+
+- `SEMA4AI_OPTIMIZE_FOR_CONTAINER` still affects runtime behavior in
+  `action_server/src/actions/server/_server.py:1017`, `_rcc.py:302`, and the Go
+  wrapper. `SEMA4AI_GO_WRAPPER_DEBUG` is an active wrapper debug switch, and
+  `SEMA4AI_SKIP_UPDATE_CHECK` remains an update-check compatibility alias, both
+  in `action_server/go-wrapper/main.go:35,322,339`.
+- `SEMA4AI_AGENTS_SERVICE_URL` and `SEMA4AI_FILE_MANAGEMENT_URL` remain API
+  endpoint compatibility settings in `actions/src/actions/agent/_client.py:40,48`
+  and `actions/src/actions/chat/_client.py:13,22,33`.
+- `SEMA4AI_HOME` remains in the RCC test harness at
+  `devutils/src/devutils/rcc.py:182,205`; `SEMA4AI_BUILD_TIER` occurs in the
+  Action Server active-contract test fixture. Neither is a build dependency.
+- `SEMA4AI_ACTION_SERVER_POST_RUN_*` appears only in the historical guide
+  `action_server/docs/guides/13-post-run-script.md:7,22–28`; that guide says the
+  current Runtime has no post-run contract. The old RCC timeout name appears
+  only in `action_server/docs/CHANGELOG.md:77`; current source uses
+  `ACTIONS_RUNTIME_RCC_DOWNLOAD_TIMEOUT`. Preserve these historical records,
+  but do not treat them as active contracts.
+
+The same preservation rule applies to historical release-evidence inventories.
