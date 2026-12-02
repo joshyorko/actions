@@ -242,6 +242,9 @@ UV target vocabulary and native version and protocol rules. The provider,
 package conversion, template and compiler selection passed 87 cases with one
 skip (exit 0, JUnit SHA-256
 `7191144b66974b83349a035a88240b38ed200ffe6223644b9440d22d44e05dcd`).
+The Neon review at `acf2c9dd` identified failing static gates. The follow-up
+passed package-local `inv lint` and `inv typecheck` in both `actions/` and
+`action_server/`. Markdown lint was unavailable to the optional local hook.
 The release-line selection passed nine tests (exit 0, JUnit SHA-256
 `5041f0f7803dca211fb56d30b9f37287321dce7c304e99cf2228fe39ce267908`).
 

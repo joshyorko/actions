@@ -467,7 +467,7 @@ class McpCatalogProjection:
             score += 100
         return score
 
-    def describe(self, names: list[str], *, revision: str) -> dict[str, Any]:
+    def describe(self, names: object, *, revision: str) -> dict[str, Any]:
         if not isinstance(names, list) or not 1 <= len(names) <= MAX_DESCRIBE_NAMES:
             raise ValueError("names must contain between 1 and 16 exact tool names")
         if any(

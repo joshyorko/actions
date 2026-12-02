@@ -93,6 +93,8 @@ class McpResponseHandler:
 
 class McpServerSetupHelper:
     _catalog: _McpCatalog
+    _catalog_projection_cache_catalog: _McpCatalog | None
+    _catalog_projection_cache: McpCatalogProjection | None
 
     def __init__(
         self,
@@ -1141,8 +1143,8 @@ class McpServerSetupHelper:
 
     def _init_state(self) -> None:
         self._catalog = _McpCatalog([], {}, {}, {}, [], {}, [], {})
-        self._catalog_projection_cache_catalog: _McpCatalog | None = None
-        self._catalog_projection_cache: McpCatalogProjection | None = None
+        self._catalog_projection_cache_catalog = None
+        self._catalog_projection_cache = None
         self._tools = self._catalog.tools
         self._tool_name_to_action_info = self._catalog.tool_name_to_action_info
         self._resources = self._catalog.resources

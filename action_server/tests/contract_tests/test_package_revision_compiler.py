@@ -22,13 +22,13 @@ from actions.server.deployments.package_revision_compiler import (
     TrustedDeveloperExecutionAdmission,
     _extract_json_object,
     _parse_rcc_exec_result,
+    _validate_package_inputs,
     compile_generated_python_action,
     load_prepared_rcc_environment,
     snapshot_source_entries,
     stage_source_snapshot,
     verify_compilation_outcome,
     verify_compiled_package_revision,
-    _validate_package_inputs,
 )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]

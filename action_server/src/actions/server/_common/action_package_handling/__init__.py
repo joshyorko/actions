@@ -286,7 +286,10 @@ def create_hash(contents: str) -> str:
 def create_conda_contents_from_package_yaml_contents(
     package_yaml: Path, package_yaml_contents: dict
 ) -> dict:
-    from actions.server._rcc_provider_plan import is_provider_plan, validate_provider_plan
+    from actions.server._rcc_provider_plan import (
+        is_provider_plan,
+        validate_provider_plan,
+    )
 
     from ..termcolors import bold_yellow
 

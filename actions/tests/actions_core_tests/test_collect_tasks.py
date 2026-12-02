@@ -327,9 +327,10 @@ def test_direct_annotated_model_preserves_schema_and_validation():
     pm = PluginManager()
     task = Action(pm, "fixture", __file__, run, {})
     expected = adapter.json_schema()
-    assert task.input_schema["properties"]["color"]["description"] == expected[
-        "description"
-    ]
+    assert (
+        task.input_schema["properties"]["color"]["description"]
+        == expected["description"]
+    )
     payload = {"name": "blue"}
     converted, _ = _validate_and_convert_kwargs(pm, task, {"color": payload})
     assert task.run(**converted) == adapter.validate_python(payload).name == "BLUE"

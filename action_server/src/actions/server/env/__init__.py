@@ -34,11 +34,13 @@ def handle_env_command(
         rcc = actions_rcc if target == "actions" else robots_rcc
 
         if profile_command == "status":
-            result = rcc.get_profile_status()
-            if not result.success:
-                log.critical(result.message or "Unable to inspect RCC profile status.")
+            status_result = rcc.get_profile_status()
+            if not status_result.success:
+                log.critical(
+                    status_result.message or "Unable to inspect RCC profile status."
+                )
                 return 1
-            status = {"target": target, **(result.result or {})}
+            status = {"target": target, **(status_result.result or {})}
             if parsed_args.json:
                 print(json.dumps(status, sort_keys=True))
             else:

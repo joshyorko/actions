@@ -70,7 +70,10 @@ def test_provider_fingerprint_binds_operator_channel_endpoint_without_storing_it
 def test_provider_fingerprint_rejects_credential_bearing_operator_endpoint(
     tmp_path, monkeypatch
 ):
-    from actions.server._rcc_runtime_adapter import RccRuntimeError, environment_spec_fingerprint
+    from actions.server._rcc_runtime_adapter import (
+        RccRuntimeError,
+        environment_spec_fingerprint,
+    )
 
     environment = tmp_path / "package.yaml"
     environment.write_text(

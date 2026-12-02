@@ -364,7 +364,9 @@ def test_catalog_upgrade_preserves_historical_tool_authority(catalog, mode, name
         BUILTIN_TOOL_NAMES | {"ordinary", qualified}
     )
     assert request("tools/call", {"name": name})["content"][0]["text"] == original.id
-    assert request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
+    assert (
+        request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
+    )
 
     with db.transaction():
         db.execute("DELETE FROM action WHERE id=?", [original.id])
@@ -379,7 +381,9 @@ def test_catalog_upgrade_preserves_historical_tool_authority(catalog, mode, name
     )
 
     assert next(row for row in db.all(McpCatalogName) if row.id == key) == reservation
-    assert request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
+    assert (
+        request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
+    )
 
 
 def test_equivalent_catalogs_ignore_unrelated_reservation_histories(monkeypatch):

@@ -477,6 +477,7 @@ def prepare_runtime(
     provider = _validate_provider_reference(provider)
     environment_fingerprint = environment_spec_fingerprint(environment)
     import yaml
+
     from ._rcc_provider_plan import is_provider_plan
 
     if is_provider_plan(yaml.safe_load(environment.read_text(encoding="utf-8"))):

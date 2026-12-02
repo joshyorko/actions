@@ -152,7 +152,7 @@ def validate_provider_plan(
         if not isinstance(dev, dict) or set(dev) - {"conda-forge", "pypi"}:
             raise ValueError("RCC provider shorthand dev dependencies are invalid")
 
-        def packages(kind: str) -> list:
+        def shorthand_packages(kind: str) -> list:
             runtime = dependencies.get(kind, [])
             development = dev.get(kind, [])
             if not isinstance(runtime, list) or not isinstance(development, list):
@@ -167,16 +167,16 @@ def validate_provider_plan(
             {
                 "provider": managers["conda"],
                 "channels": channels,
-                "packages": packages("conda-forge"),
+                "packages": shorthand_packages("conda-forge"),
             }
         ]
-        if packages("pypi") and "pypi" not in managers:
+        if shorthand_packages("pypi") and "pypi" not in managers:
             raise ValueError("RCC shorthand PyPI dependencies require a PyPI manager")
         if "pypi" in managers:
             layers.append(
                 {
                     "provider": managers["pypi"],
-                    "packages": packages("pypi"),
+                    "packages": shorthand_packages("pypi"),
                 }
             )
     normalized: list[dict[str, Any]] = []

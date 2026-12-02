@@ -60,7 +60,6 @@ rccPostInstall:
 def test_guarded_rcc_provider_plan_is_passed_through_without_conda_forge_rewrite(
     tmp_path,
 ):
-
     from actions.server._common.action_package_handling import (
         create_conda_contents_from_package_yaml_contents as create_common,
     )
@@ -80,5 +79,10 @@ def test_guarded_rcc_provider_plan_is_passed_through_without_conda_forge_rewrite
         },
     }
 
-    assert create_conda_contents_from_package_yaml_contents(tmp_path / "package.yaml", package) == package
+    assert (
+        create_conda_contents_from_package_yaml_contents(
+            tmp_path / "package.yaml", package
+        )
+        == package
+    )
     assert create_common(tmp_path / "package.yaml", package) == package
