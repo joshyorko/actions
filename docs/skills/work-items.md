@@ -486,6 +486,14 @@ with the installed candidate. This exercises worker-process exit and delivery
 resume outside the managed Runtime. Ordinary queues stay at schema 6 until
 another queue in the same database enrolls.
 
+The Runtime candidate exposes a scoped recovery reader on the managed SQL service
+and composite. Pass the same authenticated caller and queue used by `items.get`.
+Page retained mutation receipts by request ID. Retry and cancel go through the
+existing intervention contract and its audit transaction. The managed path does
+not enroll an SDK queue. Qualify both SQL engines with
+`test_managed_work_items_recovery.py` and `test_managed_work_items_mutation_recovery.py`
+using the owned `ACTIONS_INVOICE_TEST_POSTGRES` fixture.
+
 ### Artifact and legacy queue boundaries
 
 Action Server filesystem artifacts use canonical, root-relative run keys. The

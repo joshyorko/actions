@@ -5,9 +5,8 @@ from action_server_tests import test_invoice_review as review_fixtures
 from action_server_tests import test_managed_work_items_admission as admission_fixtures
 from action_server_tests import test_managed_work_items_runtime as http_fixtures
 
-from actions.server.foundry.models import FoundryAccessGrant
 from actions.server.data_queries.review_models import FencedWorkItem
-from actions.server.foundry.models import FoundryRequest
+from actions.server.foundry.models import FoundryAccessGrant, FoundryRequest
 from actions.server.managed_work_items.api import ManagedError
 from actions.server.managed_work_items.authorization import SqlQueueAuthorization
 from actions.server.managed_work_items.contracts import Decide, Intervention, QueueRef
@@ -55,10 +54,17 @@ def test_recovery_reads_item_and_sanitized_receipts_from_shared_sql(reviewed):
     record = service.recovery.read(caller, queue, item_id)
 
     assert record.item.id == item_id
-    assert [receipt.operation for receipt in record.receipts] == [
+    assert {receipt.operation for receipt in record.receipts} == {
         "reviews.decide",
         "items.enqueue",
-    ]
+    }
+    first = service.recovery.read(caller, queue, item_id, limit=1)
+    assert first.next_after
+    last = service.recovery.read(
+        caller, queue, item_id, after=first.next_after, limit=1
+    )
+    assert last.next_after is None
+    assert first.receipts + last.receipts == record.receipts
     assert all(receipt.audit_id and receipt.request_id for receipt in record.receipts)
     assert service.recovery.db is service.db is db
     assert len(db.all(FoundryAccessGrant)) > 0
@@ -78,7 +84,9 @@ def test_recovery_requires_live_read_authority(reviewed):
 
 def test_recovery_mutations_delegate_or_reject(reviewed):
     db, service, caller, queue, item_id = _approved_item(reviewed)
-    row = db.first(FencedWorkItem, "SELECT * FROM fenced_work_item WHERE id=?", [item_id])
+    row = db.first(
+        FencedWorkItem, "SELECT * FROM fenced_work_item WHERE id=?", [item_id]
+    )
     cancelled = service.recovery.mutate(
         caller,
         Intervention(
