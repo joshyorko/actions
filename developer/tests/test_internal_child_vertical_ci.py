@@ -1,7 +1,10 @@
 """Exercise installed-vertical RCC admission without downloads or host mutation."""
 
+import base64
+import csv
 import hashlib
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -9,6 +12,76 @@ import zipfile
 from pathlib import Path
 
 import pytest
+
+
+def _preparation_module():
+    path = Path(__file__).with_name("prepare_internal_child_real_vertical_rcc.py")
+    spec = importlib.util.spec_from_file_location("vertical_preparation_test", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _write_core_wheel(path: Path, version: str, package_bytes: bytes) -> None:
+    dist_info = "actions_core-1.1.1.dist-info"
+    members = {
+        "actions/__init__.py": package_bytes,
+        f"{dist_info}/METADATA": (
+            f"Metadata-Version: 2.1\nName: actions-core\nVersion: {version}\n\n"
+        ).encode(),
+        f"{dist_info}/WHEEL": b"Wheel-Version: 1.0\n",
+    }
+    rows = []
+    for name, content in members.items():
+        digest = base64.urlsafe_b64encode(
+            hashlib.sha256(content).digest()
+        ).decode().rstrip("=")
+        rows.append((name, "sha256=" + digest, str(len(content))))
+    record_name = f"{dist_info}/RECORD"
+    rows.append((record_name, "", ""))
+    record = io.StringIO()
+    csv.writer(record, lineterminator="\n").writerows(rows)
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+        archive.writestr(record_name, record.getvalue())
+
+
+def test_source_bound_core_version_excludes_published_release():
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
+
+    module = _preparation_module()
+    candidate_hash = "0123456789abcdef" + "0" * 48
+    version = module._source_bound_test_version("1.1.1", candidate_hash)
+    exact = SpecifierSet("==" + version)
+    assert Version(version) in exact
+    assert Version("1.1.1") not in exact
+    with pytest.raises(ValueError, match="SHA-256"):
+        module._source_bound_test_version("1.1.1", "not-a-digest")
+
+
+def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):
+    module = _preparation_module()
+    candidate = tmp_path / "candidate.whl"
+    test_candidate = tmp_path / "test-candidate.whl"
+    _write_core_wheel(candidate, "1.1.1", b"candidate package bytes")
+    candidate_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    test_version = module._source_bound_test_version("1.1.1", candidate_hash)
+    _write_core_wheel(test_candidate, test_version, b"candidate package bytes")
+    assert (
+        module._verify_test_candidate_wheel(
+            candidate.read_bytes(), test_candidate.read_bytes(), candidate_hash
+        )
+        == test_version
+    )
+    _write_core_wheel(test_candidate, test_version, b"changed package bytes")
+    with pytest.raises(ValueError, match="changed candidate package bytes"):
+        module._verify_test_candidate_wheel(
+            candidate.read_bytes(), test_candidate.read_bytes(), candidate_hash
+        )
 
 
 @pytest.mark.parametrize("embedded", [b"current built Canvas", b"stale Canvas"])

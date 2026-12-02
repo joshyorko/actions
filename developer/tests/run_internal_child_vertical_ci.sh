@@ -118,7 +118,7 @@ cd "$repo_root/work-items"
 uvx --from poetry==2.1.1 --with poetry-plugin-export==1.9.0 poetry build -f wheel -o "$wheelhouse"
 
 one_wheel() {
-  python3 - "$wheelhouse" "$1" <<'PY'
+  python3 - "${2:-$wheelhouse}" "$1" <<'PY'
 import sys
 from pathlib import Path
 matches = sorted(Path(sys.argv[1]).glob(sys.argv[2]))
@@ -131,6 +131,40 @@ runtime_wheel="$(one_wheel 'actions_runtime-*.whl')"
 core_wheel="$(one_wheel 'actions_core-*.whl')"
 work_items_wheel="$(one_wheel 'actions_work_items-*.whl')"
 helper_wheel="$(one_wheel 'actions_http_helper-*.whl')"
+core_hash="$(sha256sum "$core_wheel" | awk '{print $1}')"
+core_version="$("$host_venv/bin/python" - "$core_wheel" <<'PY'
+import sys, zipfile
+from email.parser import Parser
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    metadata = next(name for name in wheel.namelist() if name.endswith('.dist-info/METADATA'))
+    print(Parser().parsestr(wheel.read(metadata).decode()).get('Version'))
+PY
+)"
+core_test_version="${core_version}+ci.${core_hash:0:16}"
+core_test_project="$task_root/actions-core-test-project"
+mkdir -m 700 "$core_test_project"
+cp "$repo_root/actions/pyproject.toml" "$repo_root/actions/README.md" "$core_test_project/"
+cp -a "$repo_root/actions/src" "$core_test_project/src"
+mkdir -m 700 "$task_root/core-test-wheel"
+(
+  cd "$core_test_project"
+  uvx --from poetry==2.1.1 --with poetry-plugin-export==1.9.0 poetry version \
+    "$core_test_version"
+  uvx --from poetry==2.1.1 --with poetry-plugin-export==1.9.0 poetry build \
+    -f wheel -o "$task_root/core-test-wheel"
+)
+core_test_wheel="$(one_wheel "actions_core-$core_test_version-py3-none-any.whl" "$task_root/core-test-wheel")"
+core_test_hash="$(sha256sum "$core_test_wheel" | awk '{print $1}')"
+"$host_venv/bin/python" - "$core_version" "$core_test_version" <<'PY'
+import sys
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
+published, candidate = map(Version, sys.argv[1:])
+assert candidate.local is not None
+assert published not in SpecifierSet("==" + str(candidate))
+assert candidate in SpecifierSet("==" + str(candidate))
+PY
 phase=embedded_canvas_admission
 "$host_venv/bin/python" - "$runtime_wheel" "$repo_root/action_server/frontend/dist-canvas/index.html" <<'CANVAS'
 import ast
@@ -150,22 +184,12 @@ if not isinstance(contents, dict) or contents.get("canvas.html") != canvas:
     raise SystemExit("embedded Canvas differs from the fresh frontend build")
 print("embedded_canvas_sha256=" + hashlib.sha256(canvas).hexdigest())
 CANVAS
-for wheel in "$runtime_wheel" "$core_wheel" "$work_items_wheel" "$helper_wheel"; do
+for wheel in "$runtime_wheel" "$core_wheel" "$core_test_wheel" "$work_items_wheel" "$helper_wheel"; do
   test -n "$wheel" && test -f "$wheel"
 done
 uv pip install --python "$host_venv/bin/python" --no-deps \
-  "$runtime_wheel" "$core_wheel" "$work_items_wheel" "$helper_wheel"
+  "$runtime_wheel" "$core_test_wheel" "$work_items_wheel" "$helper_wheel"
 uv pip check --python "$host_venv/bin/python"
-
-core_version="$("$host_venv/bin/python" - "$core_wheel" <<'PY'
-import sys, zipfile
-from email.parser import Parser
-with zipfile.ZipFile(sys.argv[1]) as wheel:
-    metadata = next(name for name in wheel.namelist() if name.endswith('.dist-info/METADATA'))
-    print(Parser().parsestr(wheel.read(metadata).decode()).get('Version'))
-PY
-)"
-[[ "$core_version" =~ ^[A-Za-z0-9.!+_-]+$ ]]
 cat > "$task_root/action-package.yaml" <<EOF
 name: actions340-real-vertical-action
 description: Actions 340 real child vertical Action
@@ -174,7 +198,7 @@ dependencies:
     - python=3.12.15
     - pip=24
   pypi:
-    - actions-core=$core_version
+    - actions-core=$core_test_version
 EOF
 cat > "$task_root/robot-package.yaml" <<'EOF'
 name: actions340-real-vertical-robot
@@ -188,13 +212,12 @@ dependencies:
 EOF
 chmod 600 "$task_root/action-package.yaml" "$task_root/robot-package.yaml"
 
-core_hash="$(sha256sum "$core_wheel" | awk '{print $1}')"
 runtime_hash="$(sha256sum "$runtime_wheel" | awk '{print $1}')"
 work_items_hash="$(sha256sum "$work_items_wheel" | awk '{print $1}')"
 source_tree="$(git -C "$repo_root" rev-parse 'HEAD^{tree}')"
 source_commit="$(git -C "$repo_root" rev-parse HEAD)"
 printf 'vertical_task_root=%s\nsource_commit=%s\nsource_tree=%s\n' "$task_root" "$source_commit" "$source_tree" | tee "$task_root/identity.txt"
-for item in "$runtime_wheel" "$core_wheel" "$work_items_wheel" "$helper_wheel" "$rcc" \
+for item in "$runtime_wheel" "$core_wheel" "$core_test_wheel" "$work_items_wheel" "$helper_wheel" "$rcc" \
   "$repo_root/action_server/poetry.lock" "$repo_root/action_server/src/actions/server/_oauth2_config.py" \
   "$repo_root/action_server/frontend/dist-canvas/index.html" "$repo_root/action_server/src/actions/server/_static_contents.py" \
   "$task_root/action-package.yaml" "$task_root/robot-package.yaml"; do
@@ -203,7 +226,7 @@ done
 export ACTIONS_INTERNAL_CHILD_PREPARE_RCC=1
 phase=prepare_rcc_artifacts
 "$host_venv/bin/python" "$repo_root/developer/tests/prepare_internal_child_real_vertical_rcc.py" \
-  --rcc "$rcc" --core-wheel "$core_wheel" \
+  --rcc "$rcc" --core-wheel "$core_wheel" --test-core-wheel "$core_test_wheel" \
   --action-manifest "$task_root/action-package.yaml" \
   --robot-manifest "$task_root/robot-package.yaml" \
   --output-dir "$task_root/preparation" \
@@ -220,6 +243,10 @@ export ACTIONS_INTERNAL_CHILD_ACTION_RCC_RECEIPT="$action_receipt"
 export ACTIONS_INTERNAL_CHILD_ROBOT_RCC_RECEIPT="$robot_receipt"
 export ACTIONS_INTERNAL_CHILD_CORE_WHEEL="$core_wheel"
 export ACTIONS_INTERNAL_CHILD_CORE_WHEEL_SHA256="$core_hash"
+export ACTIONS_INTERNAL_CHILD_TEST_CORE_WHEEL="$core_test_wheel"
+export ACTIONS_INTERNAL_CHILD_TEST_CORE_WHEEL_SHA256="$core_test_hash"
+export ACTIONS_INTERNAL_CHILD_SOURCE_COMMIT="$source_commit"
+export ACTIONS_INTERNAL_CHILD_SOURCE_TREE="$source_tree"
 export ACTIONS_INTERNAL_CHILD_RUNTIME_WHEEL="$runtime_wheel"
 export ACTIONS_INTERNAL_CHILD_RUNTIME_WHEEL_SHA256="$runtime_hash"
 export ACTIONS_INTERNAL_CHILD_WORK_ITEMS_WHEEL="$work_items_wheel"
@@ -255,6 +282,10 @@ allowed = (
     "ACTIONS_INTERNAL_CHILD_ROBOT_RCC_RECEIPT",
     "ACTIONS_INTERNAL_CHILD_CORE_WHEEL",
     "ACTIONS_INTERNAL_CHILD_CORE_WHEEL_SHA256",
+    "ACTIONS_INTERNAL_CHILD_TEST_CORE_WHEEL",
+    "ACTIONS_INTERNAL_CHILD_TEST_CORE_WHEEL_SHA256",
+    "ACTIONS_INTERNAL_CHILD_SOURCE_COMMIT",
+    "ACTIONS_INTERNAL_CHILD_SOURCE_TREE",
     "ACTIONS_INTERNAL_CHILD_RUNTIME_WHEEL",
     "ACTIONS_INTERNAL_CHILD_RUNTIME_WHEEL_SHA256",
     "ACTIONS_INTERNAL_CHILD_WORK_ITEMS_WHEEL",

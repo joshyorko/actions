@@ -81,6 +81,10 @@ _ACTION_RECEIPT = "ACTIONS_INTERNAL_CHILD_ACTION_RCC_RECEIPT"
 _ROBOT_RECEIPT = "ACTIONS_INTERNAL_CHILD_ROBOT_RCC_RECEIPT"
 _CORE_WHEEL = "ACTIONS_INTERNAL_CHILD_CORE_WHEEL"
 _CORE_SHA256 = "ACTIONS_INTERNAL_CHILD_CORE_WHEEL_SHA256"
+_TEST_CORE_WHEEL = "ACTIONS_INTERNAL_CHILD_TEST_CORE_WHEEL"
+_TEST_CORE_SHA256 = "ACTIONS_INTERNAL_CHILD_TEST_CORE_WHEEL_SHA256"
+_SOURCE_COMMIT = "ACTIONS_INTERNAL_CHILD_SOURCE_COMMIT"
+_SOURCE_TREE = "ACTIONS_INTERNAL_CHILD_SOURCE_TREE"
 _RUNTIME_WHEEL = "ACTIONS_INTERNAL_CHILD_RUNTIME_WHEEL"
 _RUNTIME_SHA256 = "ACTIONS_INTERNAL_CHILD_RUNTIME_WHEEL_SHA256"
 _WORK_ITEMS_WHEEL = "ACTIONS_INTERNAL_CHILD_WORK_ITEMS_WHEEL"
@@ -97,6 +101,10 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         _ROBOT_RECEIPT: os.environ.get(_ROBOT_RECEIPT, ""),
         _CORE_WHEEL: os.environ.get(_CORE_WHEEL, ""),
         _CORE_SHA256: os.environ.get(_CORE_SHA256, ""),
+        _TEST_CORE_WHEEL: os.environ.get(_TEST_CORE_WHEEL, ""),
+        _TEST_CORE_SHA256: os.environ.get(_TEST_CORE_SHA256, ""),
+        _SOURCE_COMMIT: os.environ.get(_SOURCE_COMMIT, ""),
+        _SOURCE_TREE: os.environ.get(_SOURCE_TREE, ""),
         _RUNTIME_WHEEL: os.environ.get(_RUNTIME_WHEEL, ""),
         _RUNTIME_SHA256: os.environ.get(_RUNTIME_SHA256, ""),
         _WORK_ITEMS_WHEEL: os.environ.get(_WORK_ITEMS_WHEEL, ""),
@@ -109,11 +117,13 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
     action_receipt = Path(values[_ACTION_RECEIPT]).resolve(strict=True)
     robot_receipt = Path(values[_ROBOT_RECEIPT]).resolve(strict=True)
     core_wheel = Path(values[_CORE_WHEEL]).resolve(strict=True)
+    test_core_wheel = Path(values[_TEST_CORE_WHEEL]).resolve(strict=True)
     runtime_wheel = Path(values[_RUNTIME_WHEEL]).resolve(strict=True)
     work_items_wheel = Path(values[_WORK_ITEMS_WHEEL]).resolve(strict=True)
     rcc = Path(values[_RCC]).resolve(strict=True)
     expected_hashes = {
         _CORE_WHEEL: values[_CORE_SHA256],
+        _TEST_CORE_WHEEL: values[_TEST_CORE_SHA256],
         _RUNTIME_WHEEL: values[_RUNTIME_SHA256],
         _WORK_ITEMS_WHEEL: values[_WORK_ITEMS_SHA256],
     }
@@ -121,6 +131,7 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         not action_receipt.is_file()
         or not robot_receipt.is_file()
         or not core_wheel.is_file()
+        or not test_core_wheel.is_file()
         or not runtime_wheel.is_file()
         or not work_items_wheel.is_file()
         or not rcc.is_file()
@@ -133,11 +144,40 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         pytest.fail("opt-in real vertical prerequisite path or hash is invalid")
     for path, expected in (
         (core_wheel, expected_hashes[_CORE_WHEEL]),
+        (test_core_wheel, expected_hashes[_TEST_CORE_WHEEL]),
         (runtime_wheel, expected_hashes[_RUNTIME_WHEEL]),
         (work_items_wheel, expected_hashes[_WORK_ITEMS_WHEEL]),
     ):
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             pytest.fail(f"host candidate wheel SHA-256 differs: {path.name}")
+    provenance_path = action_receipt.parent / "candidate-wheel-provenance.json"
+    staged_test_wheel = action_receipt.parent / "actions-core-test-candidate.whl"
+    if (
+        provenance_path.is_symlink()
+        or not provenance_path.is_file()
+        or staged_test_wheel.resolve(strict=True) != test_core_wheel
+    ):
+        pytest.fail("source-bound Core test wheel receipt is missing")
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    candidate_version, _ = _wheel_identity(core_wheel)
+    test_version, _ = _wheel_identity(test_core_wheel)
+    if (
+        provenance.get("schema") != "actions340-source-bound-core-test-wheel/v1"
+        or provenance.get("sourceCommit") != values[_SOURCE_COMMIT]
+        or provenance.get("sourceTree") != values[_SOURCE_TREE]
+        or not re.fullmatch(r"[0-9a-f]{40}", values[_SOURCE_COMMIT])
+        or not re.fullmatch(r"[0-9a-f]{40}", values[_SOURCE_TREE])
+        or provenance.get("candidateCoreWheelSha256")
+        != expected_hashes[_CORE_WHEEL]
+        or provenance.get("testCoreWheelSha256")
+        != expected_hashes[_TEST_CORE_WHEEL]
+        or provenance.get("candidateCoreVersion") != candidate_version
+        or provenance.get("testCoreVersion") != test_version
+        or test_version
+        != candidate_version + "+ci." + expected_hashes[_CORE_WHEEL][:16]
+    ):
+        pytest.fail("source-bound Core test wheel identity does not match the candidate")
+    _verify_test_core_payload(core_wheel, test_core_wheel)
     with zipfile.ZipFile(runtime_wheel) as archive:
         bundled_rcc = [
             name
@@ -151,14 +191,35 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
     return (
         action_receipt,
         robot_receipt,
-        core_wheel,
-        expected_hashes[_CORE_WHEEL],
+        test_core_wheel,
+        expected_hashes[_TEST_CORE_WHEEL],
         rcc,
         runtime_wheel,
         expected_hashes[_RUNTIME_WHEEL],
         work_items_wheel,
         expected_hashes[_WORK_ITEMS_WHEEL],
     )
+
+
+def _verify_test_core_payload(candidate_wheel: Path, test_wheel: Path) -> None:
+    try:
+        with zipfile.ZipFile(candidate_wheel) as candidate, zipfile.ZipFile(
+            test_wheel
+        ) as test:
+            candidate_members = {
+                name
+                for name in candidate.namelist()
+                if name.startswith("actions/")
+            }
+            test_members = {
+                name for name in test.namelist() if name.startswith("actions/")
+            }
+            if candidate_members != test_members or any(
+                candidate.read(name) != test.read(name) for name in candidate_members
+            ):
+                pytest.fail("source-bound Core test wheel changed candidate package bytes")
+    except (OSError, KeyError, zipfile.BadZipFile) as exc:
+        pytest.fail(f"candidate Core wheel payload is unreadable: {exc}")
 
 
 def _verify_installed_wheel(
@@ -336,10 +397,9 @@ def _load_prepared(
             rf"(?m)^\s*-\s*actions-core={re.escape(core_version)}\s*$", text
         ):
             pytest.fail("prepared RCC package.yaml does not exact-pin candidate Core")
-        # RCC v18.19.12's Python package resolver uses Product.Home()/wheels as
-        # --find-links. The preparer stages the wheel there before publish;
-        # presence is diagnostic only. Installed-file/RECORD checks prove
-        # which bytes the Action artifact actually contains.
+        # The source-bound local version prevents the public base version from
+        # satisfying this pin. Cache presence is diagnostic only; installed
+        # file and RECORD checks prove which candidate bytes the Action uses.
         cached_wheel = prepared.robocorp_home / "wheels" / core_wheel.name
         if (
             prepared.robocorp_home.is_symlink()
@@ -373,7 +433,14 @@ def _verify_core_wheel_matches_source(core_wheel: Path) -> None:
     wheel_version = re.search(r"(?mi)^Version: ([^\r\n]+)\s*$", metadata)
     if (
         wheel_version is None
-        or wheel_version.group(1) != project["tool"]["poetry"]["version"]
+        or not wheel_version.group(1).startswith(
+            project["tool"]["poetry"]["version"] + "+ci."
+        )
+        or not re.fullmatch(
+            re.escape(project["tool"]["poetry"]["version"])
+            + r"\+ci\.[0-9a-f]{16}",
+            wheel_version.group(1),
+        )
     ):
         pytest.fail("candidate Core wheel version differs from current source project")
     members = (
@@ -428,7 +495,13 @@ def _action_source(
         "        digest = hashlib.sha256(content).digest()\n"
         "        record_hash = 'sha256=' + base64.urlsafe_b64encode(digest).decode().rstrip('=')\n"
         "        if len(content) != expected['size'] or digest.hex() != expected['sha256'] or rows.get(name) != (record_hash, str(len(content))) or record_hash != expected['record_hash']:\n"
-        "            raise AssertionError('installed Core payload or RECORD differs from candidate wheel')\n"
+        "            raise AssertionError(\n"
+        "                f\"installed Core differs for {name!r}: \"\n"
+        "                f\"expected_size={expected['size']} actual_size={len(content)} \"\n"
+        "                f\"expected_sha256={expected['sha256']} actual_sha256={digest.hex()} \"\n"
+        "                f\"expected_record=({expected['record_hash']!r}, {str(expected['size'])!r}) \"\n"
+        "                f\"actual_record={rows.get(name)!r}\"\n"
+        "            )\n"
         "    dist_info_prefix = next(name.rsplit('/', 1)[0] + '/' for name in EXPECTED_WHEEL_FILES if name.endswith('.dist-info/METADATA'))\n"
         "    allowed_generated = {dist_info_prefix + name for name in ('RECORD', 'INSTALLER', 'REQUESTED', 'direct_url.json')}\n"
         "    for name in files:\n"

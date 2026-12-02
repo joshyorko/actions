@@ -167,13 +167,14 @@ def test_failed_remote_upload_does_not_confirm_publication(monkeypatch):
 
 
 def test_native_config_precedes_deprecated_aliases(monkeypatch, tmpdir):
+    from actions import _uris
     from actions.chat import _client
 
     monkeypatch.setenv("ACTIONS_FILE_MANAGEMENT_URL", Path(tmpdir, "native").as_uri())
     monkeypatch.setenv("SEMA4AI_FILE_MANAGEMENT_URL", Path(tmpdir, "legacy").as_uri())
     monkeypatch.setenv("FILE_MANAGEMENT_URL", Path(tmpdir, "old").as_uri())
     client = _client._Client()
-    assert client._local_path == str(Path(tmpdir, "native"))
+    assert client._local_path == _uris.to_fs_path(Path(tmpdir, "native").as_uri())
 
 
 @pytest.mark.parametrize(
