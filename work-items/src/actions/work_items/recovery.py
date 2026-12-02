@@ -185,6 +185,49 @@ class Accounting:
     attempt_counts: tuple[tuple[int, int], ...]
 
 
+def _account_batch(
+    expected: Sequence[str], minimum_success: int, read: Callable[[], tuple[Plan, ...]]
+) -> Accounting:
+    """Compute the single-page report from one bounded backend read."""
+    if isinstance(expected, str | bytes) or len(expected) > 100:
+        raise ValueError("bounded expected identity sequence required")
+    _bounded(minimum_success, 0, 100)
+    keys = [k for k in expected if isinstance(k, str) and _KEY.fullmatch(k)]
+    distinct = set(keys)
+    records = read()
+    if len(records) > 100:
+        raise ValueError("batch exceeds single-page accounting limit; use reconcile_page")
+    actual = {p.operation for p in records}
+    matching = [p for p in records if p.operation in distinct]
+    terminal = [
+        p for p in matching if p.outcome and p.state in (State.DONE.value, State.FAILED.value)
+    ]
+    success = sum(p.outcome.category == "success" for p in terminal if p.outcome)
+    published = sum(p.published for p in terminal)
+    duplicates, malformed = len(keys) - len(distinct), len(expected) - len(keys)
+    complete = (
+        not duplicates and not malformed and distinct == actual and published == len(distinct)
+    )
+    return Accounting(
+        complete,
+        success >= minimum_success,
+        len(distinct),
+        len(terminal),
+        success,
+        published,
+        sum(p.acknowledged for p in terminal),
+        duplicates,
+        malformed,
+        tuple(sorted(distinct - actual)),
+        tuple(sorted(actual - distinct)),
+        tuple(sorted(distinct - {p.operation for p in terminal})),
+        tuple(p.operation for p in terminal if not p.published),
+        tuple(p.operation for p in matching if p.reason == "expired_lease"),
+        records,
+        tuple(sorted(Counter(p.attempts for p in matching).items())),
+    )
+
+
 def _plan_from_row(queue: str, operation: str, row, policy: RetryPolicy, now: int) -> Plan:
     """Apply the common eligibility and publication policy to a fenced ledger read."""
     outcome = (
@@ -489,7 +532,7 @@ class RecoveryQueue:
     def _outcome(row) -> Outcome:
         return Outcome(row["category"], row["stage"], row["effect"], row["digest"])
 
-    def _plan(self, conn, operation: str) -> Plan:
+    def _plan(self, conn, operation: str, now: int | None = None) -> Plan:
         row = conn.execute(
             """SELECT o.item,o.created_ms,o.schema_id,o.input_digest,o.provenance,
             (SELECT count(*) FROM recovery_claim_v1 c WHERE c.item=o.item) AS attempts,
@@ -505,7 +548,8 @@ class RecoveryQueue:
         ).fetchone()
         if row is None:
             raise KeyError("operation missing")
-        now = self.adapter._clock_ms(conn)
+        if now is None:
+            now = self.adapter._clock_ms(conn)
         return _plan_from_row(self.queue, operation, row, self.policy, now)
 
     def plan(self, operation: str) -> Plan:
@@ -693,9 +737,9 @@ class RecoveryQueue:
         with self._transaction() as conn:
             return self._page(conn, after, _bounded(limit, 1, 100))
 
-    def _page(self, conn, after: str, limit: int) -> tuple[Plan, ...]:
+    def _page(self, conn, after: str, limit: int, now: int | None = None) -> tuple[Plan, ...]:
         return tuple(
-            self._plan(conn, row[0])
+            self._plan(conn, row[0], now)
             for row in conn.execute(
                 "SELECT operation FROM recovery_operation_v1 WHERE queue=? AND operation>? ORDER BY operation LIMIT ?",
                 (self.queue, after, limit),
@@ -711,51 +755,17 @@ class RecoveryQueue:
                 "SELECT queue FROM recovery_scope_v1 WHERE queue=?", (self.queue,)
             ).fetchone()
 
+            now = self.adapter._clock_ms(conn)
+
             def read(*, after: str, limit: int) -> tuple[Plan, ...]:
-                return self._page(conn, after, _bounded(limit, 1, 100))
+                return self._page(conn, after, _bounded(limit, 1, 100), now)
 
             yield read
 
     def reconcile(self, expected: Sequence[str], *, minimum_success: int = 0) -> Accounting:
         """Compare a bounded batch in one read snapshot; refuse a truncated total."""
-        if isinstance(expected, str | bytes) or len(expected) > 100:
-            raise ValueError("bounded expected identity sequence required")
-        _bounded(minimum_success, 0, 100)
-        keys = [k for k in expected if isinstance(k, str) and _KEY.fullmatch(k)]
-        distinct = set(keys)
         with self._transaction() as conn:
-            records = self._page(conn, "", 101)
-        if len(records) > 100:
-            raise ValueError("batch exceeds single-page accounting limit; use reconcile_page")
-        actual = {p.operation for p in records}
-        matching = [p for p in records if p.operation in distinct]
-        terminal = [
-            p for p in matching if p.outcome and p.state in (State.DONE.value, State.FAILED.value)
-        ]
-        success = sum(p.outcome.category == "success" for p in terminal if p.outcome)
-        published = sum(p.published for p in terminal)
-        duplicates, malformed = len(keys) - len(distinct), len(expected) - len(keys)
-        complete = (
-            not duplicates and not malformed and distinct == actual and published == len(distinct)
-        )
-        return Accounting(
-            complete,
-            success >= minimum_success,
-            len(distinct),
-            len(terminal),
-            success,
-            published,
-            sum(p.acknowledged for p in terminal),
-            duplicates,
-            malformed,
-            tuple(sorted(distinct - actual)),
-            tuple(sorted(actual - distinct)),
-            tuple(sorted(distinct - {p.operation for p in terminal})),
-            tuple(p.operation for p in terminal if not p.published),
-            tuple(p.operation for p in matching if p.reason == "expired_lease"),
-            records,
-            tuple(sorted(Counter(p.attempts for p in matching).items())),
-        )
+            return _account_batch(expected, minimum_success, lambda: self._page(conn, "", 101))
 
 
 def open_recovery_queue(adapter: object, *, policy: RetryPolicy | None = None) -> RecoveryBackend:

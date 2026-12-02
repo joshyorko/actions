@@ -32,6 +32,7 @@ def test_manifest_and_ledger_resume_across_unequal_boundaries(tmp_path):
             cursor = Checkpoint(**asdict(page.checkpoint))
             if page.finished:
                 break
+    assert cursor.attempt_counts == ((0, 239),)
     assert cursor.expected == 240
     assert seen == keys[1:]
     assert problems.count("missing_result") == 239
@@ -94,3 +95,16 @@ def test_large_successful_manifest_yields_one_final_total(tmp_path):
     assert (
         cursor.expected == cursor.successful == cursor.published == cursor.acknowledged == len(keys)
     )
+
+
+def test_snapshot_pins_lease_clock(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    queue = RecoveryQueue(SQLiteAdapter(str(tmp_path / "db"), files_dir=str(tmp_path / "files")))
+    queue.submit("one", {})
+    queue.claim("one", str(uuid4()), lease_seconds=30)
+    deadline = queue.plan("one").deadline_ms
+    with queue.accounting_snapshot() as read:
+        monkeypatch.setattr(queue.adapter, "_clock_ms", lambda _conn: deadline + 1)
+        assert read(after="", limit=1)[0].action == "active"
+    assert queue.plan("one").reason == "expired_lease"

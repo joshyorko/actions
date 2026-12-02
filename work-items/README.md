@@ -209,7 +209,7 @@ DocumentDB, or custom adapters.
 
 ## Business operation recovery
 
-The opt-in standalone SQLite API tracks business identity, fenced attempts, reviewed replay and downstream receipts. See the [operator workflow, backend matrix and schema rollback](docs/recovery.md) and the [offline Python example](examples/recover_operation.py).
+Use `actions.work_items.recovery.open_recovery_queue(adapter)` for business identity, fenced attempts, reviewed replay and downstream receipts. Each backend has an explicit enrollment and durability contract. See the [operator workflow, backend matrix and schema rollback](docs/recovery.md) and the [offline Python example](examples/recover_operation.py).
 
 ## Safety and Determinism
 

@@ -1,5 +1,6 @@
 """Bounded merge of an ordered manifest and an ordered operation ledger."""
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -27,6 +28,10 @@ class Checkpoint:
     published: int = 0
     acknowledged: int = 0
     discrepancies: int = 0
+    stranded: int = 0
+    delivery_failures: int = 0
+    superseded_publications: int = 0
+    attempt_counts: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,10 @@ def reconcile_page(
     last_expected, after = prior.last_expected, prior.after
     count, results, success = prior.expected, prior.results, prior.successful
     published, acknowledged = prior.published, prior.acknowledged
+    stranded = prior.stranded
+    delivery_failures = prior.delivery_failures
+    superseded_publications = prior.superseded_publications
+    attempts = Counter(dict(prior.attempt_counts))
     problems: list[Discrepancy] = []
     i = j = 0
     for _ in range(limit):
@@ -115,6 +124,10 @@ def reconcile_page(
             continue
         after = row.operation
         j += 1
+        attempts[row.attempts] += 1
+        stranded += row.reason == "expired_lease"
+        delivery_failures += row.delivery_failures
+        superseded_publications += row.superseded_publications
         if row.state not in (State.DONE, State.FAILED) or row.outcome is None:
             problems.append(Discrepancy("missing_result", key))
             continue
@@ -138,6 +151,10 @@ def reconcile_page(
         published,
         acknowledged,
         prior.discrepancies + len(problems),
+        stranded,
+        delivery_failures,
+        superseded_publications,
+        tuple(sorted(attempts.items())),
     )
     return AccountingPage(
         cursor,

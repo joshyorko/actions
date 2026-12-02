@@ -1,7 +1,6 @@
 """Queue-scoped business recovery over the canonical PostgreSQL fenced rows."""
 
 import json
-from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -18,7 +17,6 @@ from ._fencing import (
 )
 from ._types import JSONType, State
 from .recovery import (
-    _KEY,
     Accounting,
     AttemptResult,
     Delivery,
@@ -27,6 +25,7 @@ from .recovery import (
     Plan,
     RepairReceipt,
     RetryPolicy,
+    _account_batch,
     _bounded,
     _digest,
     _key,
@@ -330,7 +329,7 @@ class PostgreSQLRecoveryQueue:
                 AttemptResult(r["epoch"], r["resolved"], self._outcome(r), r["owner"]) for r in rows
             )
 
-    def _plan(self, conn: Any, operation: str) -> Plan:
+    def _plan(self, conn: Any, operation: str, now: int | None = None) -> Plan:
         p = self._prefix
         row = conn.execute(
             f"""SELECT o.item,o.created_ms,o.schema_id,o.input_digest,o.provenance,
@@ -351,7 +350,8 @@ class PostgreSQLRecoveryQueue:
         ).fetchone()
         if row is None:
             raise KeyError("operation missing")
-        now = conn.execute(f"SELECT {_CLOCK_MS} now_ms").fetchone()["now_ms"]
+        if now is None:
+            now = conn.execute(f"SELECT {_CLOCK_MS} now_ms").fetchone()["now_ms"]
         return _plan_from_row(self.queue, operation, row, self.policy, now)
 
     def plan(self, operation: str) -> Plan:
@@ -551,9 +551,10 @@ class PostgreSQLRecoveryQueue:
     def accounting_snapshot(self):
         """Pin a single PostgreSQL MVCC snapshot for the sorted accounting merge."""
         with self._snapshot() as conn:
+            now = conn.execute(f"SELECT {_CLOCK_MS} now_ms").fetchone()["now_ms"]
 
             def read(*, after: str, limit: int) -> tuple[Plan, ...]:
-                return self._page(conn, after, _bounded(limit, 1, 100))
+                return self._page(conn, after, _bounded(limit, 1, 100), now)
 
             yield read
 
@@ -561,49 +562,13 @@ class PostgreSQLRecoveryQueue:
         with self._snapshot() as conn:
             return self._page(conn, after, _bounded(limit, 1, 100))
 
-    def _page(self, conn: Any, after: str, limit: int) -> tuple[Plan, ...]:
+    def _page(self, conn: Any, after: str, limit: int, now: int | None = None) -> tuple[Plan, ...]:
         operations = conn.execute(
             f"SELECT operation FROM {self._prefix}recovery_operation_v1 WHERE queue=%s AND operation>%s ORDER BY operation LIMIT %s",
             (self.queue, after, limit),
         ).fetchall()
-        return tuple(self._plan(conn, row["operation"]) for row in operations)
+        return tuple(self._plan(conn, row["operation"], now) for row in operations)
 
     def reconcile(self, expected: Sequence[str], *, minimum_success: int = 0) -> Accounting:
-        if isinstance(expected, str | bytes) or len(expected) > 100:
-            raise ValueError("bounded expected identity sequence required")
-        _bounded(minimum_success, 0, 100)
-        keys = [k for k in expected if isinstance(k, str) and _KEY.fullmatch(k)]
-        distinct = set(keys)
         with self._snapshot() as conn:
-            records = self._page(conn, "", 101)
-        if len(records) > 100:
-            raise ValueError("batch exceeds accounting limit; use reconcile_page")
-        actual = {p.operation for p in records}
-        matching = [p for p in records if p.operation in distinct]
-        terminal = [
-            p for p in matching if p.outcome and p.state in (State.DONE.value, State.FAILED.value)
-        ]
-        success = sum(p.outcome.category == "success" for p in terminal if p.outcome)
-        published = sum(p.published for p in terminal)
-        duplicates, malformed = len(keys) - len(distinct), len(expected) - len(keys)
-        complete = (
-            not duplicates and not malformed and distinct == actual and published == len(distinct)
-        )
-        return Accounting(
-            complete,
-            success >= minimum_success,
-            len(distinct),
-            len(terminal),
-            success,
-            published,
-            sum(p.acknowledged for p in terminal),
-            duplicates,
-            malformed,
-            tuple(sorted(distinct - actual)),
-            tuple(sorted(actual - distinct)),
-            tuple(sorted(distinct - {p.operation for p in terminal})),
-            tuple(p.operation for p in terminal if not p.published),
-            tuple(p.operation for p in matching if p.reason == "expired_lease"),
-            records,
-            tuple(sorted(Counter(p.attempts for p in matching).items())),
-        )
+            return _account_batch(expected, minimum_success, lambda: self._page(conn, "", 101))
