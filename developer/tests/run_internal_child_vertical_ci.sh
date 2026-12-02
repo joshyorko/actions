@@ -145,7 +145,7 @@ import sys
 from packaging.version import Version
 
 release = ".".join(str(part) for part in Version(sys.argv[1]).release)
-print(release + "a" + str(int(sys.argv[2], 16)))
+print(release + "." + str(int(sys.argv[2], 16)))
 PY
 )"
 core_test_project="$task_root/actions-core-test-project"
@@ -162,15 +162,31 @@ mkdir -m 700 "$task_root/core-test-wheel"
 )
 core_test_wheel="$(one_wheel "actions_core-$core_test_version-py3-none-any.whl" "$task_root/core-test-wheel")"
 core_test_hash="$(sha256sum "$core_test_wheel" | awk '{print $1}')"
-"$host_venv/bin/python" - "$core_version" "$core_test_version" <<'PY'
+"$host_venv/bin/python" - "$core_version" "$core_test_version" "$runtime_wheel" <<'PY'
 import sys
+import zipfile
+from email.parser import Parser
+from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-published, candidate = map(Version, sys.argv[1:])
-assert candidate.local is not None
+published, candidate = map(Version, sys.argv[1:3])
+assert candidate.local is None
 assert published not in SpecifierSet("==" + str(candidate))
 assert candidate in SpecifierSet("==" + str(candidate))
+with zipfile.ZipFile(sys.argv[3]) as wheel:
+    metadata_name = next(
+        name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")
+    )
+    metadata_bytes = wheel.read(metadata_name)
+metadata = Parser().parsestr(metadata_bytes.decode())
+requirements = [
+    Requirement(value)
+    for value in metadata.get_all("Requires-Dist", [])
+    if Requirement(value).name.lower().replace("_", "-") == "actions-core"
+]
+assert len(requirements) == 1
+assert candidate in requirements[0].specifier
 PY
 phase=embedded_canvas_admission
 "$host_venv/bin/python" - "$runtime_wheel" "$repo_root/action_server/frontend/dist-canvas/index.html" <<'CANVAS'

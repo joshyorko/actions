@@ -657,18 +657,20 @@ keep its result distinct from a test of the unchanged manifest against the
 published wheel.
 
 The installed-child RCC vertical builds a source-bound Core test wheel with a
-PEP 440 prerelease number derived from the full candidate wheel SHA-256. Use
-this numeric suffix because the production package compiler accepts exact
-numeric and prerelease pins but rejects PEP 440 local labels; keep that
-production policy unchanged. Test the generated `package.yaml` syntax through
-the real compiler and confirm the published base version does not satisfy its
-exact pin. Keep candidate package bytes and RECORD rows unchanged, and bind
-candidate and test-wheel digests to the same source commit/tree. RCC selects
-cached wheels by canonical distribution filename, so the cached wheel and
-separately staged copy must retain the generated basename. If the copy is in a
-different directory, verify it as a regular non-symlink file by digest rather
-than requiring path equality. Preparation checks do not prove RCC acquisition
-or installed RECORD compatibility; only the installed-child RCC run does.
+fourth numeric release component derived from the full candidate wheel
+SHA-256. The production package compiler accepts this exact numeric grammar
+but rejects PEP 440 local labels; keep production policy unchanged. Preflight
+the generated shell negative-control block against the published base
+version, pass the generated `package.yaml` pin through the real compiler, and
+verify the test version satisfies the installed Runtime wheel's
+`Requires-Dist` specifier. The fourth component sorts above the published
+three-component base and remains inside Runtime's `<2.0.0` range. Keep
+candidate package bytes and RECORD rows unchanged, and bind both wheel digests
+to the same source commit/tree. RCC selects cached wheels by canonical
+distribution filename, so staged copies retain the generated basename and
+are verified by digest as regular non-symlink files. Preparation checks do
+not prove RCC acquisition or installed RECORD compatibility; only the
+installed-child RCC run does.
 
 Frozen integration fixtures that synchronize packages with `package.yaml` may
 need a cold RCC-managed environment before the server emits its ready-port

@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -60,12 +61,12 @@ def test_source_bound_core_version_excludes_published_release():
     exact = SpecifierSet("==" + version)
     assert Version(version) in exact
     assert Version("1.1.1") not in exact
-    assert version == "1.1.1a" + str(int(candidate_hash, 16))
+    assert version == "1.1.1." + str(int(candidate_hash, 16))
     with pytest.raises(ValueError, match="SHA-256"):
         module._source_bound_test_version("1.1.1", "not-a-digest")
 
 
-def test_generated_exact_pin_passes_compiler_and_rejects_published_version():
+def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_path):
     module = _preparation_module()
     candidate_hash = "0123456789abcdef" + "0" * 48
     version = module._source_bound_test_version("1.1.1", candidate_hash)
@@ -82,6 +83,36 @@ def test_generated_exact_pin_passes_compiler_and_rejects_published_version():
     module._validate_action_manifest(manifest, version)
     with pytest.raises(ValueError, match="exactly pin"):
         module._validate_action_manifest(manifest, "1.1.1")
+
+    project = tomllib.loads(
+        (Path(__file__).parents[2] / "action_server/pyproject.toml").read_text()
+    )
+    runtime_range = project["tool"]["poetry"]["dependencies"]["actions-core"][
+        "version"
+    ]
+    runtime_wheel = tmp_path / "runtime-requirement-fixture.whl"
+    try:
+        with zipfile.ZipFile(runtime_wheel, "w") as archive:
+            archive.writestr(
+                "actions_runtime-0.dist-info/METADATA",
+                "Metadata-Version: 2.1\nName: actions-runtime\nVersion: 0\n"
+                f"Requires-Dist: actions-core ({runtime_range})\n\n",
+            )
+        script = Path(__file__).with_name("run_internal_child_vertical_ci.sh").read_text()
+        marker = (
+            '"$host_venv/bin/python" - "$core_version" "$core_test_version" '
+            '"$runtime_wheel" <<\'PY\'\n'
+        )
+        check_block = script.split(marker, 1)[1].split("\nPY", 1)[0]
+        subprocess.run(
+            [sys.executable, "-", "1.1.1", version, str(runtime_wheel)],
+            input=check_block,
+            text=True,
+            check=True,
+            capture_output=True,
+        )
+    finally:
+        runtime_wheel.unlink(missing_ok=True)
 
 
 def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):

@@ -174,7 +174,7 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         str(part) for part in Version(candidate_version).release
     )
     expected_test_version = (
-        release + "a" + str(int(expected_hashes[_CORE_WHEEL], 16))
+        release + "." + str(int(expected_hashes[_CORE_WHEEL], 16))
     )
     if (
         provenance.get("schema") != "actions340-source-bound-core-test-wheel/v1"
@@ -454,7 +454,7 @@ def _verify_core_wheel_matches_source(core_wheel: Path) -> None:
         wheel_version is None
         or not re.fullmatch(
             re.escape(project_release)
-            + r"a[0-9]+",
+            + r"\.[0-9]+",
             wheel_version.group(1),
         )
     ):
