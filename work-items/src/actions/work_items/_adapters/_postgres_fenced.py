@@ -159,11 +159,22 @@ class PostgreSQLFencedQueue:
                 (self._schema,),
             ).fetchall()
             if objects:
-                if {row["relname"] for row in objects} != {
+                names = {row["relname"] for row in objects}
+                fenced = {
                     "work_items",
                     "fenced_queue_schema",
                     "actions_fenced_retry_v1",
-                }:
+                }
+                recovery = {
+                    "recovery_schema_v1",
+                    "recovery_scope_v1",
+                    "recovery_operation_v1",
+                    "recovery_claim_v1",
+                    "recovery_result_v1",
+                    "recovery_outbox_v1",
+                    "recovery_retry_v1",
+                }
+                if names not in (fenced, fenced | recovery):
                     raise ValueError("Refusing to adopt or migrate a nonempty schema")
                 self._check_schema(conn)
                 return
@@ -191,16 +202,34 @@ class PostgreSQLFencedQueue:
             raise ValueError("input payload byte limit exceeded")
         item = str(uuid4())
         with self._transaction() as conn:
+            self._guard_recovery_scope(conn, self._queue_name)
             conn.execute(
                 f"INSERT INTO {self._table}(id,queue_name,state,payload) VALUES (%s,%s,%s,%s::jsonb)",
                 (item, self._queue_name, State.PENDING.value, serialized),
             )
         return item
 
+    def _guard_recovery_scope(self, conn: Any, queue_name: str) -> None:
+        """Serialize ordinary writes against recovery enrollment for this queue."""
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            (f"actions.work-items.recovery:{self._schema}:{queue_name}",),
+        )
+        exists = conn.execute(
+            "SELECT to_regclass(%s) AS relation",
+            (f'"{self._schema}".recovery_scope_v1',),
+        ).fetchone()["relation"]
+        if exists is not None and conn.execute(
+            f"SELECT 1 FROM \"{self._schema}\".recovery_scope_v1 WHERE queue=%s",
+            (queue_name,),
+        ).fetchone():
+            raise ClaimRejected("Use the recovery API for this queue")
+
     def reserve_fenced(self, owner_id: str, *, lease_seconds: int) -> WorkItemClaim:
         validate_owner(owner_id)
         validate_lease(lease_seconds)
         with self._transaction() as conn:
+            self._guard_recovery_scope(conn, self._queue_name)
             row = conn.execute(
                 f"""WITH candidate AS (
                 SELECT id FROM {self._table} WHERE queue_name=%s AND
@@ -236,6 +265,7 @@ class PostgreSQLFencedQueue:
     def renew_fenced(self, claim: WorkItemClaim, *, lease_seconds: int) -> None:
         validate_lease(lease_seconds)
         with self._transaction() as conn:
+            self._guard_recovery_scope(conn, self._queue_name)
             self._require_claim(conn, claim)
             changed = conn.execute(
                 f"""UPDATE {self._table} SET claim_deadline_ms={_CLOCK_MS}+%s
@@ -262,6 +292,8 @@ class PostgreSQLFencedQueue:
             raise ValueError("output payload byte limit exceeded")
         ids = [str(uuid4()) for _ in outputs]
         with self._transaction() as conn:
+            self._guard_recovery_scope(conn, self._queue_name)
+            self._guard_recovery_scope(conn, self._output_queue_name)
             self._require_claim(conn, claim)
             for item, payload in zip(ids, serialized, strict=False):
                 conn.execute(
@@ -288,6 +320,7 @@ class PostgreSQLFencedQueue:
     ) -> None:
         verify_retry(claim, evidence, verify_receipt)
         with self._transaction() as conn:
+            self._guard_recovery_scope(conn, self._queue_name)
             self._require_claim(conn, claim)
             payload = conn.execute(
                 f"SELECT payload FROM {self._table} WHERE id=%s", (claim.item_id,)
