@@ -57,3 +57,40 @@ def test_snapshot_survives_concurrent_insert(tmp_path):
         page = reconcile_page(read, lambda i, n: (), lambda: "snapshot")
         assert page.complete and page.finished
     assert q.page()[0].operation == "late"
+
+
+def test_large_successful_manifest_yields_one_final_total(tmp_path):
+    from uuid import uuid4
+
+    from actions.work_items.recovery import Outcome, open_recovery_queue
+
+    ledger = open_recovery_queue(
+        SQLiteAdapter(str(tmp_path / "db"), files_dir=str(tmp_path / "files"))
+    )
+    receipt = "sha256:" + "3" * 64
+    keys = [f"item-{i:03}" for i in range(137)]
+    for key in keys:
+        ledger.submit(key, {})
+        ledger.finish(
+            ledger.claim(key, str(uuid4()), lease_seconds=5),
+            Outcome("success", "execute", "confirmed", receipt),
+        )
+        ledger.ack(ledger.publish(ledger.plan(key)), receipt)
+    cursor = None
+    while True:
+        page = reconcile_page(
+            ledger.page,
+            lambda i, n: keys[i : i + n],
+            lambda: "quiesced-ledger-1",
+            checkpoint=cursor,
+            limit=11,
+            minimum_success=len(keys),
+        )
+        cursor = page.checkpoint
+        if page.finished:
+            break
+        assert not page.complete
+    assert page.complete and page.success_guard_met
+    assert (
+        cursor.expected == cursor.successful == cursor.published == cursor.acknowledged == len(keys)
+    )

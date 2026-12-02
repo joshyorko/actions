@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from ._adapters._sqlite import SQLiteAdapter
@@ -183,6 +183,52 @@ class Accounting:
     stranded: tuple[str, ...]
     records: tuple[Plan, ...]
     attempt_counts: tuple[tuple[int, int], ...]
+
+
+class RecoveryBackend(Protocol):
+    """Portable business recovery operations for a single enrolled queue."""
+
+    def submit(
+        self,
+        operation: str,
+        payload: JSONType,
+        *,
+        schema_id: str = "v1",
+        validate: Callable[[JSONType], bool] | None = None,
+        provenance: str | None = None,
+    ) -> str: ...
+
+    def claim(self, operation: str, owner: str, *, lease_seconds: int) -> WorkItemClaim: ...
+
+    def renew(self, claim: WorkItemClaim, *, lease_seconds: int) -> None: ...
+
+    def finish(self, claim: WorkItemClaim, outcome: Outcome) -> None: ...
+
+    def history(self, operation: str) -> tuple[AttemptResult, ...]: ...
+
+    def plan(self, operation: str) -> Plan: ...
+
+    def retry(self, plan: Plan) -> bool: ...
+
+    def resolve(self, plan: Plan, probe: Callable[[Plan], Evidence]) -> None: ...
+
+    def cancel(self, plan: Plan) -> None: ...
+
+    def publish(self, plan: Plan) -> str: ...
+
+    def repair_publications(self, plans: Sequence[Plan]) -> tuple[RepairReceipt, ...]: ...
+
+    def pending_deliveries(self, *, after: str = "", limit: int = 100) -> list[str]: ...
+
+    def delivery(self, delivery: str) -> Delivery: ...
+
+    def delivery_failed(self, delivery: str) -> None: ...
+
+    def ack(self, delivery: str, receipt: str) -> None: ...
+
+    def page(self, *, after: str = "", limit: int = 100) -> tuple[Plan, ...]: ...
+
+    def reconcile(self, expected: Sequence[str], *, minimum_success: int = 0) -> Accounting: ...
 
 
 class RecoveryQueue:
@@ -690,3 +736,10 @@ class RecoveryQueue:
             records,
             tuple(sorted(Counter(p.attempts for p in matching).items())),
         )
+
+
+def open_recovery_queue(adapter: object, *, policy: RetryPolicy | None = None) -> RecoveryBackend:
+    """Explicitly enroll a supported adapter. Legacy-only adapters fail closed."""
+    if isinstance(adapter, SQLiteAdapter):
+        return RecoveryQueue(adapter, policy=policy)
+    raise NotImplementedError("adapter does not provide transactional business recovery")

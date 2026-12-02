@@ -75,3 +75,16 @@ command and index support, concurrent lease contention, rollback, primary
 failover and ambiguous commit/ack replay against the same recovery contract.
 No hosted database is needed to run local SDK tests.
 [AWS transaction constraints](https://docs.aws.amazon.com/documentdb/latest/developerguide/transactions.html)
+
+FileAdapter rewrites the input/output JSON files and stores attachments separately.
+Neither representation provides an atomic conditional commit across a claim,
+result and replay intent. Yorko's payload PATCH and output POST have separate
+HTTP commit boundaries. Custom runtime adapters implement item-level operations
+without a transaction or compare-and-swap contract. Preserve these adapters'
+ordinary producer/consumer paths; reject recovery enrollment on them.
+
+For native DocumentDB, serialize index builds per collection, qualify reads
+against the current primary, and check retry settings against the chosen engine
+version. Record the driver's response to primary failover during commit, then
+read back the operation, epoch and receipt by stable identity before retrying.
+[AWS functional differences](https://docs.aws.amazon.com/documentdb/latest/developerguide/functional-differences.html)
