@@ -1557,7 +1557,9 @@ revision requires rediscovery and never selects a replacement name. These
 builtins read only ordinary admitted MCP tools. MCP App tools with a `ui`
 association, Canvas, Task, and managed Work Items stay on their native direct
 paths. Transport inventory tests should assert the discovery names alongside
-the native tools allowed for that caller. A connection without an authorized
+the native tools allowed for that caller. The package-rename test checks the
+exact list before and after restart to catch aliases that survive a rename.
+A connection without an authorized
 Invoice Canvas caller can list the generic discovery tools, but searching
 them cannot reveal Invoice Canvas capabilities. A call through `catalog_call`
 uses the same admitted callback as
