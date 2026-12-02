@@ -81,6 +81,7 @@ def main():
     parser.add_argument("--redis-image", default=IMAGE_DEFAULTS["redis"])
     parser.add_argument("--mongo-image", default=IMAGE_DEFAULTS["mongodb"])
     parser.add_argument("--postgres-image", default=IMAGE_DEFAULTS["postgresql"])
+    parser.add_argument("--pull-images", action="store_true", help="pull the three pinned upstream fixture images")
     args = parser.parse_args()
     if not args.evidence_dir.is_absolute():
         parser.error("absolute evidence directory required")
@@ -106,6 +107,10 @@ def main():
             "postgresql": args.postgres_image,
         }
         for name, image in images.items():
+            if args.pull_images:
+                if image != IMAGE_DEFAULTS[name]:
+                    raise ValueError("automatic pull requires the pinned fixture digest")
+                run("docker", "pull", image, timeout=240)
             receipt["services"][name] = {
                 "image": image,
                 "image_id": output("docker", "image", "inspect", image, "--format", "{{.Id}}"),

@@ -75,6 +75,25 @@ jobs:
           docker compose -f "$compose_file" up -d --wait
           .devcontainer/bin/verify-work-items "$GITHUB_WORKSPACE/work-items/dist"
 
+      - name: Qualify recovery using the exact built wheel
+        run: |
+          set -euo pipefail
+          wheels=(work-items/dist/actions_work_items-*.whl)
+          test "${#wheels[@]}" -eq 1
+          python work-items/scripts/verify_recovery_services.py --pull-images \
+            --wheel "${wheels[0]}" --evidence-dir "$RUNNER_TEMP/work-items-recovery"
+
+      - name: Retain synthetic recovery qualification
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: work-items-recovery
+          path: |
+            ${{ runner.temp }}/work-items-recovery/receipt.json
+            ${{ runner.temp }}/work-items-recovery/*.xml
+            ${{ runner.temp }}/work-items-recovery/*-recovery.log
+            ${{ runner.temp }}/work-items-recovery/recovery-conformance.log
+
       - name: Upload verified Work Items artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
