@@ -114,6 +114,7 @@ class _ActionRoutes:
         invoice_canvas: "InvoiceCanvasMcp | None" = None,
         canvas_foundry: "CanvasMcp | None" = None,
         task_service: "TaskService | None" = None,
+        compact_discovery: bool = False,
     ):
         """
         Args:
@@ -139,6 +140,7 @@ class _ActionRoutes:
             invoice_canvas=invoice_canvas,
             canvas_foundry=canvas_foundry,
             task_service=task_service,
+            compact_discovery=compact_discovery,
         )
 
     def setup_mcp_server(self, api_key: str | None) -> None:
@@ -265,6 +267,7 @@ class _ActionRoutes:
 
         from . import _actions_run
         from ._models import Action, ActionPackage, McpCatalogName, get_db
+        from .mcp.catalog import BUILTIN_TOOL_NAMES
         from .mcp.setup_mcp_server_from_actions import McpServerSetupHelper
 
         db = get_db()
@@ -306,8 +309,16 @@ class _ActionRoutes:
             actions_to_register.append((action_package, action))
 
         reserved_names = {binding.id: binding for binding in db.all(McpCatalogName)}
+        legacy_tool_owners = {
+            binding.name: (binding.package_name, binding.action_name)
+            for binding in reserved_names.values()
+            if binding.namespace == "tool" and binding.name in BUILTIN_TOOL_NAMES
+        }
+        next_mcp_server_setup_helper._catalog.discovery_tool_names = (
+            BUILTIN_TOOL_NAMES.difference(legacy_tool_owners)
+        )
         tool_names = next_mcp_server_setup_helper.resolve_tool_names(
-            actions_to_register
+            actions_to_register, bare_name_owners=legacy_tool_owners
         )
         # HTTP exposes resources and prompts too; its operation namespace must
         # therefore include every admitted action, not only MCP tools.

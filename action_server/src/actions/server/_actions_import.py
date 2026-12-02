@@ -156,7 +156,7 @@ def import_action_package(
     from ._errors_action_server import ActionServerValidationError
     from ._gen_ids import gen_uuid
     from ._models import ActionPackage, get_db
-    from ._rcc_runtime_adapter import load_descriptor
+    from ._rcc_runtime_adapter import bind_actions_rcc_home, load_descriptor
     from ._robo_utils.process import build_python_launch_env
 
     log.debug("Importing action package from: %s", action_package_dir)
@@ -257,6 +257,8 @@ def import_action_package(
 
     launch_env = {key: value for key, value in use_env.items() if key != "runtime"}
     env = build_python_launch_env(launch_env)
+    if runtime_descriptor is not None:
+        bind_actions_rcc_home(env)
 
     try:
         # any actions version will do at this point.

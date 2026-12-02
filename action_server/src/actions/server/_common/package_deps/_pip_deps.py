@@ -76,3 +76,18 @@ class PipDeps:
 
     def iter_deps_infos(self) -> Iterator[PipDepInfo]:
         yield from self._deps.values()
+
+    def add_exact_pin(
+        self, name: str, version: str, dep_range: _RangeTypedDict
+    ) -> None:
+        """Store a previously validated provider-plan pin."""
+        self._deps[name] = PipDepInfo(
+            name=name,
+            extras=None,
+            constraints=[("==", version)],
+            marker=None,
+            url="",
+            requirement=f"{name}=={version}",
+            dep_range=dep_range,
+            error_msg=None,
+        )

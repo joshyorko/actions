@@ -2,11 +2,12 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from mcp import MCPError
 from mcp.types import (
@@ -29,6 +30,7 @@ from mcp.types import (
     ToolAnnotations,
 )
 
+from .catalog import BUILTIN_TOOL_NAMES, McpCatalogProjection
 from .resource_routing import ResourceRoutingProjection, resource_template_matches
 
 if TYPE_CHECKING:
@@ -77,6 +79,8 @@ class _McpCatalog:
     prompts: list[Prompt]
     prompt_name_to_action_info: dict[str, ActionInfo]
     resource_routing_history: tuple[ResourceRoutingProjection, ...] = ()
+    discovery_tool_names: frozenset[str] = BUILTIN_TOOL_NAMES
+    invocation_generation: str = field(default_factory=lambda: uuid4().hex, init=False)
 
 
 class McpResponseHandler:
@@ -89,6 +93,8 @@ class McpResponseHandler:
 
 class McpServerSetupHelper:
     _catalog: _McpCatalog
+    _catalog_projection_cache_catalog: _McpCatalog | None
+    _catalog_projection_cache: McpCatalogProjection | None
 
     def __init__(
         self,
@@ -96,6 +102,7 @@ class McpServerSetupHelper:
         invoice_canvas: "InvoiceCanvasMcp | None" = None,
         canvas_foundry: "CanvasMcp | None" = None,
         task_service: "TaskService | None" = None,
+        compact_discovery: bool = False,
     ) -> None:
         from mcp.server import Server
         from mcp.server.transport_security import TransportSecuritySettings
@@ -103,6 +110,7 @@ class McpServerSetupHelper:
         self._init_state()
         self._invoice_canvas = invoice_canvas
         self._canvas_foundry = canvas_foundry
+        self.compact_discovery = compact_discovery
         managed_work_items = getattr(canvas_foundry, "managed_work_items_mcp", None)
         if managed_work_items is not None and not (
             callable(getattr(managed_work_items, "tools", None))
@@ -251,9 +259,104 @@ class McpServerSetupHelper:
             ):
                 raise MCPError(-32603, "Managed Work Items tools unavailable")
             tools.extend(managed_tools)
+        if self._uses_compact_discovery(catalog):
+            native_names = (
+                {"capability_invoke"} if self._task_adapter is not None else set()
+            )
+            if self._canvas_foundry is not None:
+                from actions.server.foundry.mcp import RESERVED_TOOLS
+
+                native_names.update(RESERVED_TOOLS)
+            if self._invoice_canvas is not None:
+                from actions.server.data_queries.canvas_mcp import TOOL_NAMES
+
+                native_names.update(TOOL_NAMES)
+            if self._managed_work_items is not None:
+                native_names.update(MANAGED_WORK_ITEM_TOOL_NAMES)
+            projection = self._catalog_projection(catalog)
+            tools = [
+                tool
+                for tool in tools
+                if tool.name in native_names or not projection.can_call(tool.name)
+            ]
+        tools.extend(self._catalog_discovery_tools(catalog.discovery_tool_names))
         return ListToolsResult(tools=tools, **self._catalog_result_metadata(catalog))
 
     async def _call_tool(self, ctx: Any, params: Any):
+        catalog = self._catalog
+        if params.name in catalog.discovery_tool_names:
+            arguments = params.arguments or {}
+            if not isinstance(arguments, dict):
+                raise MCPError(
+                    INVALID_PARAMS, "Catalog tool arguments must be an object"
+                )
+            projection = self._catalog_projection(catalog)
+            try:
+                if params.name == "catalog_search":
+                    result = projection.search(
+                        arguments.get("query", ""),
+                        package=arguments.get("package"),
+                        category=arguments.get("category"),
+                        limit=arguments.get("limit", 20),
+                        page_token=arguments.get("page_token"),
+                    )
+                elif params.name == "catalog_describe":
+                    result = projection.describe(
+                        arguments.get("names"), revision=arguments.get("revision", "")
+                    )
+                else:
+                    name = arguments.get("name")
+                    revision = arguments.get("revision")
+                    if revision != projection.revision:
+                        result = {
+                            "revision": projection.revision,
+                            "stale": True,
+                            "error": (
+                                "Catalog changed; search and describe again "
+                                "before calling."
+                            ),
+                        }
+                    elif not isinstance(name, str):
+                        raise ValueError("name must be one exact admitted tool name")
+                    elif name in catalog.discovery_tool_names:
+                        raise ValueError("catalog tools cannot call catalog tools")
+                    elif not projection.contains(name):
+                        result = {
+                            "revision": projection.revision,
+                            "stale": False,
+                            "error": (
+                                "Exact tool name is unavailable; search and "
+                                "describe again."
+                            ),
+                        }
+                    elif not projection.can_call(name):
+                        result = {
+                            "revision": projection.revision,
+                            "stale": False,
+                            "error": "This action requires its native direct tool.",
+                        }
+                    else:
+                        call_arguments = arguments.get("arguments")
+                        if not isinstance(call_arguments, dict):
+                            raise ValueError("arguments must be an object")
+                        from types import SimpleNamespace
+
+                        direct_params = SimpleNamespace(
+                            name=name, arguments=call_arguments
+                        )
+                        return await self._call_ordinary_tool(
+                            ctx, direct_params, catalog=catalog
+                        )
+            except (TypeError, ValueError) as exc:
+                raise MCPError(INVALID_PARAMS, str(exc)) from exc
+            return CallToolResult(
+                is_error=params.name == "catalog_call" and "error" in result,
+                content=[
+                    TextContent(
+                        type="text", text=json.dumps(result, ensure_ascii=False)
+                    )
+                ],
+            )
         if (
             params.name == "capability_invoke"
             and isinstance(params.arguments, dict)
@@ -283,7 +386,12 @@ class McpServerSetupHelper:
             return await self._managed_work_items.call(
                 ctx, params.name, params.arguments or {}
             )
-        catalog = self._catalog
+        return await self._call_ordinary_tool(ctx, params)
+
+    async def _call_ordinary_tool(
+        self, ctx: Any, params: Any, *, catalog: _McpCatalog | None = None
+    ):
+        catalog = catalog or self._catalog
         try:
             from actions.server._actions_run import IInternalFuncAPI
 
@@ -328,6 +436,107 @@ class McpServerSetupHelper:
         except Exception:
             log.exception("Error calling tool %s", params.name)
             raise
+
+    def _catalog_projection(
+        self, catalog: _McpCatalog | None = None
+    ) -> McpCatalogProjection:
+        catalog = self._catalog if catalog is None else catalog
+        if (
+            catalog is self._catalog
+            and self._catalog_projection_cache_catalog is catalog
+            and self._catalog_projection_cache is not None
+        ):
+            return self._catalog_projection_cache
+        revision = sha256(
+            (
+                self._catalog_view_revision(catalog)
+                + ":"
+                + catalog.invocation_generation
+            ).encode()
+        ).hexdigest()
+        projection = McpCatalogProjection.from_admitted_tools(
+            (
+                (tool, catalog.tool_name_to_action_info[tool.name])
+                for tool in catalog.tools
+                if not (
+                    self._task_adapter is not None and tool.name == "capability_invoke"
+                )
+            ),
+            revision=revision,
+        )
+        if catalog is self._catalog:
+            self._catalog_projection_cache_catalog = catalog
+            self._catalog_projection_cache = projection
+        return projection
+
+    @staticmethod
+    def _catalog_discovery_tools(names: frozenset[str]) -> list[Tool]:
+        schemas = {
+            "catalog_search": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "maxLength": 256},
+                    "package": {"type": "string"},
+                    "category": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "page_token": {"type": "string", "maxLength": 1024},
+                },
+                "additionalProperties": False,
+            },
+            "catalog_describe": {
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": 16,
+                    },
+                    "revision": {"type": "string"},
+                },
+                "required": ["names", "revision"],
+                "additionalProperties": False,
+            },
+            "catalog_call": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "revision": {"type": "string"},
+                    "arguments": {"type": "object"},
+                },
+                "required": ["name", "revision", "arguments"],
+                "additionalProperties": False,
+            },
+        }
+        descriptions = {
+            "catalog_search": (
+                "Search the admitted ordinary Action catalog. Results are "
+                "suggestions, not permission to call."
+            ),
+            "catalog_describe": (
+                "Return exact schemas for up to 16 admitted ordinary Action "
+                "tools at the supplied catalog revision."
+            ),
+            "catalog_call": (
+                "Call one explicitly read-only, non-destructive Action at the current catalog "
+                "revision. Native Task, Canvas, MCP App and managed tools "
+                "remain on their direct paths."
+            ),
+        }
+        return [
+            Tool(
+                name=name,
+                description=descriptions[name],
+                input_schema=schemas[name],
+                annotations=ToolAnnotations(
+                    read_only_hint=name != "catalog_call",
+                    destructive_hint=name == "catalog_call",
+                    idempotent_hint=name != "catalog_call",
+                    open_world_hint=name == "catalog_call",
+                ),
+            )
+            for name in sorted(names)
+        ]
 
     async def _list_resources(self, _ctx: Any, _params: Any) -> ListResourcesResult:
         catalog = self._catalog
@@ -493,6 +702,7 @@ class McpServerSetupHelper:
     @staticmethod
     def _catalog_revision(catalog: _McpCatalog) -> str:
         catalog_contents = {
+            "discoveryTools": sorted(catalog.discovery_tool_names),
             "prompts": [
                 item.model_dump(by_alias=True, mode="json", exclude_none=True)
                 for item in sorted(catalog.prompts, key=lambda item: item.name)
@@ -517,13 +727,27 @@ class McpServerSetupHelper:
         canonical = json.dumps(catalog_contents, sort_keys=True, separators=(",", ":"))
         return sha256(canonical.encode("utf-8")).hexdigest()
 
+    def _uses_compact_discovery(self, catalog: _McpCatalog) -> bool:
+        return (
+            self.compact_discovery
+            and catalog.discovery_tool_names == BUILTIN_TOOL_NAMES
+        )
+
+    def _catalog_view_revision(self, catalog: _McpCatalog) -> str:
+        revision = self._bound_catalog_revision(catalog)
+        if self._uses_compact_discovery(catalog):
+            return sha256(
+                (revision + ":actions.compact-catalog/v1").encode()
+            ).hexdigest()
+        return revision
+
     def _catalog_result_metadata(
         self, catalog: _McpCatalog | None = None
     ) -> dict[str, Any]:
         if catalog is None:
             catalog = self._catalog
         return {
-            "_meta": {CATALOG_REVISION_META_KEY: self._bound_catalog_revision(catalog)},
+            "_meta": {CATALOG_REVISION_META_KEY: self._catalog_view_revision(catalog)},
             "ttlMs": CATALOG_TTL_MS,
             "cacheScope": CATALOG_CACHE_SCOPE,
         }
@@ -562,26 +786,38 @@ class McpServerSetupHelper:
     @staticmethod
     def resolve_tool_names(
         actions: Iterable[tuple[Any, Any]],
+        *,
+        bare_name_owners: Mapping[str, tuple[str, str]] | None = None,
     ) -> dict[str, str]:
         """Name a complete, filtered tool set independently of database order."""
         return McpServerSetupHelper.resolve_action_names(
-            (package, action)
-            for package, action in actions
-            if (json.loads(action.options) if action.options else {}).get("kind")
-            not in ("resource", "prompt")
+            (
+                (package, action)
+                for package, action in actions
+                if (json.loads(action.options) if action.options else {}).get("kind")
+                not in ("resource", "prompt")
+            ),
+            bare_name_owners=bare_name_owners,
         )
 
     @staticmethod
     def resolve_action_names(
         actions: Iterable[tuple[Any, Any]],
+        *,
+        bare_name_owners: Mapping[str, tuple[str, str]] | None = None,
     ) -> dict[str, str]:
         """Preserve unambiguous bare names; qualify collisions deterministically."""
         tools = [(package.name, action) for package, action in actions]
         counts = Counter(action.name for _, action in tools)
-        names = {
-            action.id: action.name for _, action in tools if counts[action.name] == 1
-        }
-        used = set(names.values())
+        bare_name_owners = bare_name_owners or {}
+        names: dict[str, str] = {}
+        for package_name, action in tools:
+            owner = bare_name_owners.get(action.name)
+            if owner == (package_name, action.name) or (
+                owner is None and counts[action.name] == 1
+            ):
+                names[action.id] = action.name
+        used = set(names.values()) | bare_name_owners.keys()
         identities: set[tuple[str, str]] = set()
         for package_name, action in sorted(
             tools, key=lambda item: (item[0], item[1].name)
@@ -590,7 +826,7 @@ class McpServerSetupHelper:
             if identity in identities:
                 raise ValueError(f"duplicate tool identity: {identity!r}")
             identities.add(identity)
-            if counts[action.name] == 1:
+            if action.id in names:
                 continue
             stem = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{package_name}__{action.name}")
             name = stem
@@ -629,6 +865,11 @@ class McpServerSetupHelper:
         if mcp_meta is not None and not isinstance(mcp_meta, dict):
             raise ValueError(f"MCP _meta for {action.name} must be an object")
         kind = options.get("kind", "action")
+        if (
+            kind not in ("resource", "prompt")
+            and (tool_name or action.name) in catalog.discovery_tool_names
+        ):
+            raise ValueError("reserved MCP catalog discovery tool name")
         if self._canvas_foundry is not None:
             from actions.server.foundry.mcp import RESERVED_TOOLS
 
@@ -823,6 +1064,8 @@ class McpServerSetupHelper:
         """Publish the private catalog already validated during preparation."""
         catalog = replacement._catalog
         self._catalog = catalog
+        self._catalog_projection_cache_catalog = None
+        self._catalog_projection_cache = None
         self._tools = catalog.tools
         self._tool_name_to_action_info = catalog.tool_name_to_action_info
         self._resources = catalog.resources
@@ -900,6 +1143,8 @@ class McpServerSetupHelper:
 
     def _init_state(self) -> None:
         self._catalog = _McpCatalog([], {}, {}, {}, [], {}, [], {})
+        self._catalog_projection_cache_catalog = None
+        self._catalog_projection_cache = None
         self._tools = self._catalog.tools
         self._tool_name_to_action_info = self._catalog.tool_name_to_action_info
         self._resources = self._catalog.resources

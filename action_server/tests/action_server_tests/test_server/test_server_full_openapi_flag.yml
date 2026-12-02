@@ -138,6 +138,50 @@ components:
       - file
       title: Body_upload_file_api_work_items__item_id__files_post
       type: object
+    CatalogDescribeRequest:
+      additionalProperties: false
+      properties:
+        names:
+          items:
+            type: string
+          title: Names
+          type: array
+        revision:
+          title: Revision
+          type: string
+      required:
+      - names
+      - revision
+      title: CatalogDescribeRequest
+      type: object
+    CatalogSearchRequest:
+      additionalProperties: false
+      properties:
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+        limit:
+          default: 20
+          title: Limit
+          type: integer
+        package:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Package
+        page_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Page Token
+        query:
+          default: ''
+          title: Query
+          type: string
+      title: CatalogSearchRequest
+      type: object
     CreatedReferenceId:
       properties:
         reference_id:
@@ -2014,6 +2058,60 @@ paths:
                 $ref: '#/components/schemas/AnalyticsSummary'
           description: Successful Response
       summary: Get Analytics Summary
+  /api/catalog/v1/describe:
+    post:
+      operationId: describe_api_catalog_v1_describe_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogDescribeRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                title: Response Describe Api Catalog V1 Describe Post
+                type: object
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Describe
+      tags:
+      - MCP catalog
+  /api/catalog/v1/search:
+    post:
+      operationId: search_api_catalog_v1_search_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogSearchRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                title: Response Search Api Catalog V1 Search Post
+                type: object
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Search
+      tags:
+      - MCP catalog
   /api/managed-work-items/v1/capabilities:
     get:
       operationId: capabilities_api_managed_work_items_v1_capabilities_get

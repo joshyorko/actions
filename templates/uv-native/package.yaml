@@ -1,0 +1,12 @@
+spec-version: v2
+name: UV Native Action
+description: Minimal Action using RCC-managed Python and UV
+version: 0.0.1
+dependencies: rcc-provider-plan-v1
+rcc:
+  schema-version: 1
+  layers:
+    - provider: uv-runtime
+      packages: [python=3.12.11]
+    - provider: uv
+      packages: [actions-core==1.1.0]

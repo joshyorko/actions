@@ -29,6 +29,7 @@ _COLUMNS = ["item_id", "title", "category", "summary"]
 
 @tool(
     title="Search demo catalog",
+    meta={"actions.catalog": {"categories": ["Showcase"], "tags": ["lookup"]}},
     read_only_hint=True,
     destructive_hint=False,
     idempotent_hint=True,

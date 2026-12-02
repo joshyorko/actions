@@ -788,14 +788,14 @@ def check_boolean(value):
 def _validate_and_convert_kwargs(
     pm: PluginManager, action: IAction, kwargs: Dict[str, Any]
 ) -> tuple[Dict[str, Any], Optional["RequestContexts"]]:
-    from typing import get_type_hints
+    from typing import Annotated, get_args, get_origin, get_type_hints
 
     from actions._exceptions import InvalidArgumentsError
     from actions._variables_scope import create_validate_and_convert_kwargs_scope
 
     target_method = action.method
     sig = inspect.signature(target_method)
-    type_hints = get_type_hints(target_method)
+    type_hints = get_type_hints(target_method, include_extras=True)
     method_name = target_method.__code__.co_name
     new_kwargs: Dict[str, Any] = {}
 
@@ -803,6 +803,8 @@ def _validate_and_convert_kwargs(
         param_type = type_hints.get(param_name)
 
         is_managed_param = _is_managed_param(pm, param.name, param=param)
+        if is_managed_param and get_origin(param_type) is Annotated:
+            param_type = get_args(param_type)[0]
         if param_type is None:
             # If not given, default to `str`.
             if is_managed_param:
@@ -824,15 +826,31 @@ def _validate_and_convert_kwargs(
             passed_value = kwargs.get(param_name, inspect.Parameter.empty)
 
             if passed_value is not inspect.Parameter.empty:
+                base_type = (
+                    get_args(param_type)[0]
+                    if get_origin(param_type) is Annotated
+                    else param_type
+                )
+                if base_type in SUPPORTED_TYPES_IN_SCHEMA:
+                    check_type = base_type
+                    if base_type is float:
+                        check_type = (float, int)
+                    if not isinstance(passed_value, check_type):
+                        raise InvalidArgumentsError(
+                            f"Error. Expected the parameter: `{param_name}` to be of type: {base_type.__name__}. Found type: {type(passed_value).__name__}."
+                        )
+
                 if param_type not in SUPPORTED_TYPES_IN_SCHEMA:
-                    model_validate = getattr(param_type, "model_validate", None)
+                    model_validate = (
+                        None
+                        if get_origin(param_type) is Annotated
+                        else getattr(param_type, "model_validate", None)
+                    )
                     if model_validate is None:
-                        from actions._raw_types_handler import _obtain_raw_types_handler
+                        from actions._raw_types_handler import _RawTypesHandler
 
                         try:
-                            model_validate = _obtain_raw_types_handler(
-                                param_name, param_type
-                            ).model_validate
+                            model_validate = _RawTypesHandler(param_type).model_validate
                         except Exception:
                             raise InvalidArgumentsError(
                                 f"Error. It was not possible to create the schema for: '{param_name}' in '{method_name}'. Type: {repr(param_type)}."
@@ -847,14 +865,6 @@ def _validate_and_convert_kwargs(
                         )
                     new_kwargs[param_name] = created
                     continue
-
-                check_type = param_type
-                if param_type is float:
-                    check_type = (float, int)
-                if not isinstance(passed_value, check_type):
-                    raise InvalidArgumentsError(
-                        f"Error. Expected the parameter: `{param_name}` to be of type: {param_type.__name__}. Found type: {type(passed_value).__name__}."
-                    )
 
                 new_kwargs[param_name] = passed_value
 

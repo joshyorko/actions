@@ -31,6 +31,78 @@ def test_artifact_digest_parser_accepts_only_exact_identity():
             parse_artifact_digest(payload)
 
 
+def test_environment_fingerprint_includes_rcc_provider_plan(tmp_path):
+    from actions.server._rcc_runtime_adapter import environment_spec_fingerprint
+
+    base = tmp_path / "base.yaml"
+    changed = tmp_path / "changed.yaml"
+    base.write_text(
+        "spec-version: v2\ndependencies: rcc-provider-plan-v1\n"
+        "rcc:\n  schema-version: 1\n  layers:\n"
+        "    - provider: uv-runtime\n      packages: [python=3.12.11]\n"
+        "    - provider: uv\n      packages: [actions-core==1.1.0]\n"
+    )
+    changed.write_text(base.read_text().replace("3.12.11", "3.12.12"))
+
+    assert environment_spec_fingerprint(base) != environment_spec_fingerprint(changed)
+
+
+def test_provider_fingerprint_binds_operator_channel_endpoint_without_storing_it(
+    tmp_path, monkeypatch
+):
+    from actions.server._rcc_runtime_adapter import environment_spec_fingerprint
+
+    environment = tmp_path / "package.yaml"
+    environment.write_text(
+        "spec-version: v2\ndependencies: rcc-provider-plan-v1\n"
+        "rcc:\n  schema-version: 1\n  layers:\n"
+        "    - provider: rattler\n      channels: [approved-default]\n"
+        "      packages: [python=3.12.15]\n"
+    )
+    monkeypatch.setenv("RCC_ENDPOINT_CONDA", "https://channel.example/repository")
+    first = environment_spec_fingerprint(environment)
+    monkeypatch.setenv("RCC_ENDPOINT_CONDA", "https://mirror.example/repository")
+
+    assert environment_spec_fingerprint(environment) != first
+    assert "channel.example" not in first
+
+
+def test_provider_fingerprint_rejects_credential_bearing_operator_endpoint(
+    tmp_path, monkeypatch
+):
+    from actions.server._rcc_runtime_adapter import (
+        RccRuntimeError,
+        environment_spec_fingerprint,
+    )
+
+    environment = tmp_path / "package.yaml"
+    environment.write_text(
+        "dependencies: rcc-provider-plan-v1\nrcc:\n"
+        "  schema-version: 1\n  layers:\n"
+        "    - provider: rattler\n      channels: [approved-default]\n"
+        "      packages: [python=3.12.15]\n"
+    )
+    monkeypatch.setenv("RCC_ENDPOINT_CONDA", "https://user:secret@channel.example/repo")
+
+    with pytest.raises(RccRuntimeError, match="credential-free HTTPS"):
+        environment_spec_fingerprint(environment)
+
+
+def test_environment_fingerprint_keeps_legacy_projection_stable(tmp_path):
+    from actions.server._rcc_runtime_adapter import environment_spec_fingerprint
+
+    old = tmp_path / "old.yaml"
+    with_new_unknown_field = tmp_path / "unknown.yaml"
+    old.write_text("spec-version: v2\ndependencies: {conda-forge: [python=3.12]}\n")
+    with_new_unknown_field.write_text(
+        old.read_text() + "ignored-provider-metadata: changed\n"
+    )
+
+    assert environment_spec_fingerprint(old) == environment_spec_fingerprint(
+        with_new_unknown_field
+    )
+
+
 def test_publish_artifact_details_preserves_one_pinned_rcc_payload_and_provider():
     from actions.server._rcc_runtime_adapter import (
         RccPublishedArtifactDetails,
@@ -1742,9 +1814,7 @@ def _wait_until(predicate, timeout):
     return predicate()
 
 
-def test_process_startup_failure_closes_listener_and_accept_future(
-    monkeypatch, tmp_path
-):
+def test_process_startup_failure_closes_listener(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from actions.server import _actions_process_pool as process_pool
@@ -1756,30 +1826,15 @@ def test_process_startup_failure_closes_listener_and_accept_future(
         def getsockname(self):
             return ("127.0.0.1", 12345)
 
+        def listen(self, backlog):
+            assert backlog == 1
+
         def close(self):
             self.closed = True
 
-    class FakeFuture:
-        def __init__(self):
-            self.cancel_called = False
-            self.result_timeouts = []
-
-        def cancel(self):
-            self.cancel_called = True
-            return True
-
-        def result(self, timeout=None):
-            self.result_timeouts.append(timeout)
-            raise RuntimeError("accept worker stopped")
-
     fake_socket = FakeSocket()
-    fake_future = FakeFuture()
     monkeypatch.setattr(
         process_pool, "_create_server_socket", lambda *args: fake_socket
-    )
-    monkeypatch.setattr(
-        "actions.server._robo_utils.run_in_thread.run_in_thread",
-        lambda *args, **kwargs: fake_future,
     )
     monkeypatch.setattr(
         process_pool.subprocess,
@@ -1828,8 +1883,170 @@ def test_process_startup_failure_closes_listener_and_accept_future(
         process_pool.ProcessHandle(settings, package, None)
 
     assert fake_socket.closed is True
-    assert fake_future.cancel_called is True
-    assert fake_future.result_timeouts
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, KeyboardInterrupt])
+def test_worker_startup_timeout_is_actionable_and_cleans_up(
+    monkeypatch, tmp_path, failure
+):
+    import io
+    from types import SimpleNamespace
+
+    from actions.server import _actions_process_pool as process_pool
+
+    class FakeSocket:
+        def __init__(self):
+            self.closed = False
+
+        def getsockname(self):
+            return ("127.0.0.1", 12345)
+
+        def listen(self, backlog):
+            assert backlog == 1
+
+        def settimeout(self, timeout):
+            assert timeout == 2.5
+
+        def accept(self):
+            raise failure()
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        pid = 123
+        stdout = io.BytesIO()
+        stderr = io.BytesIO()
+
+        def wait(self, timeout):
+            assert timeout == 5
+            reaped.append(self.pid)
+            return 0
+
+    fake_socket = FakeSocket()
+    fake_process = FakeProcess()
+    terminated = []
+    reaped = []
+    monkeypatch.setattr(
+        process_pool, "_create_server_socket", lambda *args: fake_socket
+    )
+    monkeypatch.setattr(
+        process_pool.subprocess, "Popen", lambda *args, **kwargs: fake_process
+    )
+    monkeypatch.setattr(process_pool, "_get_process_handle_key", lambda *args: "key")
+    monkeypatch.setattr(
+        "actions.server._actions_run_helpers.get_action_package_cwd",
+        lambda *args: tmp_path,
+    )
+    monkeypatch.setattr(
+        "actions.server._robo_utils.process.build_subprocess_kwargs",
+        lambda **kwargs: {},
+    )
+    monkeypatch.setattr(
+        "actions.server._robo_utils.process.build_python_launch_env",
+        lambda env: env,
+    )
+    monkeypatch.setattr(
+        "actions.server._actions_run_helpers._add_preload_actions_dir_to_env_pythonpath",
+        lambda env: None,
+    )
+    monkeypatch.setattr(
+        "actions.server._rcc_runtime_adapter.load_descriptor",
+        lambda env_json: None,
+    )
+    monkeypatch.setattr(
+        "actions.server._rcc_runtime_adapter.new_receipt_path",
+        lambda datadir: tmp_path / "receipt.json",
+    )
+    monkeypatch.setattr(
+        "actions.server._robo_utils.process.kill_process_and_subprocesses",
+        lambda pid: terminated.append(pid),
+    )
+
+    settings = SimpleNamespace(
+        datadir=tmp_path,
+        reuse_processes=False,
+        worker_startup_timeout=2.5,
+    )
+    package = SimpleNamespace(
+        id="package",
+        env_json=json.dumps({"PYTHON_EXE": sys.executable}),
+        directory=str(tmp_path),
+    )
+
+    if failure is TimeoutError:
+        with pytest.raises(
+            RuntimeError,
+            match=r"^Worker startup connection timed out after 2.5 seconds$",
+        ):
+            process_pool.ProcessHandle(settings, package, None)
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            process_pool.ProcessHandle(settings, package, None)
+
+    assert fake_socket.closed
+    assert terminated == reaped == [fake_process.pid]
+
+
+def test_process_pool_recovers_capacity_after_worker_startup_timeout(monkeypatch):
+    from types import SimpleNamespace
+
+    from actions.server import _actions_process_pool as process_pool
+
+    class FakeProcess:
+        def __init__(self):
+            self.pid = 456
+            self.key = "key"
+            self.can_reuse = True
+
+        def is_alive(self):
+            return True
+
+        def retire(self):
+            return True
+
+    attempts = []
+    fake_process = FakeProcess()
+
+    def create_process(*args, **kwargs):
+        attempts.append(None)
+        if len(attempts) == 1:
+            raise RuntimeError("Worker startup connection timed out after 2 seconds")
+        return fake_process
+
+    monkeypatch.setattr(process_pool, "ProcessHandle", create_process)
+    monkeypatch.setattr(process_pool, "_get_process_handle_key", lambda *args: "key")
+
+    pool = process_pool.ActionsProcessPool.__new__(process_pool.ActionsProcessPool)
+    pool._settings = SimpleNamespace(
+        max_processes=1, min_processes=0, reuse_processes=False
+    )
+    pool._lock = process_pool.threading.Lock()
+    pool._idle_processes = {}
+    pool._running_processes = {}
+    pool._pending_retirements = {}
+    pool._processes_running_semaphore = process_pool.threading.BoundedSemaphore(1)
+    pool._generation = 0
+    pool._post_run_cmd_args = None
+    pool.actions = [SimpleNamespace(action_package_id="package", name="test-action")]
+    pool.action_package_id_to_action_package = {
+        "package": SimpleNamespace(id="package")
+    }
+    action = pool.actions[0]
+
+    with pytest.raises(RuntimeError, match="Worker startup connection timed out"):
+        with pool.obtain_process_for_action(action):
+            pytest.fail("a worker must not be yielded after startup timeout")
+
+    assert pool._processes_running_semaphore.acquire(blocking=False)
+    pool._processes_running_semaphore.release()
+
+    with pool.obtain_process_for_action(action) as process:
+        assert process is fake_process
+
+    assert len(attempts) == 2
+    assert pool._processes_running_semaphore.acquire(blocking=False)
+    pool._processes_running_semaphore.release()
 
 
 def test_process_pool_releases_capacity_when_warmup_fails(monkeypatch):
@@ -1948,7 +2165,7 @@ dependencies:
     )
     action_file = package_dir / "action.py"
     action_file.write_text(
-        "from actions import action\n\n@action\ndef answer() -> str:\n    return 'rcc-v18.19.12'\n"
+        "from actions import action\n\n@action\ndef answer() -> str:\n    return 'rcc-v18.20.0'\n"
     )
     db = Database(tmp_path / "server.db")
     with db.connect():
@@ -1970,7 +2187,7 @@ dependencies:
             assert expected_artifact_digest.startswith("sha256:")
             assert len(expected_artifact_digest) == len("sha256:") + 64
             assert descriptor["kind"] == "rcc"
-            assert descriptor["rcc_version"] == "v18.19.12"
+            assert descriptor["rcc_version"] == "v18.20.0"
             for forbidden in (
                 "PYTHON_EXE",
                 "CONDA_PREFIX",
@@ -2022,7 +2239,7 @@ dependencies:
                         == 0
                     )
                     assert (
-                        json.loads(result_json.read_text())["result"] == "rcc-v18.19.12"
+                        json.loads(result_json.read_text())["result"] == "rcc-v18.20.0"
                     )
                     receipt = handle._rcc_wrapper.receipt_file
                 assert receipt.exists()

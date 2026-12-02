@@ -21,15 +21,18 @@ from urllib.parse import urlsplit
 
 from actions.server._common.process import ProcessTreeCleanupResult
 
-RCC_VERSION = "v18.19.12"
+RCC_VERSION = "v18.20.0"
 # Read compatibility preserves immutable plans; executable checks stay primary-pinned.
-RCC_METADATA_VERSIONS = frozenset((RCC_VERSION, "v18.19.8", "v18.19.7", "v18.19.3"))
+RCC_METADATA_VERSIONS = frozenset(
+    (RCC_VERSION, "v18.19.12", "v18.19.8", "v18.19.7", "v18.19.3")
+)
 RCC_CONTRACT_VERSION = "rcc-runtime/v1"
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _PROVIDER_PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 _ENVIRONMENT_FIELDS = (
     "spec-version",
     "dependencies",
+    "rcc",
     "dev-dependencies",
     "post-install",
 )
@@ -273,6 +276,20 @@ def environment_spec_fingerprint(environment: Path) -> str:
     if not isinstance(package, dict):
         raise RccRuntimeError("resolve", "package environment must be a mapping")
     normalized = {key: package[key] for key in _ENVIRONMENT_FIELDS if key in package}
+    if package.get("dependencies") == "rcc-provider-plan-v1":
+        endpoint = os.environ.get("RCC_ENDPOINT_CONDA")
+        if endpoint:
+            from actions.server._rcc_provider_plan import (
+                validate_operator_channel_endpoint,
+            )
+
+            try:
+                endpoint = validate_operator_channel_endpoint(endpoint)
+            except ValueError as exc:
+                raise RccRuntimeError("resolve", str(exc)) from exc
+            normalized["operatorChannelIdentity"] = hashlib.sha256(
+                endpoint.encode("utf-8")
+            ).hexdigest()
     encoded = json.dumps(normalized, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -305,10 +322,20 @@ def compute_source_generation(package_dir: Path) -> str:
     return digest.hexdigest()
 
 
+def bind_actions_rcc_home(env: dict[str, str]) -> None:
+    """Set the same RCC home for Action artifact preparation and execution."""
+    from ._settings import get_actions_home
+
+    env["ROBOCORP_HOME"] = str(get_actions_home())
+
+
 def _subprocess_runner(*args: str) -> tuple[int, str, str]:
+    env = os.environ.copy()
+    bind_actions_rcc_home(env)
     try:
         completed = subprocess.run(
             list(args),
+            env=env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -449,6 +476,27 @@ def prepare_runtime(
     cache_identity = (environment_identity or environment).resolve()
     provider = _validate_provider_reference(provider)
     environment_fingerprint = environment_spec_fingerprint(environment)
+    import yaml
+
+    from ._rcc_provider_plan import is_provider_plan
+
+    if is_provider_plan(yaml.safe_load(environment.read_text(encoding="utf-8"))):
+        # RCC, rather than the outer process cache, resolves the effective
+        # operator profile, channel metadata, native tools and wheel inventory.
+        digest = publish_artifact(
+            environment, rcc_location, provider=provider, runner=runner
+        )
+        acquire_artifact(digest, rcc_location, provider=provider, runner=runner)
+        return RccRuntimeDescriptor(
+            artifact_digest=digest,
+            source_generation=source_generation,
+            source_hash=source_generation
+            if source_generation != "unknown"
+            else hashlib.sha256(environment.read_bytes()).hexdigest(),
+            environment_fingerprint=environment_fingerprint,
+            preparation_class="rebuild",
+            provider_reference=provider,
+        )
     cache_key = (cache_identity, environment_fingerprint, provider)
     source_hash = source_generation
     if source_hash == "unknown":
@@ -511,6 +559,7 @@ def prepare_runtime(
                 source_hash=source_hash,
                 environment_fingerprint=environment_fingerprint,
                 preparation_class="warm-reuse",
+                rcc_version=previous_descriptor.rcc_version,
                 provider_reference=provider,
             )
         with _prepared_runtime_cache_lock:

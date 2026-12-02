@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "actions-runtime"
-version = "1.1.2"
+version = "1.2.0"
 description = "Actions Runtime — serve Python actions through HTTP and MCP"
 authors = ["Joshua Yorko"]
 maintainers = ["Joshua Yorko"]
@@ -13,7 +13,7 @@ include = [
 	{ path = "oauth2/*.yaml", format = "sdist" },
 	"src/actions/server/_static_contents.py",
 	{ path = "src/actions/server/_oauth2_config.py", format = ["sdist", "wheel"] },
-	{ path = "src/actions/server/bin/rcc-18.19.12*", format = ["sdist", "wheel"] },
+	{ path = "src/actions/server/bin/rcc-18.20.0*", format = ["sdist", "wheel"] },
 	"src/actions/server/templates/action-templates.zip",
 	"src/actions/server/templates/action-templates.yaml",
 ]
@@ -31,6 +31,7 @@ jsonschema = "^4.23.0"
 # See: https://github.com/python-jsonschema/jsonschema-specifications/issues/61
 jsonschema-specifications = "^2024.10.1"
 msgspec = "^0.19"
+packaging = ">=26.0,<27"
 psutil = ">=5.0,<8.0"
 rfc8785 = "0.1.4"
 pydantic = "^2.12.4"
@@ -42,7 +43,7 @@ certifi = ">=2026.10.19"
 pyjwt = ">=2.14.0,<3.0.0"
 urllib3 = ">=2.8.0,<3.0.0"
 httpx2 = ">=2.12.0,<3.0.0"
-actions-core = { version = ">=1.1.0,<2.0.0" }
+actions-core = { version = ">=1.1.1,<2.0.0" }
 actions-http-helper = "^1.0.3"
 termcolor = "^3.2.0"
 uvicorn = "^0.38.0"

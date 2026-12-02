@@ -304,7 +304,7 @@ def get_actions_home() -> Path:
     """
     actions_home_env = os.environ.get("ACTIONS_HOME")
     if actions_home_env:
-        home = Path(actions_home_env).expanduser()
+        home = Path(actions_home_env).expanduser().absolute()
     else:
         if sys.platform == "win32":
             localappdata = os.environ.get("LOCALAPPDATA")
@@ -329,7 +329,7 @@ def get_robots_home() -> Path:
     """
     robots_home_env = os.environ.get("ROBOTS_HOME")
     if robots_home_env:
-        home = Path(robots_home_env).expanduser()
+        home = Path(robots_home_env).expanduser().absolute()
     else:
         if sys.platform == "win32":
             localappdata = os.environ.get("LOCALAPPDATA")
@@ -366,8 +366,10 @@ class Settings:
     min_processes: int = 2
     max_processes: int = 20
     reuse_processes: bool = False
+    worker_startup_timeout: float = 30.0
 
     full_openapi_spec: bool = False
+    mcp_catalog_mode: str = "full"
 
     use_https: bool = False
 
@@ -460,7 +462,9 @@ class Settings:
             "min_processes",
             "max_processes",
             "reuse_processes",
+            "worker_startup_timeout",
             "full_openapi_spec",
+            "mcp_catalog_mode",
             "ssl_self_signed",
             "ssl_keyfile",
             "ssl_certfile",

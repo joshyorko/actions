@@ -182,6 +182,9 @@ def test_bare_alias_is_not_reassigned_after_collision_arrival_and_removal(
     assert {tool["name"] for tool in request("tools/list")["tools"]} == {
         "package1__do_it",
         "package2__do_it",
+        "catalog_call",
+        "catalog_describe",
+        "catalog_search",
     }
 
 
@@ -326,6 +329,63 @@ def test_alias_ownership_survives_restart_and_action_uuid_change(tmp_path, monke
         assert [tool.name for tool in helper._tools] == ["do_it"]
 
 
+@pytest.mark.parametrize("mode", ["full", "compact"])
+@pytest.mark.parametrize("name", ["catalog_search", "catalog_describe", "catalog_call"])
+def test_catalog_upgrade_preserves_historical_tool_authority(catalog, mode, name):
+    from hashlib import sha256
+
+    from actions.server._models import McpCatalogName
+    from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
+
+    db, routes, request, invoked, insert = catalog
+    routes.mcp_server_setup_helper.compact_discovery = mode == "compact"
+    key = sha256(
+        b"actions.mcp.catalog-key.v1\0" + json.dumps(["tool", name]).encode("utf-8")
+    ).hexdigest()
+    original = insert("old-package", name)
+    unrelated = insert(
+        "other-package",
+        "ordinary",
+        options={"read_only_hint": True, "destructive_hint": False},
+    )
+    reservation = McpCatalogName(key, "tool", name, "old-package", name)
+    with db.transaction():
+        db.insert(reservation)
+    routes.register_actions()
+    assert {tool["name"] for tool in request("tools/list")["tools"]} == (
+        BUILTIN_TOOL_NAMES | {"ordinary"}
+    )
+    assert request("tools/call", {"name": name})["content"][0]["text"] == original.id
+
+    contender = insert("new-package", name)
+    qualified = f"new-package__{name}"
+    routes.register_actions()
+    assert {tool["name"] for tool in request("tools/list")["tools"]} == (
+        BUILTIN_TOOL_NAMES | {"ordinary", qualified}
+    )
+    assert request("tools/call", {"name": name})["content"][0]["text"] == original.id
+    assert (
+        request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
+    )
+
+    with db.transaction():
+        db.execute("DELETE FROM action WHERE id=?", [original.id])
+    routes.register_actions()
+    assert {tool["name"] for tool in request("tools/list")["tools"]} == (
+        BUILTIN_TOOL_NAMES - {name} | {"ordinary", qualified}
+    )
+    _assert_retired(request, invoked, name)
+    assert (
+        request("tools/call", {"name": "ordinary"})["content"][0]["text"]
+        == unrelated.id
+    )
+
+    assert next(row for row in db.all(McpCatalogName) if row.id == key) == reservation
+    assert (
+        request("tools/call", {"name": qualified})["content"][0]["text"] == contender.id
+    )
+
+
 def test_equivalent_catalogs_ignore_unrelated_reservation_histories(monkeypatch):
     from actions.server import _actions_run
     from actions.server._api_action_routes import _ActionRoutes
@@ -404,7 +464,12 @@ def test_invalid_catalog_does_not_reserve_candidate_names(catalog):
     with pytest.raises(ValueError):
         routes.register_actions()
     assert db.all(McpCatalogName) == original
-    assert [tool["name"] for tool in request("tools/list")["tools"]] == ["valid"]
+    assert [tool["name"] for tool in request("tools/list")["tools"]] == [
+        "valid",
+        "catalog_call",
+        "catalog_describe",
+        "catalog_search",
+    ]
 
 
 def test_v12_migration_creates_empty_history_matching_fresh_schema(tmp_path):

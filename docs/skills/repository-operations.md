@@ -7,7 +7,7 @@ Doctor before any package test runs. Do not override
 `ACTIONS_TOOLKIT_EXPECTED_RCC_VERSION` to hide that mismatch.
 The developer gateway pin is independent of the Runtime's bundled RCC pin.
 Verify a bundled binary's version before reusing it for toolkit tasks; the
-Runtime candidate now bundles `18.19.12`, which must not be used to bypass the
+Runtime candidate now bundles `18.20.0`, which must not be used to bypass the
 outer gateway's `18.19.8` check. Keep a verified `18.19.8` developer binary or use
 the repository launcher rather than downgrading the workstation installation.
 
@@ -30,6 +30,22 @@ checkout's venv or the shared RCC alias. Rerun the exact failed cases before the
 full package gate. Keep Poetry on PATH by executing package commands through
 the RCC gateway: a direct package Python invocation can pass ordinary tests yet
 fail clean-wheel tests that launch Poetry themselves.
+
+## Managed worker startup connection timeout
+
+The `action-server start --worker-startup-timeout SECONDS` option bounds the
+worker's TCP connection wait to 1-300 seconds (default 30). A timeout fails the
+current Run with `Worker startup connection timed out after N seconds`; it does
+not retry the action. A synchronous request returns HTTP 500 with
+`error_code` set to `internal-error` and the limit in `message`.
+The startup thread owns both the listener and the accepted socket. An interrupt
+while waiting for the TCP connection runs child cleanup and re-raises the
+interrupt. For installed verification,
+observe the failed worker exit and a later request succeed with `max_processes=1`.
+Keep these boundaries covered by
+`test_worker_startup_timeout_is_actionable_and_cleans_up`,
+`test_process_pool_recovers_capacity_after_worker_startup_timeout`, and the
+start-help snapshot.
 
 ## OpenAPI, MCP and publication boundaries
 
@@ -597,6 +613,31 @@ verification receipt](../program/evidence/core-1.0.2-pypi-verification-20261009.
 Later source-only APIs, including the newer MCP `meta=` surface, are not covered
 by this Core 1.0.2 publication; promote them through a separately versioned and
 verified Core release before raising a Runtime floor to consume them.
+
+For a raw annotated collection of Pydantic models, keep the generated wrapper
+schema intact while resolving `$ref` values, then select the parameter schema;
+selecting the property first discards sibling `$defs` needed by nested list
+items. Generate action input schemas with `get_type_hints(...,
+include_extras=True)` so `Annotated` field constraints remain visible. Cover both
+the Core `actions list` discovery result and Action Server package
+synchronization plus MCP invocation. Preserve validation metadata for ordinary
+JSON parameters and retain the existing managed-parameter injection. Use an
+internal Pydantic field name independent of the public parameter and avoid
+sharing validators by annotation representation across model reloads. Invoke
+an aliased parameter with the property name emitted by discovery and verify
+that conversion succeeds. For raw-type conversion changes, run
+`poetry run pytest tests/actions_tests/test_actions_custom_data_models.py tests/actions_core_tests/test_collect_tasks.py`
+from `actions/` to cover conversion, the public schema golden, and nested
+collection discovery together.
+Exercise directly annotated models and collections separately. Compare the
+direct model's discovery metadata and JSON conversion with Pydantic's
+`TypeAdapter`.
+A single integration PR can update the Core version, Runtime dependency floor,
+and Runtime's directory-source Poetry lock together. Test that PR with the exact
+candidate Core wheel. After merge, publish and verify Core before qualifying
+Runtime against the registry wheel. For RCC-managed packages, verify the Core
+version inside the package worker. An exact worker pin must change for that
+package to receive the fix.
 
 Runtime-executed Action Server test packages must likewise pin the published
 `actions-core=1.0.2` wheel. The Runtime worker imports `EPManagedParameters`,
@@ -1480,8 +1521,9 @@ and independent of database order. `ActionPackage.name` has a database unique
 index and identifies package imports/updates; UUIDs and filesystem paths do not
 enter alias generation.
 
-MCP names remain deterministic functions of the complete admitted action set;
-reservation history never changes an advertised alias or descriptor fingerprint.
+Ordinary MCP names remain deterministic functions of the complete admitted
+action set and any historical reservation for one of the native discovery
+names.
 Before admission, Runtime checks durable ownership of exact public tool names,
 resource URIs, resource-template strings, and prompt names in the existing
 catalog database. Each namespace/key belongs to its original
@@ -1506,13 +1548,60 @@ pre-upgrade advertisements. Clients must rediscover on upgrade and after catalog
 changes. This guarantee covers recorded admissions, not arbitrary earlier names.
 
 Retired keys do not forward calls to hidden or disabled actions. Unavailable
-tools return `isError` with `tools/list` guidance; unavailable resources/prompts
-return protocol errors naming their discovery methods. `actions.catalogRevision`
-is a descriptor fingerprint, not a call precondition or authorization grant;
-identical descriptors preserve it, and a call already admitted against an old
-catalog can finish on that generation. Serving whitelists and authentication
-still apply to original package/action identities. External alias-keyed grants
-are not established by reservations.
+direct tools return `isError` with `tools/list` guidance; unavailable
+resources/prompts return protocol errors naming their discovery methods.
+`actions.catalogRevision` remains a descriptor fingerprint for the direct MCP
+surface. Native `catalog_search`, `catalog_describe`, and `catalog_call` bind
+their cursors and exact calls to the current projection revision; a stale
+revision requires rediscovery and never selects a replacement name. These
+builtins read only ordinary admitted MCP tools. MCP App tools with a `ui`
+association, Canvas, Task, and managed Work Items stay on their native direct
+paths. Transport inventory tests should assert the discovery names alongside
+the native tools allowed for that caller. The package-rename test checks the
+exact list before and after restart to catch aliases that survive a rename.
+A connection without an authorized
+Invoice Canvas caller can list the generic discovery tools, but searching
+them cannot reveal Invoice Canvas capabilities. A call through `catalog_call`
+uses the same admitted callback as
+direct `tools/call`, including request headers/cookies and the normal Run path.
+New ordinary tools cannot claim the three builtin names. A datadir with a
+historical ordinary reservation suppresses the builtin at that exact name.
+The original action keeps its exact direct name while admitted. Other packages
+using the same name receive qualified names that remain stable when the original
+action is retired. The retired bare key stays unavailable and its reservation
+survives restart. Unaffected tools and the HTTP catalog remain available. The
+MCP descriptor fingerprint includes the resulting native discovery inventory.
+
+Qualify exact-call revision fencing by replacing an admitted callback while
+keeping the public descriptor identical. A call using the pre-reload revision
+must return stale with zero invocations of the replacement. Catalog calls
+require explicit read-only and non-destructive action annotations. Actions
+requiring native tool approval remain directly listed in compact mode, as do
+MCP Apps and managed tools; compact size depends on those retained tools.
+
+The default `--mcp-catalog-mode full` keeps direct tools visible and adds the
+available discovery tools. `--mcp-catalog-mode compact` hides ordinary tools
+eligible for `catalog_call` when all three discovery tools are available.
+If a historical reservation suppresses any builtin, compact mode lists every
+direct tool. Direct-only Actions, MCP Apps, and native tools remain
+listed, so initial size depends on the retained descriptors. Resource and prompt inventories are unchanged. The authenticated
+read-only HTTP projection is `POST /api/catalog/v1/search` and
+`POST /api/catalog/v1/describe`; it shares the same admitted snapshot and
+requires the existing API-key/browser-session authentication when enabled.
+When changing either HTTP catalog route, run the assembled auth-route
+inventory, early-denial test, and full OpenAPI golden together. When advancing
+the Runtime version or Core floor, run the release-line and active-contract
+tests alongside the Core suite and template bundle checks.
+
+Ordinary MCP tool authors may add discovery metadata in `_meta` under
+`actions.catalog`: optional `categories`, `tags` (lists of at most 16 strings,
+each truncated to 64 characters), and `summary` (plain text truncated to 512
+characters). Other metadata does not become search fields. Metadata, search
+queries, filters, cursors, page sizes, result counts, and schema descriptions
+are bounded by `action_server/src/actions/server/mcp/catalog.py`; malformed
+metadata is ignored as discovery metadata rather than treated as authority.
+Serving whitelists and authentication still apply to original package/action
+identities. External alias-keyed grants are not established by reservations.
 
 Concrete resource URI ownership also retains complete admitted routing
 projections in `mcp_resource_routing`, starting with migration 14. Each canonical
@@ -2745,6 +2834,8 @@ Startup redaction tests must patch `actions.server._app.get_settings` when
 `actions.server._app` may already be imported: that module binds the settings
 lookup at import time, and its cached `get_app()` can otherwise expose
 import-order-dependent setup failures.
+The startup log test's route double accepts positional and keyword arguments
+so route configuration changes do not prevent the test from checking redaction.
 The lexer treats `SELECT` and `AS` as SQL boundary words, so an aliased
 parameter such as `SELECT ? AS value` is counted and translated before its
 values are checked; this remains a lexical adapter, not a general SQL parser.
@@ -2758,8 +2849,12 @@ schedule/trigger/run index names before parity is checked. The Action Server
 PyInstaller spec explicitly collects `uvicorn`, `fastapi`, `starlette`,
 `mcp`, `actions`, `actions_http`, `psycopg`, `psycopg_binary`,
 `sqlite3`, `psutil`, their native libraries, and repository-owned `rcc-*`
-package data. PostgreSQL scheduler predicates use `TRUE` so native boolean
-columns work in both backends. Exact schema snapshots and the v0-to-current migration test compare the
+package data. On macOS, add the pinned RCC asset to onedir collection after
+PyInstaller analysis. Analysis classifies Mach-O files as binaries and
+collection then re-signs them. Verify the official digest and executable mode
+in the assembled tree before wrapping it. PostgreSQL scheduler predicates use
+`TRUE` so native boolean columns work in both backends. Exact schema snapshots
+and the v0-to-current migration test compare the
 fresh current table/column/index set; formatting-only fixture changes must not
 weaken that expected schema. Static collection tests do not establish packaged
 runtime behavior: if the exact PyInstaller gate is blocked by host storage,
@@ -2773,6 +2868,35 @@ preserved: compare the affected paths against both parents and rerun their
 focused and package gates after the ordinary merge.
 
 ## RCC Developer Toolkit
+
+### Actions Runtime RCC profiles
+
+Qualify artifact-mode Actions with distinct `ACTIONS_HOME`, `ROBOTS_HOME`
+and parent `ROBOCORP_HOME`. Verify that publish, acquire, metadata discovery,
+and worker execution all select the Actions home. Record the selected home for
+each phase without retaining environment contents.
+
+Actions and Robots profile operations must use their existing distinct RCC
+instances: `ACTIONS_HOME`/`~/.actions` and `ROBOTS_HOME`/`~/.robots` are passed
+as the selected subprocess `ROBOCORP_HOME` (Windows defaults are the matching
+`%LOCALAPPDATA%` subdirectories). Keep profile import and activation scoped to
+one explicit `--target`. The command `action-server env profile status --target TARGET --json`
+reads the active name and certificate booleans from one `config settings --json`
+response. Print only allowlisted fields because RCC settings can contain proxy
+and certificate bundle data. Import omits RCC's `--switch` unless activation
+is explicit. Validate the unique top-level name before delegating to RCC.
+Activation requires matching `settings.meta.name` and explicitly enabled
+`verify-ssl` when `settings.certificates` is present because bundled RCC treats
+an omitted verification flag in that section as false. Serialize Runtime profile
+mutations with RCC environment builds and restore both active and stored
+profile files on a failed command. Test switch and rollback with Unicode
+profile names against the exact filename created by bundled RCC. Native RCC invocations outside the Runtime
+do not acquire this Runtime lock. Resolve relative overrides before RCC enters
+a package's working directory.
+Certificate-related environment
+build errors should direct operators to inspect and import an approved profile
+in the failing target's home; preserve verification rather than recommending
+cache deletion or disabling TLS.
 
 The Ubuntu24 invoice CI lane uses primary RCC18.19.8 and runs `InvoiceQueryTest` with BROWSER, WORKER,
 GENERATED and EFFECTS enabled. This is the existing strict combined acceptance:
@@ -5163,7 +5287,11 @@ Stable promotion must update Runtime and companion distribution/module versions,
 Runtime dependency floors, installed SDK checks, invoice worker receipts and
 worker template pins together, including the directly consumed
 `examples/invoice_reconciliation/template.json` manifest. The invoice example
-checks that all three distribution pins match current package metadata. Preserve previously qualified immutable Core pins
+checks that all three distribution pins match current package metadata. In the
+invoice CI gate, compare the installed Canvas Core candidate with the exact
+version declared by Core's package metadata. A second version constraint in
+that test can reject the correct wheel after a version bump.
+Preserve previously qualified immutable Core pins
 when adding the stable Knowledge compiler pin; do not rewrite retained alpha
 Package identities. Refresh Poetry locks without upgrading unrelated dependencies.
 A stable Runtime must not publish before its required Core and Work Items versions
@@ -5183,6 +5311,12 @@ already-prepared stable `expected_version`. Both commits must be ancestors of
 community with identical complete Git trees. A normal merge may have a different
 commit identity; the bundle retains the actual producer checkout SHAs, qualified
 head, release source and common tree rather than rewriting their provenance.
+
+The Runtime controller accepts stable semantic versions, including a minor
+increment for a compatible feature release. Before choosing a version, check the
+GitHub release and tag endpoints and the exact PyPI version endpoint. Keep
+version selection separate from merge, preparation and protected publication
+approval. RCC's separate release policy does not govern Actions Runtime.
 
 The default `platform_profile=all` preparation requires successful latest exact-head Runtime, Core, HTTP Helper,
 coverage, audit, toolkit and native workflows, including every required job.
@@ -7773,7 +7907,7 @@ The standalone Easy Apply Dockerfile consumes legacy native Action Server
 `action-server-v1.2.2` (`action-server-linux64`), whose tagged downloader pins RCC
 `18.16.0`. This is distinct from `actions-runtime` `1.1.1`, whose build and
 runtime downloaders at that published tag pin RCC `18.19.8`. This source
-candidate pins the official RCC `18.19.12` release. Use the maintained Runtime path for new
+candidate pins the official RCC `18.20.0` release. Use the maintained Runtime path for new
 Linux ARM64 qualification; a legacy x64 executable is not an ARM64 candidate.
 Source references: [legacy downloader](https://github.com/joshyorko/actions/blob/action-server-v1.2.2/action_server/src/sema4ai/action_server/_download_rcc.py),
 [Runtime downloader](https://github.com/joshyorko/actions/blob/actions-runtime-1.1.1/action_server/src/actions/server/_download_rcc.py).
@@ -7781,21 +7915,21 @@ Source references: [legacy downloader](https://github.com/joshyorko/actions/blob
 `action_server/src/actions/server/_rcc_platform.py` is the dependency-free
 architecture contract used by both the Poetry build hook and runtime startup.
 Linux `aarch64`/`arm64` selects `rcc-linuxarm64`; x86-64 selects `rcc-linux64`.
-Unknown architectures fail closed. The ARM64 checksum table now admits only
-official RCC `18.19.12`, SHA256
-`e161f9d750776c376ef19ba15676b166447bc12096d208de2ecbbe51899cb1d2`.
+Unknown architectures fail closed. The checksum table admits only the exact
+official RCC `18.20.0` asset digests for Linux x64/ARM64, Windows x64, and macOS
+x64/ARM64. GitHub Releases API digest and size evidence is retained in
+[`release-assets.json`](../program/evidence/rcc-v18.20.0/release-assets.json).
 RCC `18.19.8` still has no approved ARM64 entry. Startup rejects unapproved
-versions and mismatched cached bytes before execution, and the
-PyInstaller spec validates RCC before collecting it. ARM64 validation requires
-both the pinned SHA256 and little-endian AArch64 ELF64 header. Failed downloads
-must not replace the previous binary.
+versions and mismatched cached bytes before execution, and the PyInstaller spec
+validates RCC before collecting it. ARM64 validation also requires a
+little-endian AArch64 ELF64 header. Failed downloads must not replace the
+previous binary.
 
-Before enabling a production ARM64 pin, obtain the newly published official
-`joshyorko/rcc` release, its `rcc-linuxarm64` asset, published checksum and
-source-bound preparation/manifest/native receipt trust metadata. Verify they
-identify the same committed source and exact bytes. Review and pin that digest
-in the contract, then update all relevant version/package-data pins together.
-Do not populate the table from an unreleased build or substitute the x64 asset.
+Before claiming native ARM64 compatibility, verify downloaded asset bytes,
+their version output, wheel contents and execution on an ARM64 host. The
+release API digest table identifies the official candidate bytes but does not
+replace those consumer checks. Do not populate the table from an unreleased
+build or substitute the x64 asset.
 Release workflows currently ship Linux x64, Windows x64 and macOS ARM64; this
 preparation does not add Linux ARM64 to their publication inventory. Native
 PyInstaller builds must run on ARM64; existing cibuildwheel selectors also need
@@ -7841,7 +7975,7 @@ The [portable verification receipt](../program/evidence/linux-arm64-runtime-2026
 separates recovered interpreter/PATH setup failures from the final full portable
 gate and explicitly retains skipped-service uncertainty.
 
-## Official RCC 18.19.12 provenance boundary
+## Historical RCC 18.19.12 provenance boundary
 
 The [preserved release receipt](../program/evidence/rcc-v18.19.12/official-release-receipt.json)
 and exact `verification.tar.gz` bundle bind the public stable tag to source
@@ -7859,9 +7993,47 @@ do not claim those raw reports are replayable. Recoverable hosted qualification
 is separate evidence. This retention defect is not erased by a downstream
 smoke, and a passing downstream smoke does not establish deployment acceptance.
 
-Current execution gates and generated package data follow `18.19.12` together.
-Read compatibility for immutable `18.19.8` metadata remains explicit; it does
-not authorize executing the older RCC binary as the current primary.
+This receipt records the prior Runtime pin and remains historical evidence.
+Current execution gates and generated package data follow `18.20.0`; metadata
+read compatibility for immutable `18.19.12`, `18.19.8`, `18.19.7`, and
+`18.19.3` does not authorize executing those older RCC binaries as the current
+primary.
+
+RCC v18.20.0 provider plans are enabled only by the scalar
+`dependencies: rcc-provider-plan-v1` guard and `rcc.schema-version: 1`.
+Actions passes a valid provider plan through unchanged to RCC; converting it
+to a legacy Conda mapping loses provider and channel identity. The Runtime
+environment fingerprint includes the `rcc` section, while legacy mapping
+fingerprints remain based on their existing fields. Managed compilation
+admits exact-pin UV-native, micromamba and Rattler plans, records provider and
+channel identity, and rejects unconfigured feature fields. Verify that an exact
+PyPI post-release pin such as `python-dateutil==1!2.9.0.post0` passes both
+metadata analyzers. Shorthand requires an interpreter-owning Conda manager.
+A downstream UV version must match its inherited runtime lock.
+Check that alternate PyPI spellings resolve to one canonical distribution for
+duplicate detection and SDK compatibility.
+Check duplicates across pip and UV layers as well as within one installer.
+UV locks use release target triples such as `x86_64-unknown-linux-gnu`.
+Native tool pins use RCC platform names such as `linux_amd64` and
+three-component versions. Only Rattler accepts a nonempty protocol pin.
+Check the pin against the bundled RCC platform vocabulary. The compiler uses
+the same bundled executable locator as Runtime, including `.exe` on Windows.
+The first layer must pin the interpreter. A later PyPI package named `python`
+is an ordinary requirement. Named channels
+resolve through RCC operator configuration; package files do not supply trust
+or credential settings. The RCC 18.20.0 provider contract and TLS requirements
+are documented in the versioned [RCC provider guide](https://github.com/joshyorko/rcc/blob/v18.20.0/docs/package-providers.md).
+
+For each guarded template, check metadata analysis, installed `new` and
+the public `package metadata` and `package build` commands. Set `ACTIONS_HOME` and `ROBOCORP_HOME` to distinct
+private directories. Change only the Conda endpoint in the Action home and
+compare the native blueprint hash and guarded artifact publication identities.
+For a cold locked-UV resolution, verify that the publish subprocess retains
+`RCC_ENDPOINT_UV_RELEASES`. The wrapper delegates guarded reuse to RCC
+so its resolver can recompute effective operator identity. Managed compilation
+stages operator inputs only for RCC dependency resolution. Read historical RCC
+receipts with their original version, and require a current preparation for a
+new compilation.
 
 The existing internal-child/descriptor qualification helpers and invoice bundled-binary
 checksum follow the Runtime pin; the outer developer matrix remains `18.19.8`.

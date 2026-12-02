@@ -1,0 +1,45 @@
+{
+  "machine": "x86_64",
+  "python": "3.12.15",
+  "workload": "one local package; read-only ordinary tools; 25 same broad lexical searches",
+  "results": [
+    {
+      "entries": 1000,
+      "admission_ms": 21.981498000968713,
+      "cold_projection_ms": 23.320901000261074,
+      "refresh_ms": 22.48351199887111,
+      "cold_search_ms": 2.928981000877684,
+      "warm_p50_ms": 2.257738500702544,
+      "warm_p95_ms": 2.295414000400342,
+      "projection_peak_bytes": 2560078,
+      "page_bytes": 10213,
+      "full": {
+        "tools": 1003,
+        "bytes": 445944
+      },
+      "compact": {
+        "tools": 3,
+        "bytes": 1944
+      }
+    },
+    {
+      "entries": 10000,
+      "admission_ms": 2054.4714009993186,
+      "cold_projection_ms": 271.2268139985099,
+      "refresh_ms": 277.29889799957164,
+      "cold_search_ms": 24.6627120031917,
+      "warm_p50_ms": 23.956096500114654,
+      "warm_p95_ms": 61.11127100302838,
+      "projection_peak_bytes": 25453758,
+      "page_bytes": 10213,
+      "full": {
+        "tools": 10003,
+        "bytes": 4441944
+      },
+      "compact": {
+        "tools": 3,
+        "bytes": 1944
+      }
+    }
+  ]
+}

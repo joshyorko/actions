@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 candidate
+
+- Resolve nested Pydantic model references during discovery. Preserve
+  `Annotated` constraints during discovery and JSON invocation.
+
 ## 1.1.0 - 2026-11-12
 
 - Add Canvas contracts, scoped invocation context and mapped Data/Knowledge APIs.

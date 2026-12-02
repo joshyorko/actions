@@ -22,6 +22,7 @@ from actions.server.deployments.package_revision_compiler import (
     TrustedDeveloperExecutionAdmission,
     _extract_json_object,
     _parse_rcc_exec_result,
+    _validate_package_inputs,
     compile_generated_python_action,
     load_prepared_rcc_environment,
     snapshot_source_entries,
@@ -77,7 +78,7 @@ def _generated_action_entries(action_source: bytes | None = None) -> list:
 
 
 class _FakeCompilerExecutor:
-    rcc_version = "v18.19.12"
+    rcc_version = "v18.20.0"
 
     def __init__(self, fail_phase: str | None = None) -> None:
         self.fail_phase = fail_phase
@@ -158,6 +159,7 @@ def test_source_snapshot_digest_is_order_independent_and_idempotent() -> None:
     )
 
     assert first.inventory.canonical_json == replay.inventory.canonical_json
+
     assert first.digest == replay.digest
     assert first.digest == (
         "sha256:" + hashlib.sha256(first.inventory.canonical_json).hexdigest()
@@ -166,6 +168,152 @@ def test_source_snapshot_digest_is_order_independent_and_idempotent() -> None:
         ("action.py", 0o644, b"def generated_action():\n    return 'synthetic'\n"),
         ("package.yaml", 0o644, b"spec-version: v2\n"),
     ]
+
+
+def test_managed_compiler_rejects_guarded_development_dependencies():
+    entries = _generated_action_entries()
+    entries[0] = _entry(
+        "package.yaml",
+        b"spec-version: v2\nname: fixture\ndescription: fixture\n"
+        b"dependencies: rcc-provider-plan-v1\n"
+        b"rcc:\n  schema-version: 1\n"
+        b"  package-managers: {conda: uv-runtime, pypi: uv}\n"
+        b"  dependencies: {conda-forge: [python=3.12.11], pypi: [example==1.0]}\n"
+        b"  dev-dependencies: {pypi: [pytest==8.4.0]}\n",
+    )
+    snapshot = snapshot_source_entries(entries, protected_input_names=["package.yaml"])
+    with pytest.raises(ValueError, match="reject development dependencies"):
+        _validate_package_inputs(snapshot)
+
+
+def test_managed_compiler_retains_guarded_provider_plan_identity():
+    provider_package = (
+        b"spec-version: v2\n"
+        b"name: generated-fixture\n"
+        b"description: One synthetic generated Action\n"
+        b"dependencies: rcc-provider-plan-v1\n"
+        b"rcc:\n"
+        b"  schema-version: 1\n"
+        b"  layers:\n"
+        b"    - provider: uv-runtime\n"
+        b"      packages: [python=3.12.11]\n"
+        b"    - provider: uv\n"
+        b"      packages: [actions_core==1.1.0]\n"
+    )
+    entries = _generated_action_entries()
+    entries[0] = _entry("package.yaml", provider_package)
+    snapshot = snapshot_source_entries(entries, protected_input_names=["package.yaml"])
+
+    requirements = _validate_package_inputs(snapshot)
+
+    assert requirements == (
+        {
+            "kind": "python-package",
+            "name": "actions-core",
+            "constraint": "==1.1.0",
+            "provider": "uv",
+        },
+        {
+            "kind": "python-version",
+            "name": "python",
+            "constraint": "==3.12.11",
+            "provider": "uv-runtime",
+        },
+    )
+
+
+def test_managed_compile_preserves_provider_and_channel_in_runtime_plan():
+    entries = _generated_action_entries()
+    entries[0] = _entry(
+        "package.yaml",
+        b"spec-version: v2\n"
+        b"name: generated-fixture\n"
+        b"description: One synthetic generated Action\n"
+        b"dependencies: rcc-provider-plan-v1\n"
+        b"rcc:\n"
+        b"  schema-version: 1\n"
+        b"  layers:\n"
+        b"    - provider: rattler\n"
+        b"      channels: [approved-default]\n"
+        b"      packages: [python=3.12.15, zlib=1.3.2]\n"
+        b"    - provider: uv\n"
+        b"      packages: [actions-core==1.1.0]\n",
+    )
+
+    outcome = compile_generated_python_action(
+        entries,
+        _compilation_policy(),
+        protected_input_names=["package.yaml"],
+        admission=TrustedDeveloperExecutionAdmission.TRUSTED,
+        executor=_FakeCompilerExecutor(),
+    )
+
+    assert outcome.compiled_package is not None, repr(outcome.receipt)
+    verify_compiled_package_revision(outcome.compiled_package)
+    manifest = json.loads(outcome.compiled_package.manifest_json)
+    Draft202012Validator(json.loads(PACKAGE_SCHEMA.read_text())).validate(manifest)
+    requirements = manifest["runtimePlans"][0]["environmentRequirements"]
+    assert {
+        "kind": "python-version",
+        "name": "python",
+        "constraint": "==3.12.15",
+        "provider": "rattler",
+        "channels": ["approved-default"],
+    } in requirements
+    assert {
+        "kind": "python-package",
+        "name": "actions-core",
+        "constraint": "==1.1.0",
+        "provider": "uv",
+    } in requirements
+
+
+@pytest.mark.parametrize(
+    "rcc_layer,changed_layer",
+    [
+        (
+            "    - provider: rattler\n      channels: [approved-default]\n      packages: [python=3.12.15, zlib=1.3.2]\n    - provider: uv\n      packages: [actions-core==1.1.0]\n",
+            "    - provider: rattler\n      channels: [unrelated-channel]\n      packages: [python=3.12.15, zlib=1.3.2]\n    - provider: uv\n      packages: [actions-core==1.1.0]\n",
+        ),
+        (
+            "    - provider: micromamba\n      channels: [conda-forge]\n      packages: [python=3.12.15]\n    - provider: pip\n      packages: [actions-core==1.1.0]\n",
+            "    - provider: micromamba\n      channels: [conda-forge]\n      packages: [python=3.12.15]\n    - provider: pip\n      packages: [actions-core==1.1.1]\n",
+        ),
+    ],
+)
+def test_managed_provider_channel_and_pin_changes_change_normalized_identity(
+    tmp_path, rcc_layer, changed_layer
+):
+    from actions.server._rcc_runtime_adapter import environment_spec_fingerprint
+
+    def write(name: str, layer: str) -> Path:
+        path = tmp_path / name
+        path.write_text(
+            "spec-version: v2\ndependencies: rcc-provider-plan-v1\nrcc:\n"
+            "  schema-version: 1\n  layers:\n" + layer
+        )
+        return path
+
+    current = write("current.yaml", rcc_layer)
+    changed = write("changed.yaml", changed_layer)
+
+    assert environment_spec_fingerprint(current) != environment_spec_fingerprint(
+        changed
+    )
+
+
+def test_prepared_rcc_metadata_keeps_18_19_12_rollback_readable(tmp_path):
+    prepared = PreparedRccEnvironment(
+        robocorp_home=tmp_path.resolve(),
+        package_yaml_digest="sha256:" + "a" * 64,
+        build_identity=RccBuildIdentity(
+            specification_digest="sha256:" + "b" * 64,
+            artifact_digest="sha256:" + "c" * 64,
+        ),
+        rcc_version="v18.19.12",
+    )
+
+    assert prepared.rcc_version == "v18.19.12"
 
 
 def test_source_snapshot_digest_changes_when_selected_bytes_change() -> None:
@@ -398,6 +546,42 @@ def test_prepared_rcc_child_environment_stays_sanitized(
     assert not any("account" in name.casefold() for name in child_environment)
 
 
+def test_compiler_uses_windows_bundle_filename(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert PinnedRccPackageBuildExecutor()._rcc_binary.name == "rcc-18.20.0.exe"
+
+
+def test_provider_build_transport_settings_are_scoped_to_rcc_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RCC_ENDPOINT_CONDA", "https://channel.example/repository")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.invalid:8080")
+    monkeypatch.setenv("RCC_ACCOUNT", "synthetic-account")
+    executor = PinnedRccPackageBuildExecutor()
+    executor._rcc_home = tmp_path / "rcc-home"
+
+    child_environment = executor._child_environment(tmp_path)
+    build_environment = executor._provider_build_environment(tmp_path)
+
+    assert "HTTPS_PROXY" not in child_environment
+    assert (
+        build_environment["RCC_ENDPOINT_CONDA"] == "https://channel.example/repository"
+    )
+    assert build_environment["HTTPS_PROXY"] == "http://proxy.example.invalid:8080"
+    assert "RCC_ACCOUNT" not in build_environment
+
+
+def test_provider_build_rejects_tls_downgrade(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CONDA_SSL_VERIFY", "false")
+    executor = PinnedRccPackageBuildExecutor()
+    executor._rcc_home = tmp_path / "rcc-home"
+
+    with pytest.raises(ValueError, match="disabled TLS verification"):
+        executor._provider_build_environment(tmp_path)
+
+
 @pytest.mark.parametrize("phase", ["import", "test"])
 def test_compiler_helpers_restore_private_home_before_user_import(
     tmp_path, monkeypatch, phase
@@ -468,7 +652,7 @@ def test_prepared_rcc_keeps_pinned_artifact_when_live_cache_changes(
 
     def run(argv, workspace, *, timeout):
         if argv[-1] == "--version":
-            return b"v18.19.12"
+            return b"v18.20.0"
         publications.append(argv)
         return json.dumps(
             {
@@ -836,7 +1020,7 @@ def test_default_work_item_declaration_preserves_manifest_golden():
     assert compiled is not None
     assert (
         hashlib.sha256(compiled.manifest_json).hexdigest()
-        == "a89cae62bf34cb9e53be1d90d52a445db0036c56ea0158af46dd38735ce2b307"
+        == "882422b638c287738e3f12227fc49422d50dc0b2f417c28f4c3bc9e26b65f248"
     )
 
 

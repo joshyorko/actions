@@ -23,3 +23,40 @@ Note that if a new environment is requested (which is the case when the
 caches will be rebuilt (and the command to clean the caches would need to
 be called again). 
 
+## RCC network and certificate profiles
+
+Actions and Robots use separate RCC homes. `ACTIONS_HOME` selects the Actions
+home and `ROBOTS_HOME` selects the Robots home; each selected home is passed to
+RCC as `ROBOCORP_HOME`. A profile imported into one home is not automatically
+available to the other.
+
+Inspect the effective profile before changing it:
+
+```bash
+action-server env profile status --target actions --json
+action-server env profile status --target robots --json
+```
+
+The status output includes the target, effective home, RCC executable and
+version, active profile, `verify-ssl`, and `ssl-no-revoke`. It omits proxy
+credentials and certificate bundle contents.
+
+Import an approved profile into only the affected home:
+
+```bash
+action-server env profile import --target robots --filename approved-profile.yaml
+action-server env profile status --target robots --json
+```
+
+Use an RCC profile export with a unique top-level `name` field. The name must
+start with a letter or digit and may contain letters, digits, underscores,
+periods, spaces and hyphens. The maximum profile size is 8 MiB.
+Import does not activate the profile unless `--switch` is supplied.
+Activation requires a matching `settings.meta.name`. If the profile defines
+`settings.certificates`, explicitly set `verify-ssl: true`. To activate
+an already imported profile, use
+`action-server env profile switch --target robots --name PROFILE`. Keep
+certificate verification enabled; do not use cache cleanup or disabled TLS
+verification as the first response to a certificate error. Profile files may
+contain private proxy or certificate paths and must stay outside source control.
+

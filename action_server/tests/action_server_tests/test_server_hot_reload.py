@@ -1,6 +1,7 @@
 import pytest
 
 from actions.server._selftest import ActionServerClient, ActionServerProcess
+from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
 
 
 @pytest.mark.integration_test
@@ -38,11 +39,9 @@ def calculator_sum(v1: float, v2: float) -> float:
     async def check_mcp_tools():
         async with action_server_process.mcp_client() as mcp_session:
             tools_result = await mcp_session.list_tools()
-            tools_list = tools_result.tools
-            assert len(tools_list) == 1
-            assert tools_list[0].name == "calculator_sum", (
-                "Expected calculator_sum. Found: " + str(tools_list[0].name)
-            )
+            assert {tool.name for tool in tools_result.tools} == BUILTIN_TOOL_NAMES | {
+                "calculator_sum"
+            }
 
     run_async_in_new_thread(check_mcp_tools)
 
@@ -69,10 +68,8 @@ def calculator_subtract(v1: float, v2: float) -> float:
     async def check_mcp_tools_after_reload():
         async with action_server_process.mcp_client() as mcp_session:
             tools_result = await mcp_session.list_tools()
-            tools_list = tools_result.tools
-            assert len(tools_list) == 1, "Expected 1 tool. Found: " + str(tools_list)
-            assert tools_list[0].name == "calculator_subtract", (
-                "Expected calculator_subtract. Found: " + str(tools_list[0].name)
-            )
+            assert {tool.name for tool in tools_result.tools} == BUILTIN_TOOL_NAMES | {
+                "calculator_subtract"
+            }
 
     run_async_in_new_thread(check_mcp_tools_after_reload)

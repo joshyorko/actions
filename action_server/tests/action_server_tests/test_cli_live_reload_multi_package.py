@@ -20,6 +20,7 @@ from action_server_tests.test_cli_mcp_catalog_rollback import (
 )
 
 from actions.server._selftest import ActionServerProcess
+from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
 
 
 def _write_tool(package: Path, suffix: str, result: str) -> None:
@@ -250,7 +251,9 @@ def test_failed_watched_reload_keeps_both_packages_and_recovers(
             base_url=f"http://127.0.0.1:{process.port}", timeout=30, trust_env=False
         ) as client:
             before = _catalogs(client)
-            assert {tool["name"] for tool in before["tools/list"]["tools"]} == {
+            assert {
+                tool["name"] for tool in before["tools/list"]["tools"]
+            } == BUILTIN_TOOL_NAMES | {
                 "from_package_a",
                 "from_package_b",
             }
@@ -332,7 +335,9 @@ def test_failed_watched_reload_keeps_both_packages_and_recovers(
                 after["tools/list"]["_meta"]["actions.catalogRevision"]
                 != before["tools/list"]["_meta"]["actions.catalogRevision"]
             )
-            assert {tool["name"] for tool in after["tools/list"]["tools"]} == {
+            assert {
+                tool["name"] for tool in after["tools/list"]["tools"]
+            } == BUILTIN_TOOL_NAMES | {
                 "from_package_a",
                 "from_package_b",
             }

@@ -539,6 +539,7 @@ def start_server(
     from ._api_action_package import action_package_api_router
     from ._api_action_routes import _ActionRoutes
     from ._api_analytics import analytics_api_router
+    from ._api_mcp_catalog import create_mcp_catalog_router
     from ._api_oauth2 import oauth2_api_router
     from ._api_robots import robots_api_router
     from ._api_run import run_api_router
@@ -666,12 +667,20 @@ def start_server(
             invoice_canvas=invoice_canvas,
             canvas_foundry=canvas_foundry,
             task_service=task_service,
+            compact_discovery=settings.mcp_catalog_mode == "compact",
         )
     elif invoice_canvas is None:
-        action_routes = _ActionRoutes(whitelist, endpoint_dependencies)
+        action_routes = _ActionRoutes(
+            whitelist,
+            endpoint_dependencies,
+            compact_discovery=settings.mcp_catalog_mode == "compact",
+        )
     else:
         action_routes = _ActionRoutes(
-            whitelist, endpoint_dependencies, invoice_canvas=invoice_canvas
+            whitelist,
+            endpoint_dependencies,
+            invoice_canvas=invoice_canvas,
+            compact_discovery=settings.mcp_catalog_mode == "compact",
         )
     action_routes.setup_mcp_server(api_key)
     action_routes.register_actions()
@@ -715,6 +724,11 @@ def start_server(
     )
     app.include_router(
         action_package_api_router,
+        include_in_schema=settings.full_openapi_spec,
+        dependencies=endpoint_dependencies,
+    )
+    app.include_router(
+        create_mcp_catalog_router(lambda: action_routes.mcp_server_setup_helper),
         include_in_schema=settings.full_openapi_spec,
         dependencies=endpoint_dependencies,
     )

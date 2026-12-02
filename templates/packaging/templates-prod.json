@@ -29,6 +29,16 @@
             "id": "canvas-query",
             "name": "Canvas Query",
             "desc": "A local typed Action rendered in the Canvas MCP App View."
+        },
+        {
+            "id": "uv-native",
+            "name": "UV Native",
+            "desc": "Minimal typed Action using RCC-managed Python and UV without Conda channels."
+        },
+        {
+            "id": "rattler-uv",
+            "name": "Rattler + UV",
+            "desc": "Typed Action using a named RCC channel for native packages and UV for PyPI."
         }
     ]
 }

@@ -6,7 +6,9 @@ usage: action-server start [-h] [-a ADDRESS] [-p PORT] [--expose]
                            [--dir PATH] [--skip-lint]
                            [--min-processes MIN_PROCESSES]
                            [--max-processes MAX_PROCESSES] [--reuse-processes]
+                           [--worker-startup-timeout SECONDS]
                            [--full-openapi-spec] [--auto-reload]
+                           [--mcp-catalog-mode {full,compact}]
                            [--parent-pid PARENT_PID] [--https]
                            [--ssl-self-signed] [--ssl-keyfile [PATH]]
                            [--ssl-certfile [PATH]] [--oauth2-settings [PATH]]
@@ -67,6 +69,9 @@ options:
                         taken so that memory leakage does not happen in the
                         action and that global state from one run does not
                         interfere with a subsequent run).
+  --worker-startup-timeout SECONDS
+                        Maximum seconds to wait for an action worker to
+                        connect during startup (1-300, default: 30.0).
   --full-openapi-spec   By default, the public OpenAPI specification will
                         include only endpoints to run individual actions and
                         omit all other endpoints. With this flag, all
@@ -74,6 +79,10 @@ options:
                         OpenAPI specification.
   --auto-reload         When specified changes to Action Packages will be
                         automatically picked up by the Action Server.
+  --mcp-catalog-mode {full,compact}
+                        Use the full MCP tool listing by default, or opt in to
+                        compact discovery with catalog search/describe/call
+                        for ordinary Actions.
   --parent-pid PARENT_PID
                         The parent pid for the action server (when the parent
                         pid exits, the action server will automatically exit).

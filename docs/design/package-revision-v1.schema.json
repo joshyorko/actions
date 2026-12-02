@@ -237,6 +237,18 @@
           "minLength": 1,
           "maxLength": 128
         },
+        "provider": {
+          "enum": ["micromamba", "rattler", "uv-runtime", "uv", "pip"]
+        },
+        "channels": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$"
+          }
+        },
         "constraint": {
           "type": "string",
           "minLength": 1,

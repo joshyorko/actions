@@ -61,6 +61,8 @@ def test_new_list_templates(tmpdir) -> None:
         "mcp-v2-showcase",
         "minimal",
         "workflow-producer-consumer",
+        "uv-native",
+        "rattler-uv",
     }
 
 
@@ -157,6 +159,30 @@ def test_datadir_user_specified(tmpdir):
 
     with setup_settings(base_args) as settings:
         assert Path(settings.datadir) == use_dir
+
+
+def test_worker_startup_timeout_setting_is_bounded_and_configurable(tmpdir):
+    from actions.server._cli_impl import _create_parser
+    from actions.server._settings import setup_settings
+
+    parser = _create_parser()
+    assert parser.parse_args(["start"]).worker_startup_timeout == 30.0
+    args = parser.parse_args(
+        [
+            "start",
+            "--datadir",
+            str(tmpdir),
+            "--worker-startup-timeout",
+            "42.5",
+        ]
+    )
+
+    with setup_settings(args) as settings:
+        assert settings.worker_startup_timeout == 42.5
+
+    for invalid_timeout in ("0", "301", "nan", "inf", "not-a-number"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["start", "--worker-startup-timeout", invalid_timeout])
 
 
 @pytest.mark.integration_test

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from actions.server._database import Database
+from actions.server._download_rcc import RCC_VERSION
 from actions.server._models import RUN_ID_COUNTER
 from actions.server.deployments.foundry_repository import (
     FoundryRepository,
@@ -306,7 +307,7 @@ def create_runtime_canvas(
         if robot_profile is not None:
             robot_direct, robot_rcc = prepare_robot_runtimes(
                 robot_profile,
-                Path(__file__).resolve().parents[1] / "bin" / "rcc-18.19.12",
+                Path(__file__).resolve().parents[1] / "bin" / f"rcc-{RCC_VERSION}",
             )
         task_policy_path = os.environ.get("ACTIONS_FOUNDRY_TASK_POLICY")
         if task_policy_path is not None and profile is None:
@@ -433,7 +434,7 @@ def create_runtime_canvas(
             )
             from actions.server.foundry.generic_view import GenericCanvasView
 
-            rcc = Path(__file__).resolve().parents[1] / "bin" / "rcc-18.19.12"
+            rcc = Path(__file__).resolve().parents[1] / "bin" / f"rcc-{RCC_VERSION}"
             execution_root = paths.cache_dir / "execution"
             reviewed_execution = ReviewedCanvasExecution(
                 authoring,

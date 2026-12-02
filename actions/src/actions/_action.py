@@ -154,17 +154,16 @@ class Action:
             param_type_clsname = "string"
         else:
             if param_type not in SUPPORTED_TYPES_IN_SCHEMA:
-                if not hasattr(param_type, "model_json_schema"):
-                    # Not a pydantic type (nor anything with a `model_json_schema`).
-                    # We need to convert it to a pydantic type.
-
-                    from actions._raw_types_handler import _obtain_raw_types_handler
+                if typing.get_origin(param_type) is typing.Annotated or not hasattr(
+                    param_type, "model_json_schema"
+                ):
+                    from actions._raw_types_handler import _RawTypesHandler
 
                     if param_name is None:
                         param_name = "return_value"
 
                     try:
-                        param_type = _obtain_raw_types_handler(param_name, param_type)
+                        param_type = _RawTypesHandler(param_type)
                     except Exception:
                         raise InvalidArgumentsError(
                             f"Error. It was not possible to create the schema for: '{param_name}' in '{method_name}'. Type: {repr(param_type)}."
@@ -273,7 +272,7 @@ class Action:
 
         sig = inspect.signature(self.method)
         method_name = self.method.__code__.co_name
-        type_hints = get_type_hints(self.method)
+        type_hints = get_type_hints(self.method, include_extras=True)
 
         param_name_to_description: dict[
             str, str

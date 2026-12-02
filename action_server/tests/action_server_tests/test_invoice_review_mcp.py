@@ -14,6 +14,7 @@ from actions.server.data_queries.canvas_mcp import (
     InvoiceCanvasMcp,
     InvoiceCanvasPrincipal,
 )
+from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
 from actions.server.mcp.setup_mcp_server_v2 import McpServerSetupHelper
 
 provider = fixtures.provider
@@ -67,9 +68,8 @@ def test_real_mcp_review_requires_app_audience_and_an_explicit_decision(reviewed
                             await operation(session)
 
             async def model(session):
-                assert {tool.name for tool in (await session.list_tools()).tools} == {
-                    "invoice_result"
-                }
+                names = {tool.name for tool in (await session.list_tools()).tools}
+                assert names == BUILTIN_TOOL_NAMES | {"invoice_result"}
                 denied = await session.call_tool(
                     "invoice_review_offer", {"handle": handle}
                 )

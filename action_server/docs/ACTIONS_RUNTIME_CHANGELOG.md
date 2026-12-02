@@ -8,6 +8,26 @@ an Actions Runtime release.
 
 ## Unreleased
 
+## actions-runtime-1.2.0
+
+Release candidate. Qualification is in progress.
+
+- Bundle official RCC 18.20.0 and add guarded provider plans, including
+  selectable UV-native and Rattler/UV templates.
+- Add native catalog search, exact descriptions, and generation-bound calls
+  for explicitly read-only, non-destructive tools. Compact listing is opt-in
+  and retains direct-only actions, MCP Apps, and native managed tools.
+  Upgrades preserve historical tool reservations and keep direct tools visible
+  if a reservation suppresses one of the new discovery tools.
+- Add `env profile` status, import, and switch commands for the separate
+  Actions and Robots RCC homes. Keep certificate verification enabled and
+  restore the previous profile files if a Runtime profile operation fails.
+- Add `--worker-startup-timeout` with a 30-second default and a clear failure
+  message when the worker cannot connect within the configured limit.
+- Require Core 1.1.1 for nested Pydantic model discovery and invocation fixes.
+  Update an existing RCC package's Core pin and rebuild its worker environment
+  to use the fixes.
+
 ## actions-runtime-1.1.2
 
 - Add native Ubuntu 24.04 Linux ARM64 standalone and Go-wrapper delivery, with browser, storage and history acceptance. This does not establish Debian 12/Pi standalone compatibility.

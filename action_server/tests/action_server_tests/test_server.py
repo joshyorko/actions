@@ -1633,7 +1633,6 @@ def calculator_sum(v1: float, v2: float) -> float:
         process: ActionServerProcess,
         expected_path: str,
         tool_name: str,
-        expected_tools: set[str],
     ) -> None:
         current_client = ActionServerClient(process)
         openapi = json.loads(current_client.get_openapi_json())
@@ -1646,7 +1645,12 @@ def calculator_sum(v1: float, v2: float) -> float:
         assert response.json() == 5.0
 
         tools = call_mcp(process, "tools/list", {})["tools"]
-        assert {tool["name"] for tool in tools} == expected_tools
+        assert {tool["name"] for tool in tools} == {
+            tool_name,
+            "catalog_search",
+            "catalog_describe",
+            "catalog_call",
+        }
         result = call_mcp(
             process,
             "tools/call",
@@ -1663,7 +1667,6 @@ def calculator_sum(v1: float, v2: float) -> float:
             action_server_process,
             original_path,
             "calculator_sum",
-            {"calculator_sum"},
         )
         original_state = persisted_state()
     finally:
@@ -1695,7 +1698,6 @@ def calculator_sum(v1: float, v2: float) -> float:
             retained_process,
             original_path,
             "calculator_sum",
-            {"calculator_sum"},
         )
         assert persisted_state() == original_state
     finally:
@@ -1725,7 +1727,6 @@ def calculator_sum_renamed(v1: float, v2: float) -> float:
             renamed_process,
             renamed_path,
             "calculator_sum_renamed",
-            {"calculator_sum_renamed"},
         )
         renamed_state = persisted_state()
         packages, actions, bindings = renamed_state
@@ -1775,7 +1776,6 @@ def calculator_sum_renamed(v1: float, v2: float) -> float:
             restarted_process,
             renamed_path,
             "calculator_sum_renamed",
-            {"calculator_sum_renamed"},
         )
         assert persisted_state() == renamed_state
     finally:

@@ -127,6 +127,8 @@ def test_embedded_metadata_covers_all_production_templates():
         "canvas-query",
         "minimal",
         "mcp-v2-showcase",
+        "rattler-uv",
+        "uv-native",
         "workflow-producer-consumer",
     }
     assert {
@@ -143,7 +145,7 @@ def test_beta_inventory_remains_a_separate_selected_subset():
         template["id"] for template in json.loads(BETA_CONFIG.read_text())["templates"]
     }
 
-    assert beta_ids == {"advanced", "basic", "minimal"}
+    assert beta_ids == {"advanced", "basic", "minimal", "rattler-uv", "uv-native"}
     assert beta_ids < production_ids
     assert "mcp-v2-showcase" not in beta_ids
 
@@ -165,6 +167,20 @@ def test_mcp_v2_showcase_is_in_the_generated_offline_bundle():
     } <= names
 
 
+@pytest.mark.parametrize("template_id", ["uv-native", "rattler-uv"])
+def test_guarded_provider_templates_are_embedded_and_keep_their_plan(template_id):
+    metadata = yaml.safe_load((EMBEDDED / "action-templates.yaml").read_text())
+    assert template_id in metadata["templates"]
+    with zipfile.ZipFile(EMBEDDED / "action-templates.zip") as bundle:
+        template_bytes = bundle.read(f"{template_id}.zip")
+    with zipfile.ZipFile(io.BytesIO(template_bytes)) as template:
+        members = set(template.namelist())
+        package = yaml.safe_load(template.read("package.yaml"))
+    assert "README.md" in members
+    assert package["dependencies"] == "rcc-provider-plan-v1"
+    assert package["rcc"]["schema-version"] == 1
+
+
 def test_embedded_templates_are_available_without_network_transport(
     monkeypatch, tmp_path
 ):
@@ -183,6 +199,8 @@ def test_embedded_templates_are_available_without_network_transport(
         "canvas-query",
         "minimal",
         "mcp-v2-showcase",
+        "rattler-uv",
+        "uv-native",
         "workflow-producer-consumer",
     }
     assert (cache / "minimal.zip").is_file()
@@ -282,6 +300,8 @@ def test_malformed_local_metadata_is_reseeded_from_embedded_bundle(
         "canvas-query",
         "minimal",
         "mcp-v2-showcase",
+        "rattler-uv",
+        "uv-native",
         "workflow-producer-consumer",
     }
     assert (cache / "minimal.zip").is_file()

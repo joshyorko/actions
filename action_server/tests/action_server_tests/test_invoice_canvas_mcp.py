@@ -20,6 +20,7 @@ from actions.server.data_queries.canvas_mcp import (
     InvoiceCanvasPrincipal,
 )
 from actions.server.data_queries.service import InvoiceQueryService
+from actions.server.mcp.catalog import BUILTIN_TOOL_NAMES
 from actions.server.mcp.setup_mcp_server_v2 import McpServerSetupHelper
 from actions.server.run_outputs.types import CanvasResultScope, ExecutionSnapshot
 
@@ -135,7 +136,7 @@ def test_real_mcp_paging_is_private_scoped_and_revocation_aware(store, provider)
 
             async def model(session):
                 names = {tool.name for tool in (await session.list_tools()).tools}
-                assert names == {"invoice_result"}
+                assert names == BUILTIN_TOOL_NAMES | {"invoice_result"}
                 result = await session.call_tool("invoice_result", {"handle": handle})
                 assert not result.is_error
                 assert "rows" not in result.structured_content
@@ -152,7 +153,11 @@ def test_real_mcp_paging_is_private_scoped_and_revocation_aware(store, provider)
                 assert denied.is_error
 
             async def anonymous(session):
-                assert not (await session.list_tools()).tools
+                names = {tool.name for tool in (await session.list_tools()).tools}
+                assert names == BUILTIN_TOOL_NAMES
+                search = await session.call_tool("catalog_search", {"query": "invoice"})
+                assert not search.is_error
+                assert json.loads(search.content[0].text)["results"] == []
                 denied = await session.call_tool("invoice_result", {"handle": handle})
                 assert denied.is_error
 

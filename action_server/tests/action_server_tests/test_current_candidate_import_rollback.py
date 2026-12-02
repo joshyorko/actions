@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import sqlite3
 import subprocess
 import sys
@@ -173,16 +174,18 @@ def test_current_candidate_failed_reload_keeps_last_good_action_usable(
             "set ACTIONS_REAL_RCC_ARTIFACT_TEST=1 for current-candidate RCC proof"
         )
 
+    from actions.server._download_rcc import RCC_VERSION
+    from actions.server._rcc_platform import expected_sha256, rcc_asset_name
+
     real_rcc = Path(os.environ["ACTIONS_RUNTIME_RCC_BINARY"]).resolve()
     real_rcc_sha = hashlib.sha256(real_rcc.read_bytes()).hexdigest()
-    assert (
-        real_rcc_sha
-        == "ea8dc96e66d7a81536b03a344b4eaf44bbd94122585954e70290bd466f5de4b6"
+    assert real_rcc_sha == expected_sha256(
+        RCC_VERSION, rcc_asset_name(sys.platform, platform.machine())
     )
     rcc_version = subprocess.run(
         [str(real_rcc), "--version"], capture_output=True, text=True, check=True
     ).stdout.strip()
-    assert rcc_version == "v18.19.12"
+    assert rcc_version == f"v{RCC_VERSION}"
 
     trace_path = tmp_path / "rcc-argv.jsonl"
     rcc_wrapper = tmp_path / "rcc-trace"
@@ -192,7 +195,9 @@ def test_current_candidate_failed_reload_keeps_last_good_action_usable(
         + "\n"
         + "import json, os, sys\n"
         + f"with open({str(trace_path)!r}, 'a', encoding='utf-8') as stream:\n"
-        + "    stream.write(json.dumps({'pid': os.getpid(), 'args': sys.argv[1:]}) + '\\n')\n"
+        + "    stream.write(json.dumps({'pid': os.getpid(), 'args': sys.argv[1:], "
+        + "'actions_home': os.environ.get('ROBOCORP_HOME') == "
+        + "os.environ.get('ACTIONS_HOME')}) + '\\n')\n"
         + f"os.execv({str(real_rcc)!r}, [{str(real_rcc)!r}, *sys.argv[1:]])\n",
         encoding="utf-8",
     )
@@ -230,6 +235,8 @@ def test_current_candidate_failed_reload_keeps_last_good_action_usable(
         {
             "ACTIONS_RUNTIME_RCC_BINARY": str(rcc_wrapper),
             "ACTIONS_REAL_RCC_ARTIFACT_TEST": "1",
+            "ACTIONS_HOME": str(tmp_path / "actions-home"),
+            "ROBOTS_HOME": str(tmp_path / "robots-home"),
             "ROBOCORP_HOME": str(tmp_path / "rcc-home"),
             "TMPDIR": str(tmp_path / "tmp"),
             "NO_PROXY": "127.0.0.1,localhost",
@@ -438,6 +445,18 @@ def test_current_candidate_failed_reload_keeps_last_good_action_usable(
         assert (
             evidence["status"] == "PASS"
         ), f"watcher did not recover after the failed reload: {recovered_run}"
+        launches = [
+            record
+            for record in _read_rcc_trace(trace_path)
+            if record["args"][:1] == ["env"]
+            and record["args"][1:2] in (["publish"], ["acquire"], ["exec"])
+        ]
+        assert {record["args"][1] for record in launches} == {
+            "publish",
+            "acquire",
+            "exec",
+        }
+        assert all(record["actions_home"] for record in launches)
         import requests
 
         shutdown_response = requests.post(
@@ -609,6 +628,10 @@ def _summarize_rcc_record(record):
 
 def _summarize_rcc_trace(path: Path):
     return [
-        {"pid": record["pid"], "phase": record["args"][1:2]}
+        {
+            "pid": record["pid"],
+            "phase": record["args"][1:2],
+            "actions_home": record["actions_home"],
+        }
         for record in _read_rcc_trace(path)
     ]

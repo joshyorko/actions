@@ -2,7 +2,7 @@
 
 [[package]]
 name = "actions-core"
-version = "1.1.0"
+version = "1.1.1"
 description = "Actions Core"
 optional = false
 python-versions = "^3.10"
@@ -2128,7 +2128,7 @@ version = "26.3"
 description = "Core utilities for Python packages"
 optional = false
 python-versions = ">=3.9"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "packaging-26.3-py3-none-any.whl", hash = "sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"},
     {file = "packaging-26.3.tar.gz", hash = "sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79"},
@@ -4021,4 +4021,4 @@ data-duckdb = ["duckdb"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14"
-content-hash = "b2493436d434e00046af5fbb2527c11a226aae4dc270cf000dda1a5f456c8aa8"
+content-hash = "1a9250210ea20c9139a278da74d127cb871392578e9fea8509d1d0432045f75d"

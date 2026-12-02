@@ -618,7 +618,13 @@ def test_sync_rejects_historical_mcp_alias_capture_and_rename_recovers(tmp_path)
     _write_actions(package_c, {"renamed_action": "C-corrected"})
     process = _start_sync(datadir, tmp_path, (package_a, package_c))
     try:
-        assert asyncio.run(_mcp_tool_names(process)) == {"do_it", "renamed_action"}
+        assert asyncio.run(_mcp_tool_names(process)) == {
+            "catalog_call",
+            "catalog_describe",
+            "catalog_search",
+            "do_it",
+            "renamed_action",
+        }
         assert asyncio.run(_call_mcp_tool(process, "do_it")) == "A-original"
         assert asyncio.run(_call_mcp_tool(process, "renamed_action")) == "C-corrected"
 
