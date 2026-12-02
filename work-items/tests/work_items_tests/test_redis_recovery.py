@@ -28,9 +28,23 @@ def redis_recovery(tmp_path, monkeypatch):
     data.mkdir()
     log = tmp_path / "redis.log"
     command = [
-        redis_server, "--bind", "127.0.0.1", "--port", str(port), "--dir", str(data),
-        "--appendonly", "yes", "--appendfsync", "always", "--save", "",
-        "--maxmemory-policy", "noeviction", "--logfile", str(log),
+        redis_server,
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--dir",
+        str(data),
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always",
+        "--save",
+        "",
+        "--maxmemory-policy",
+        "noeviction",
+        "--logfile",
+        str(log),
     ]
 
     def start():
@@ -42,7 +56,9 @@ def redis_recovery(tmp_path, monkeypatch):
                 return process, client
             except redis.RedisError:
                 if process.poll() is not None:
-                    raise AssertionError(log.read_text() if log.exists() else "Redis exited at startup")
+                    raise AssertionError(
+                        log.read_text() if log.exists() else "Redis exited at startup"
+                    ) from None
                 time.sleep(0.02)
         process.kill()
         raise AssertionError("owned Redis did not become ready")
@@ -87,6 +103,9 @@ def test_redis_recovery_fails_closed_on_unqualified_persistence(redis_recovery):
     with pytest.raises(ValueError, match="appendfsync always"):
         type(recovery)(adapter)
     adapter._client.config_set("appendfsync", "always")
+    adapter._client.config_set("no-appendfsync-on-rewrite", "yes")
+    with pytest.raises(ValueError, match="fsync during AOF rewrite"):
+        type(recovery)(adapter)
 
 
 def test_redis_recovery_survives_worker_and_redis_process_crash(redis_recovery):
@@ -106,15 +125,20 @@ def test_redis_recovery_survives_worker_and_redis_process_crash(redis_recovery):
     time.sleep(1.05)
     assert recovery.plan("crash_case").action == "reconcile_effect"
     plan = recovery.plan("crash_case")
-    recovery.resolve(plan, lambda _: __import__("actions.work_items.recovery", fromlist=["Evidence"]).Evidence(
-        inactive=True, outcome=Outcome("infrastructure", "execute", "not_attempted", DIGEST)
-    ))
+    recovery.resolve(
+        plan,
+        lambda _: __import__("actions.work_items.recovery", fromlist=["Evidence"]).Evidence(
+            inactive=True, outcome=Outcome("infrastructure", "execute", "not_attempted", DIGEST)
+        ),
+    )
     assert recovery.plan("crash_case").outcome.category == "infrastructure"
     replacement.send_signal(signal.SIGTERM)
     replacement.wait(timeout=5)
 
 
 def test_redis_recovery_competing_claims_and_shared_api(redis_recovery):
+    from actions.work_items._fencing import ClaimRejected
+
     recovery, adapter, Outcome, *_ = redis_recovery
     recovery.submit("concurrent", {"value": 1})
     owners = [str(uuid4()) for _ in range(12)]
@@ -122,11 +146,11 @@ def test_redis_recovery_competing_claims_and_shared_api(redis_recovery):
     def claim(owner):
         try:
             return recovery.claim("concurrent", owner, lease_seconds=60)
-        except Exception:
+        except ClaimRejected:
             return None
 
     with ThreadPoolExecutor(max_workers=len(owners)) as pool:
-        claims = [claim(x) for x in owners]
+        claims = list(pool.map(claim, owners))
     winners = [claim for claim in claims if claim]
     assert len(winners) == 1
     recovery.finish(winners[0], Outcome("success", "execute", "confirmed", DIGEST))
@@ -135,12 +159,106 @@ def test_redis_recovery_competing_claims_and_shared_api(redis_recovery):
     assert recovery.pending_deliveries() == [delivery]
     assert recovery.delivery(delivery).outcome.category == "success"
     recovery.ack(delivery, DIGEST)
+    recovery.ack(delivery, DIGEST)
     assert recovery.page()[0].acknowledged
+    with pytest.raises(ValueError, match="SHA-256"):
+        recovery.ack(delivery, "invalid")
+    with pytest.raises(ClaimRejected, match="conflicting downstream receipt"):
+        recovery.ack(delivery, "sha256:" + "b" * 64)
     with pytest.raises(RuntimeError, match="owned by RedisRecoveryQueue"):
         adapter.reserve_input()
 
 
-def test_redis_recovery_retry_is_idempotent_and_history_survives_restart(redis_recovery):
+def test_redis_recovery_identical_concurrent_submit_is_idempotent(redis_recovery):
+    recovery, adapter, *_ = redis_recovery
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        items = list(pool.map(lambda _: recovery.submit("same_submit", {"v": 1}), range(8)))
+    assert len(set(items)) == 1
+    assert adapter._client.llen(adapter._key("pending")) == 1
+
+
+def test_redis_recovery_concurrent_publish_is_idempotent(redis_recovery):
+    recovery, _, Outcome, *_ = redis_recovery
+    recovery.submit("same_publish", {"v": 1})
+    recovery.finish(
+        recovery.claim("same_publish", str(uuid4()), lease_seconds=30),
+        Outcome("success", "execute", "confirmed", DIGEST),
+    )
+    plan = recovery.plan("same_publish")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        deliveries = list(pool.map(lambda _: recovery.publish(plan), range(8)))
+    assert len(set(deliveries)) == 1
+    assert recovery.pending_deliveries() == deliveries[:1]
+
+
+def test_redis_recovery_rejects_legacy_adapter_marker(redis_recovery):
+    recovery, adapter, *_ = redis_recovery
+    adapter._client.set(recovery.marker, b"legacy")
+    with pytest.raises(ValueError, match="fresh recovery scope"):
+        type(recovery)(adapter)
+
+
+def test_redis_recovery_multiple_renewals_preserve_arrays_before_finish(redis_recovery):
+    recovery, _, Outcome, *_ = redis_recovery
+    recovery.submit("renew_twice", {"value": 1})
+    claim = recovery.claim("renew_twice", str(uuid4()), lease_seconds=30)
+
+    recovery.renew(claim, lease_seconds=30)
+    recovery.renew(claim, lease_seconds=30)
+    recovery.finish(claim, Outcome("success", "execute", "confirmed", DIGEST))
+
+    assert recovery.history("renew_twice")[0].outcome.category == "success"
+    assert recovery._get("renew_twice")["deliveries"] == []
+    assert recovery.plan("renew_twice").action == "publish"
+
+
+def test_redis_recovery_retry_receipts_survive_later_attempts(redis_recovery):
+
+    recovery, _, Outcome, *_ = redis_recovery
+    recovery.submit("retry_receipts", {"value": 1})
+    first_claim = recovery.claim("retry_receipts", str(uuid4()), lease_seconds=30)
+    failure = Outcome("infrastructure", "execute", "not_attempted", DIGEST)
+    recovery.finish(first_claim, failure)
+    first_plan = recovery.plan("retry_receipts")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(recovery.retry, (first_plan, first_plan))) == [False, True]
+    assert not recovery.retry(first_plan)
+
+    second_claim = recovery.claim("retry_receipts", str(uuid4()), lease_seconds=30)
+    recovery.finish(second_claim, failure)
+    second_plan = recovery.plan("retry_receipts")
+    assert recovery.retry(second_plan) is True
+    receipts = recovery._get("retry_receipts")["retry_receipts"]
+    assert [receipt["sequence"] for receipt in receipts] == [1, 2]
+    assert all(receipt["at_ms"] > 0 for receipt in receipts)
+    assert not recovery.retry(first_plan)
+
+
+def test_redis_recovery_all_failed_accounting_and_resumable_pages(redis_recovery):
+    recovery, _, Outcome, *_ = redis_recovery
+    for operation in ("failed_a", "failed_b", "failed_c"):
+        recovery.submit(operation, {"value": operation})
+        recovery.finish(
+            recovery.claim(operation, str(uuid4()), lease_seconds=30),
+            Outcome("business", "execute", "not_attempted", DIGEST),
+        )
+        recovery.publish(recovery.plan(operation))
+
+    first = recovery.page(limit=2)
+    second = recovery.page(after=first[-1].operation, limit=2)
+    receipt = recovery.reconcile(("failed_a", "failed_b", "failed_c"), minimum_success=1)
+    assert len(first) == 2
+    assert len(second) == 1
+    with pytest.raises(ValueError, match="bounded opaque identity"):
+        recovery.page(after="invalid:cursor")
+    assert receipt.complete is True
+    assert receipt.results == 3
+    assert receipt.successful == 0
+    assert receipt.success_guard_met is False
+
+
+def test_redis_recovery_reuses_retry_and_history_survives_restart(redis_recovery):
+
     recovery, _, Outcome, process, client, start = redis_recovery
     recovery.submit("retry_case", {"value": "synthetic"})
     recovery.finish(
@@ -149,7 +267,7 @@ def test_redis_recovery_retry_is_idempotent_and_history_survives_restart(redis_r
     )
     plan = recovery.plan("retry_case")
     assert recovery.retry(plan) is True
-    assert recovery.retry(plan) is False
+    assert not recovery.retry(plan)
     assert recovery.page()[0].state == "PENDING"
     process.kill()
     process.wait(timeout=5)

@@ -1983,3 +1983,15 @@ Its portable lifecycle matrix includes SQLite, PostgreSQL, a MongoDB replica set
 and Redis AOF. Read the per-suite JUnit results, wheel hash, and cleanup receipt.
 A native DocumentDB dogfood run also needs engine-specific failover and restore
 evidence from the [owner-run acceptance procedure](../../work-items/docs/recovery.md#owner-run-native-acceptance).
+
+On MongoDB the ordinary and recovery clients contend on an immutable metadata
+document in the queue collection. It has no item ID or queue state. Reads of
+ordinary Work Items filter it out, and item deletion retains the binding.
+Use a fresh queue after quiescing older clients. Recovery uses majority commits
+on a writable replica-set primary and rechecks the primary clock before a
+fenced finish commits. Host probes and validators run outside transaction retry.
+Exercise enrollment, write conflict and acknowledgment recovery using
+`test_mongo_recovery.py` with the owned replica-set suite.
+
+The Work Items verify job passes its built wheel to the direct recovery gate.
+Use `--pull-images` to acquire the pinned local fixture images when needed.

@@ -135,8 +135,16 @@ def test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup(mongo_
     _exercise_attachments_output_and_cleanup(mongo_adapter)
     assert mongo_adapter._db["fs.files"].count_documents({}) == 0
     assert mongo_adapter._db["fs.chunks"].count_documents({}) == 0
-    assert mongo_adapter._db["service_jobs_work_items"].count_documents({}) == 0
-    assert mongo_adapter._db["service_results_work_items"].count_documents({}) == 0
+    assert (
+        mongo_adapter._db["service_jobs_work_items"].count_documents({"item_id": {"$exists": True}})
+        == 0
+    )
+    assert (
+        mongo_adapter._db["service_results_work_items"].count_documents(
+            {"item_id": {"$exists": True}}
+        )
+        == 0
+    )
 
 
 def test_redis_legacy_writer_and_enrollment_choose_one_authority(redis_adapter):

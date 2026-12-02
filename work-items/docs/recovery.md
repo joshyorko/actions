@@ -22,9 +22,9 @@ actions-work-items 0.5.0 and actions-runtime 1.2.0.
 | Local SQLite | One database on a local filesystem with SQLite locking. Each enrolled queue is one batch scope. Operation keys, input bindings and downstream IDs are stable across process restarts. |
 | Existing ordinary queues | Continue using their existing producer/consumer and attachment APIs. Raw lifecycle writes to enrolled queues fail closed. Existing items must remain in their original queue. |
 | PostgreSQL fenced adapter | Enroll an empty named queue with `open_recovery_queue`. Enrollment transactionally upgrades the fenced schema marker and keeps the item rows authoritative. A dedicated schema backup is required for rollback to the older fenced SDK. |
-| MongoDB replica set | Candidate transaction-backed ledger opened through `DocumentDBAdapter`. Contention and upgrade qualification are in progress. Ordinary standalone MongoDB lacks multi-document transactions. |
+| MongoDB replica set | Candidate transaction-backed ledger opened through `DocumentDBAdapter`. The local replica-set gate covers competing clients, guarded completion, replay, and enrollment races. Ordinary standalone MongoDB lacks multi-document transactions. |
 | AWS DocumentDB | Native engine unverified. Use the isolated acceptance procedure below before enabling recovery. |
-| Redis | Candidate recovery enrollment requires a standalone primary, AOF with `appendfsync always` and `noeviction`. Contention and restart qualification are in progress. |
+| Redis | Candidate recovery enrollment requires a standalone primary, AOF with `appendfsync always` and `noeviction`. Fsync must continue during AOF rewrites. The local gate exercises competing clients, an owned process crash and a persistent volume restart. |
 | File, Yorko, custom adapters | `open_recovery_queue` raises `NotImplementedError`. Ordinary producer/consumer operations remain available. |
 | Managed Runtime | The candidate Runtime's SQL service exposes `service.recovery.read(caller, queue, item_id, after=..., limit=...)` and `service.recovery.mutate(caller, intervention)`. Reads join the existing item, request and audit records under current grants. Reviewed retry and cancel use the canonical service. No standalone enrollment occurs. The published Runtime 1.2.0 excludes SDK 0.6.0rc1; use matching candidate wheels for this composition. |
 
@@ -48,6 +48,24 @@ The SDK retains input and receipt bindings locally. Operator reports include opa
 Ordinary use continues to write SQLite schema 6. First enrollment transactionally adds versioned ledger tables, indexes and marker 7 in the same database. An enrollment attempt on a populated queue rolls back. Independent identity per queue and monotonic claim epoch determine authority. When an unknown outcome is resolved, the immutable verified resolution sorts after the original evidence at that epoch.
 
 Prefer a dedicated database for recovery. Before enrolling an empty queue in an existing database, stop all writers (including prior SDK processes), take a consistent SQLite backup and preserve its associated attachment directory. An old SDK refuses a database opened in format 7. For rollback, quiesce all workers and preserve the complete post-enrollment database, outbox, receipts and files. Run the prior SDK against a separate pre-enrollment backup or the previous dedicated database. Review operations completed after the backup before resuming external effects. Never lower the schema marker or restore a stale queue over newer evidence.
+
+For PostgreSQL, stop older clients and retain the dedicated fenced schema and its
+data before enrollment. The schema marker advances for the entire schema.
+For MongoDB and Redis, use a fresh named queue, quiesce all older clients, and
+back up the database and attachment store together. Both engines bind the first
+SDK writer to one lifecycle mode. A legacy namespace stays legacy after the last
+item is removed. Older MongoDB/Redis clients and raw database clients can bypass
+these guards. Restrict database writes to the enrolled SDK clients and retain
+the authority markers across restarts and backups.
+
+Redis requires the qualified persistence settings throughout operation. Restrict
+configuration and administrative commands, including eviction, flush, expiration,
+replica promotion and persistence changes. Its single-primary guarantee covers
+a process restart on the same durable volume. Disk loss, rollback to a stale
+snapshot, asynchronous replica failover and external delivery without destination
+deduplication need operator reconciliation. To roll back on any backend, stop
+workers and consumers, retain the new ledger and separately restore the old
+scope. Compare post-backup receipts before reenabling effects.
 
 ### Accounting across pages
 

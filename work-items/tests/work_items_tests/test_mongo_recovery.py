@@ -30,7 +30,7 @@ def test_enrolled_mongo_queue_blocks_legacy_collection_access():
 
     class Database:
         def __getitem__(self, name):
-            assert name == "recovery_scope_v1"
+            assert name == "enrolled_work_items"
             return Scope()
 
     adapter = object.__new__(DocumentDBAdapter)
@@ -98,7 +98,8 @@ def test_mongo_unknown_commit_ack_retries_commit_without_replaying_body(monkeypa
     session = Session()
 
     class Client:
-        def start_session(self):
+        def start_session(self, *, causal_consistency):
+            assert causal_consistency is False
             return session
 
     queue = object.__new__(recovery.MongoRecoveryQueue)
@@ -272,3 +273,37 @@ def test_mongo_recovery_submit_and_claim_races_are_idempotent(mongo_recovery_ada
     with ThreadPoolExecutor(max_workers=6) as pool:
         claims = [claim for claim in pool.map(try_claim, range(6)) if claim is not None]
     assert len(claims) == 1
+
+
+def test_race_enroll_and_legacy_write_choose_one_authority(mongo_recovery_adapter):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    adapter, queue_type = mongo_recovery_adapter
+    barrier = Barrier(2)
+
+    def enroll():
+        barrier.wait(5)
+        try:
+            return queue_type(adapter)
+        except ValueError:
+            return None
+
+    def seed():
+        barrier.wait(5)
+        try:
+            return adapter.seed_input({"kind": "synthetic"})
+        except ClaimRejected:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        enrolled, seeded = pool.submit(enroll), pool.submit(seed)
+        queue, item = enrolled.result(), seeded.result()
+    assert bool(queue) != bool(item)
+    if queue is not None:
+        item = queue.submit("retained", {})
+        with pytest.raises(ClaimRejected):
+            adapter.delete_item(item)
+        assert queue.plan("retained").item == item
+    else:
+        assert adapter.get_item(item)["payload"] == {"kind": "synthetic"}

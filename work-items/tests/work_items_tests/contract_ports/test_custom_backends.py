@@ -282,6 +282,17 @@ class FakeMongoCollection:
     def create_index(self, *args, **kwargs):
         self.indexes.append((args, kwargs))
 
+    def with_options(self, **kwargs):
+        return self
+
+    def find_one_and_update(self, query, update, *, upsert, return_document):
+        assert upsert and return_document
+        existing = self.find_one(query)
+        if existing is None:
+            existing = {**query, **update["$setOnInsert"]}
+            self.insert_one(existing)
+        return existing
+
     def insert_one(self, doc):
         self.docs.append(copy.deepcopy(doc))
         return mock.Mock(inserted_id=doc.get("_id"))
@@ -330,6 +341,7 @@ class TestDocumentDBAdapterOutputQueueConfig:
         monkeypatch.setattr(module, "_pymongo_available", True)
         monkeypatch.setattr(module, "MongoClient", mongo_client)
         monkeypatch.setattr(module, "GridFS", lambda db: object())
+        monkeypatch.setattr(module, "WriteConcern", lambda _: object())
 
         return module, clients
 

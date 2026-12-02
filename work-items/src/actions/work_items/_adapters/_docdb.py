@@ -43,6 +43,7 @@ from .._utils import required_env
 from ._base import BaseAdapter
 
 LOGGER = logging.getLogger(__name__)
+_AUTHORITY = "actions.work-items.queue-authority/v1"
 
 # Try to import pymongo
 try:  # pragma: no cover - optional dependency
@@ -58,6 +59,7 @@ try:  # pragma: no cover - optional dependency
     from pymongo.errors import (
         OperationFailure as _OperationFailure,  # type: ignore[import-not-found]
     )
+    from pymongo.write_concern import WriteConcern
 
     _pymongo_available = True
 except ImportError:  # pragma: no cover
@@ -85,6 +87,7 @@ except ImportError:  # pragma: no cover
         def __init__(self, *args, **kwargs):
             _raise_pymongo_import_error()
 
+    WriteConcern = _raise_pymongo_import_error
     _pymongo_available = False
 
 
@@ -289,18 +292,31 @@ class DocumentDBAdapter(BaseAdapter):
         self._guard_legacy_queue(queue_name)
         return _CollectionWrapper(
             self._db[f"{queue_name}_work_items"],
-            guard=lambda: self._guard_legacy_queue(queue_name),
+            guard=lambda: self._bind_legacy_queue(queue_name),
         )
 
     def _guard_legacy_queue(self, queue_name: str):
-        # Check at call time as well as lookup time so a collection handle
-        # retained before enrollment cannot perform a later legacy write.
-        fake_collections = getattr(self._db, "collections", None)
-        if isinstance(fake_collections, dict) and "recovery_scope_v1" not in fake_collections:
-            return
-        if self._db["recovery_scope_v1"].find_one({"_id": queue_name}):
+        coll = self._db[f"{queue_name}_work_items"]
+        marker = coll.find_one({"_id": _AUTHORITY})
+        if marker is not None and marker.get("mode") != "legacy":
             from .._fencing import ClaimRejected
 
+            raise ClaimRejected("legacy queue access is disabled for an enrolled recovery queue")
+
+    def _bind_legacy_queue(self, queue_name: str) -> None:
+        """Compete with recovery enrollment for one immutable per-queue record."""
+        from .._fencing import ClaimRejected
+
+        coll = self._db[f"{queue_name}_work_items"].with_options(
+            write_concern=WriteConcern("majority")
+        )
+        marker = coll.find_one_and_update(
+            {"_id": _AUTHORITY},
+            {"$setOnInsert": {"mode": "legacy"}},
+            upsert=True,
+            return_document=True,
+        )
+        if marker.get("mode") != "legacy":
             raise ClaimRejected("legacy queue access is disabled for an enrolled recovery queue")
 
     @staticmethod
@@ -335,6 +351,8 @@ class DocumentDBAdapter(BaseAdapter):
 
     def _resolve_item_queue(self, item_id: str) -> str:
         """Find which queue contains the work item."""
+        if not isinstance(item_id, str) or not item_id:
+            raise ValueError("nonempty item ID required")
         # Check input queue
         if self._collection().find_one({"item_id": item_id}):
             return self.queue_name
@@ -386,20 +404,14 @@ class DocumentDBAdapter(BaseAdapter):
         reserved_value = timestamps.get("reserved_at") or doc.get("reserved_at")
         released_value = timestamps.get("released_at") or doc.get("released_at")
         created_at = self._to_iso(created_value)
-        updated_at = self._to_iso(
-            released_value
-            or reserved_value
-            or created_value
-        )
+        updated_at = self._to_iso(released_value or reserved_value or created_value)
 
         exception = doc.get("exception") or {}
         if isinstance(exception, list):
             exception = {}
         error_code = exception.get("code") or doc.get("error_code") or doc.get("exception_code")
         error_message = (
-            exception.get("message")
-            or doc.get("error_message")
-            or doc.get("exception_message")
+            exception.get("message") or doc.get("error_message") or doc.get("exception_message")
         )
 
         return {
@@ -483,7 +495,9 @@ class DocumentDBAdapter(BaseAdapter):
         """
         if exception is not None:
             if exception_type is not None or code is not None or message is not None:
-                raise TypeError("release_input() received both exception and split exception fields")
+                raise TypeError(
+                    "release_input() received both exception and split exception fields"
+                )
             exception_type = exception
 
         legacy_exception = None
@@ -513,16 +527,18 @@ class DocumentDBAdapter(BaseAdapter):
 
             if state == State.FAILED:
                 exception_payload = dict(legacy_exception or {})
-                exception_payload.update({
-                    "type": str(
-                        exception_type.value
-                        if hasattr(exception_type, "value")
-                        else exception_type
-                    )
-                    or "UnknownException",
-                    "code": str(code or ""),
-                    "message": str(message or ""),
-                })
+                exception_payload.update(
+                    {
+                        "type": str(
+                            exception_type.value
+                            if hasattr(exception_type, "value")
+                            else exception_type
+                        )
+                        or "UnknownException",
+                        "code": str(code or ""),
+                        "message": str(message or ""),
+                    }
+                )
                 update["$set"]["exception"] = exception_payload
             else:
                 update.setdefault("$unset", {})
@@ -659,6 +675,7 @@ class DocumentDBAdapter(BaseAdapter):
     def delete_item(self, item_id: str) -> None:
         """Delete a work item and its files."""
         queue_name = self._resolve_item_queue(item_id)
+        self._bind_legacy_queue(queue_name)
         raw_coll = self._db[f"{queue_name}_work_items"]
 
         doc = raw_coll.find_one({"item_id": item_id})
@@ -923,6 +940,7 @@ class DocumentDBAdapter(BaseAdapter):
 
         try:
             queue_name = self._resolve_item_queue(item_id)
+            self._bind_legacy_queue(queue_name)
             coll = self._collection(queue=queue_name)
             doc = coll.find_one({"item_id": item_id})
 
@@ -989,6 +1007,7 @@ class DocumentDBAdapter(BaseAdapter):
 
         try:
             queue_name = self._resolve_item_queue(item_id)
+            self._bind_legacy_queue(queue_name)
             coll = self._collection(queue=queue_name)
             doc = coll.find_one({"item_id": item_id})
 

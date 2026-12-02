@@ -1,7 +1,6 @@
 """Replica-set transaction implementation of the opt-in business recovery API."""
 
 import json
-from collections import Counter
 from collections.abc import Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -9,7 +8,7 @@ from functools import wraps
 from time import sleep
 from uuid import uuid4
 
-from ._adapters._docdb import DocumentDBAdapter, ProcessingState
+from ._adapters._docdb import _AUTHORITY, DocumentDBAdapter, ProcessingState
 from ._fencing import (
     ClaimRejected,
     WorkItemClaim,
@@ -19,7 +18,6 @@ from ._fencing import (
 )
 from ._types import JSONType
 from .recovery import (
-    Accounting,
     AttemptResult,
     Delivery,
     Evidence,
@@ -27,22 +25,25 @@ from .recovery import (
     Plan,
     RepairReceipt,
     RetryPolicy,
+    _account_batch,
     _bounded,
     _digest,
     _key,
+    _plan_from_row,
 )
 
 try:
     from pymongo import ReadPreference, WriteConcern
-    from pymongo.errors import DuplicateKeyError, PyMongoError
+    from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
     from pymongo.read_concern import ReadConcern
 except ImportError:  # pragma: no cover - exercised by the optional-dependency test
     ReadPreference = WriteConcern = ReadConcern = None
-    DuplicateKeyError = PyMongoError = Exception
+    DuplicateKeyError = OperationFailure = PyMongoError = Exception
 
 
 def _retry_transaction_conflicts(method):
     """Retry database-only transaction work; callers must keep callbacks outside."""
+
     @wraps(method)
     def wrapped(*args, **kwargs):
         for attempt in range(5):
@@ -81,7 +82,6 @@ class MongoRecoveryQueue:
         self._results = adapter._db[f"{prefix}result_v1"]
         self._outbox = adapter._db[f"{prefix}outbox_v1"]
         self._retries = adapter._db[f"{prefix}retry_v1"]
-        self._scope = adapter._db["recovery_scope_v1"]
         self._require_replica_set()
         self._ensure_indexes()
         self._enroll()
@@ -98,10 +98,14 @@ class MongoRecoveryQueue:
 
     def _require_replica_set(self):
         """Refuse standalone or non-primary topology before creating recovery state."""
-        topology = getattr(self.adapter._client, "topology_description", None)
-        if getattr(topology, "topology_type_name", None) != "ReplicaSetWithPrimary":
-            raise NotImplementedError("Mongo recovery requires a replica set with a primary")
-        hello = self.adapter._client.admin.command("hello")
+        self._clock_command = "hello"
+        try:
+            hello = self.adapter._client.admin.command(self._clock_command)
+        except OperationFailure as exc:
+            if exc.code != 59:  # CommandNotFound on older Mongo-compatible engines
+                raise
+            self._clock_command = "isMaster"
+            hello = self.adapter._client.admin.command(self._clock_command)
         if (
             not hello.get("setName")
             or not hello.get("isWritablePrimary", hello.get("ismaster"))
@@ -113,17 +117,23 @@ class MongoRecoveryQueue:
     @_retry_transaction_conflicts
     def _enroll(self):
         with self._transaction() as session:
-            scope = self._scope.find_one({"_id": self.queue}, session=session)
-            if scope is not None and scope.get("format") != 1:
+            scope = self._work.find_one({"_id": _AUTHORITY}, session=session)
+            if scope is not None and scope.get("mode") == "legacy":
+                raise ValueError("enroll an empty queue without prior legacy writers")
+            if scope is not None and (scope.get("mode"), scope.get("format")) != ("recovery", 1):
                 raise ValueError("unsupported Mongo recovery scope format")
             if scope is None:
                 if self._work.count_documents({"queue_name": self.queue}, limit=1, session=session):
-                    raise ValueError("enroll an empty queue; existing items require explicit import")
-                self._scope.insert_one({"_id": self.queue, "format": 1}, session=session)
+                    raise ValueError(
+                        "enroll an empty queue; existing items require explicit import"
+                    )
+                self._work.insert_one(
+                    {"_id": _AUTHORITY, "format": 1, "mode": "recovery"}, session=session
+                )
 
     @contextmanager
     def _transaction(self):
-        with self.adapter._client.start_session() as session:
+        with self.adapter._client.start_session(causal_consistency=False) as session:
             session.start_transaction(
                 read_concern=ReadConcern("snapshot"),
                 write_concern=WriteConcern("majority"),
@@ -148,11 +158,7 @@ class MongoRecoveryQueue:
                     sleep(0.01 * (2**attempt))
 
     def _server_now(self, session):
-        if self._scope.find_one({"_id": self.queue}, session=session) is None:
-            raise ClaimRejected("recovery queue is not enrolled")
-        # The primary supplies localTime on MongoDB and DocumentDB; this avoids
-        # aggregation variables and update-pipeline operators unsupported by DocDB.
-        value = self.adapter._client.admin.command("hello").get("localTime")
+        value = self.adapter._client.admin.command(self._clock_command).get("localTime")
         if not isinstance(value, datetime):
             raise NotImplementedError("Mongo primary hello must provide server localTime")
         return self._as_utc(value)
@@ -172,7 +178,7 @@ class MongoRecoveryQueue:
         if len(encoded.encode()) > 256 * 1024 or json.loads(encoded) != payload:
             raise ValueError("input must round-trip as JSON and fit within 256 KiB")
         decoded = json.loads(encoded)
-        if validate is not None and validate(decoded) is not True:
+        if validate is not None and validate(json.loads(encoded)) is not True:
             raise ValueError("input rejected by schema validator")
         schema_digest = payload_fingerprint(decoded)
         return self._submit_transaction(operation, decoded, schema_id, schema_digest, provenance)
@@ -300,16 +306,16 @@ class MongoRecoveryQueue:
                 {"$set": {"claim_deadline": now + timedelta(seconds=lease_seconds)}},
                 session=session,
             )
-            if changed.modified_count != 1:
+            if changed.matched_count != 1 or self._as_utc(
+                doc["claim_deadline"]
+            ) <= self._server_now(session):
                 raise ClaimRejected("claim changed or expired")
 
     def _finish(self, session, item, epoch, outcome, resolved=False, claim=None):
         if not isinstance(outcome, Outcome):
             raise ValueError("typed outcome required")
         now = self._server_now(session)
-        current = self._work.find_one(
-            {"item_id": item, "queue_name": self.queue}, session=session
-        )
+        current = self._work.find_one({"item_id": item, "queue_name": self.queue}, session=session)
         if current is None or current.get("claim_epoch", 0) != epoch:
             raise ClaimRejected("claim changed or expired during completion")
         query = {"item_id": item, "queue_name": self.queue, "claim_epoch": epoch}
@@ -319,7 +325,9 @@ class MongoRecoveryQueue:
                 raise ClaimRejected("claim changed or expired during completion")
             if deadline is None or self._as_utc(deadline) <= now:
                 raise ClaimRejected("claim changed or expired during completion")
-            query.update({"state": "RESERVED", "claim_owner": claim.owner_id, "claim_deadline": deadline})
+            query.update(
+                {"state": "RESERVED", "claim_owner": claim.owner_id, "claim_deadline": deadline}
+            )
         elif resolved:
             deadline = current.get("claim_deadline")
             if current.get("state") == "RESERVED" and (
@@ -356,7 +364,9 @@ class MongoRecoveryQueue:
             },
             session=session,
         )
-        if changed.modified_count != 1:
+        if changed.modified_count != 1 or (
+            claim and self._as_utc(current["claim_deadline"]) <= self._server_now(session)
+        ):
             raise ClaimRejected("claim changed or expired during completion")
 
     @_retry_transaction_conflicts
@@ -377,14 +387,15 @@ class MongoRecoveryQueue:
                 c["epoch"]: c["owner"]
                 for c in self._claims.find({"item": op["item"]}, session=session)
                 .sort("epoch", 1)
-                .limit(101)
-                .batch_size(100)
+                .limit(-101)
             }
             if len(claims) > 100:
                 raise ValueError("history exceeds the bounded 100-attempt recovery limit")
-            rows = self._results.find({"item": op["item"]}, session=session).sort(
-                [("epoch", 1), ("resolved", 1)]
-            ).limit(201).batch_size(100)
+            rows = (
+                self._results.find({"item": op["item"]}, session=session)
+                .sort([("epoch", 1), ("resolved", 1)])
+                .limit(-201)
+            )
             history = tuple(
                 AttemptResult(
                     r["epoch"],
@@ -419,79 +430,34 @@ class MongoRecoveryQueue:
         result = results[0] if results else None
         delivery = self._outbox.find_one({"item": op["item"], "epoch": epoch}, session=session)
         attempts = self._claims.count_documents({"item": op["item"]}, session=session)
-        oldpub = self._outbox.count_documents(
-            {"item": op["item"], "epoch": {"$lt": epoch}}, session=session
+        pending = w["state"] == "PENDING"
+        superseded = self._outbox.count_documents(
+            {"item": op["item"], "epoch": {"$lte" if pending else "$lt": epoch}}, session=session
         )
-        now = self._server_now(session)
-        state = w["state"]
-        outcome = self._outcome(result) if result else None
+        result = None if pending else result
+        delivery = {} if pending or delivery is None else delivery
         deadline = w.get("claim_deadline")
-        if deadline is not None:
-            deadline = self._as_utc(deadline)
-        created_at = self._as_utc(op["created_at"])
-        if state == "PENDING":
-            action, reason = "queued", "await_claim"
-        elif state == "RESERVED":
-            expired = deadline is None or deadline <= now
-            action, reason = (
-                ("reconcile_effect", "expired_lease") if expired else ("active", "current_lease")
-            )
-            if (
-                deadline is not None
-                and expired
-                and now < deadline + timedelta(seconds=self.policy.abandonment_grace_seconds)
-            ):
-                action, reason = "wait", "abandonment_grace"
-        elif outcome is None:
-            action, reason = "review", "missing_result"
-        elif outcome.effect == "unknown":
-            action, reason = "reconcile_effect", "unknown_effect"
-        elif outcome.category in ("application", "infrastructure") and outcome.effect in (
-            "failed",
-            "not_attempted",
-        ):
-            result_at = self._as_utc(result["at"])
-            if (
-                epoch >= self.policy.max_attempts
-                or (now - created_at).total_seconds() > self.policy.max_age_seconds
-            ):
-                action, reason = "review", "retry_budget"
-            elif outcome.stage not in self.policy.stages:
-                action, reason = "review", "retry_stage"
-            elif now < result_at + timedelta(seconds=self.policy.delay_seconds):
-                action, reason = "wait", "retry_not_before"
-            else:
-                action, reason = "retry", "verified_failure"
-        elif outcome.category != "success":
-            action, reason = "review", outcome.category
-        elif not delivery:
-            action, reason = "publish", "missing_projection"
-        elif delivery.get("ack") is None:
-            action, reason = (
-                "deliver",
-                "delivery_failed" if delivery.get("failures") else "await_ack",
-            )
-        else:
-            action, reason = "none", "acknowledged"
-        return Plan(
-            1,
+        row = dict(
+            op, **{k: (result or {}).get(k) for k in ("category", "stage", "effect", "digest")}
+        )
+        row.update(
+            state="IN_PROGRESS" if w["state"] == "RESERVED" else w["state"],
+            claim_epoch=epoch,
+            attempts=attempts,
+            superseded=superseded,
+            delivery=delivery.get("delivery"),
+            ack=delivery.get("ack"),
+            failures=delivery.get("failures", 0),
+            claim_deadline_ms=int(self._as_utc(deadline).timestamp() * 1000) if deadline else None,
+            created_ms=int(self._as_utc(op["created_at"]).timestamp() * 1000),
+            at_ms=int(self._as_utc(result["at"]).timestamp() * 1000) if result else None,
+        )
+        return _plan_from_row(
             self.queue,
             operation,
-            op["item"],
-            epoch,
-            attempts,
-            op["schema_id"],
-            op["input_digest"],
-            op.get("provenance"),
-            state,
-            int(deadline.timestamp() * 1000) if deadline else None,
-            outcome,
-            delivery is not None,
-            bool(delivery and delivery.get("ack")),
-            delivery.get("failures", 0) if delivery else 0,
-            oldpub,
-            action,
-            reason,
+            row,
+            self.policy,
+            int(self._server_now(session).timestamp() * 1000),
         )
 
     @_retry_transaction_conflicts
@@ -576,6 +542,7 @@ class MongoRecoveryQueue:
             current = self._plan(session, plan.operation)
             if current != plan and not (
                 current.published
+                and current.version == plan.version
                 and current.queue == plan.queue
                 and current.item == plan.item
                 and current.sequence == plan.sequence
@@ -661,8 +628,7 @@ class MongoRecoveryQueue:
                     session=session,
                 )
                 .sort("delivery", 1)
-                .limit(limit)
-                .batch_size(limit)
+                .limit(-limit)
             ]
 
     def _delivery(self, session, delivery):
@@ -714,67 +680,20 @@ class MongoRecoveryQueue:
     def page(self, *, after="", limit=100):
         with self._transaction() as session:
             _bounded(limit, 1, 100)
-            return tuple(
-                self._plan(session, o["operation"])
-                for o in self._ops.find(
-                    {"queue": self.queue, "operation": {"$gt": after}},
-                    {"operation": 1},
-                    session=session,
-                )
-                .sort("operation", 1)
-                .limit(limit)
-                .batch_size(limit)
+            return self._page(session, after, limit)
+
+    def _page(self, session, after, limit):
+        return tuple(
+            self._plan(session, o["operation"])
+            for o in self._ops.find(
+                {"queue": self.queue, "operation": {"$gt": after}},
+                {"operation": 1},
+                session=session,
             )
+            .sort("operation", 1)
+            .limit(-limit)
+        )
 
     def reconcile(self, expected: Sequence[str], *, minimum_success=0):
-        if isinstance(expected, str | bytes) or len(expected) > 100:
-            raise ValueError("bounded expected identity sequence required")
-        _bounded(minimum_success, 0, 100)
-        keys = [
-            k
-            for k in expected
-            if isinstance(k, str)
-            and len(k) <= 96
-            and k.isascii()
-            and all(c.isalnum() or c in "_-" for c in k)
-            and k
-        ]
-        distinct = set(keys)
         with self._transaction() as session:
-            records = tuple(
-                self._plan(session, o["operation"])
-                for o in self._ops.find({"queue": self.queue}, {"operation": 1}, session=session)
-                .sort("operation", 1)
-                .limit(101)
-                .batch_size(100)
-            )
-        if len(records) > 100:
-            raise ValueError("batch exceeds accounting limit; use dedicated bounded batch queues")
-        actual = {p.operation for p in records}
-        matching = [p for p in records if p.operation in distinct]
-        terminal = [p for p in matching if p.outcome and p.state in ("COMPLETED", "FAILED")]
-        success = sum(p.outcome.category == "success" for p in terminal if p.outcome)
-        published = sum(p.published for p in terminal)
-        duplicates = len(keys) - len(distinct)
-        malformed = len(expected) - len(keys)
-        complete = (
-            not duplicates and not malformed and distinct == actual and published == len(distinct)
-        )
-        return Accounting(
-            complete,
-            success >= minimum_success,
-            len(distinct),
-            len(terminal),
-            success,
-            published,
-            sum(p.acknowledged for p in terminal),
-            duplicates,
-            malformed,
-            tuple(sorted(distinct - actual)),
-            tuple(sorted(actual - distinct)),
-            tuple(sorted(distinct - {p.operation for p in terminal})),
-            tuple(p.operation for p in terminal if not p.published),
-            tuple(p.operation for p in matching if p.reason == "expired_lease"),
-            records,
-            tuple(sorted(Counter(p.attempts for p in matching).items())),
-        )
+            return _account_batch(expected, minimum_success, lambda: self._page(session, "", 101))
