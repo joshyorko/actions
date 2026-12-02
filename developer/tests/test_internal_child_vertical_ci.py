@@ -60,8 +60,28 @@ def test_source_bound_core_version_excludes_published_release():
     exact = SpecifierSet("==" + version)
     assert Version(version) in exact
     assert Version("1.1.1") not in exact
+    assert version == "1.1.1a" + str(int(candidate_hash, 16))
     with pytest.raises(ValueError, match="SHA-256"):
         module._source_bound_test_version("1.1.1", "not-a-digest")
+
+
+def test_generated_exact_pin_passes_compiler_and_rejects_published_version():
+    module = _preparation_module()
+    candidate_hash = "0123456789abcdef" + "0" * 48
+    version = module._source_bound_test_version("1.1.1", candidate_hash)
+    manifest = (
+        "name: actions340-real-vertical-action\n"
+        "description: Actions 340 real child vertical Action\n"
+        "dependencies:\n"
+        "  conda-forge:\n"
+        "    - python=3.12.15\n"
+        "    - pip=24\n"
+        "  pypi:\n"
+        f"    - actions-core={version}\n"
+    ).encode()
+    module._validate_action_manifest(manifest, version)
+    with pytest.raises(ValueError, match="exactly pin"):
+        module._validate_action_manifest(manifest, "1.1.1")
 
 
 def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):

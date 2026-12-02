@@ -656,20 +656,19 @@ SHA-256, then verify that exact wheel through the worker's `direct_url.json`;
 keep its result distinct from a test of the unchanged manifest against the
 published wheel.
 
-The installed-child RCC vertical also builds a source-bound Core test wheel
-with a PEP 440 local version derived from the candidate wheel SHA-256. The
-exact local version prevents an already-published wheel with the base version
-from satisfying the worker pin; tests must confirm both exact-specifier
-acceptance and rejection of the published base version. Keep the candidate's
-package bytes and RECORD rows unchanged when assigning this test version, and
-bind the candidate and test-wheel digests to the same source commit/tree. RCC
-selects cached wheels by their canonical distribution filename, so the
-source-bound wheel in the task-owned cache and the separately staged copy must
-retain the generated wheel basename. When the copy lives in a different
-directory from the build output, verify it as a regular non-symlink file by
-digest rather than requiring path equality. These checks are a preparation
-gate; only the installed-child RCC run proves acquisition and installed RECORD
-compatibility.
+The installed-child RCC vertical builds a source-bound Core test wheel with a
+PEP 440 prerelease number derived from the full candidate wheel SHA-256. Use
+this numeric suffix because the production package compiler accepts exact
+numeric and prerelease pins but rejects PEP 440 local labels; keep that
+production policy unchanged. Test the generated `package.yaml` syntax through
+the real compiler and confirm the published base version does not satisfy its
+exact pin. Keep candidate package bytes and RECORD rows unchanged, and bind
+candidate and test-wheel digests to the same source commit/tree. RCC selects
+cached wheels by canonical distribution filename, so the cached wheel and
+separately staged copy must retain the generated basename. If the copy is in a
+different directory, verify it as a regular non-symlink file by digest rather
+than requiring path equality. Preparation checks do not prove RCC acquisition
+or installed RECORD compatibility; only the installed-child RCC run does.
 
 Frozen integration fixtures that synchronize packages with `package.yaml` may
 need a cold RCC-managed environment before the server emits its ready-port

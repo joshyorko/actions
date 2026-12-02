@@ -12,7 +12,7 @@ Example, after setting ACTIONS_INTERNAL_CHILD_PREPARE_RCC=1::
     python developer/tests/prepare_internal_child_real_vertical_rcc.py \\
       --rcc /path/to/pinned/rcc \\
       --core-wheel /path/to/actions_core-1.1.0a8-py3-none-any.whl \\
-      --test-core-wheel /path/to/actions_core-1.1.0a8+ci.candidate0123456789abcdef-py3-none-any.whl \\
+      --test-core-wheel /path/to/actions_core-1.1.0a8a123456789-py3-none-any.whl \\
       --action-manifest /path/to/action-package.yaml \\
       --robot-manifest /path/to/robot-package.yaml \\
       --output-dir /path/to/new/private/preparation \\
@@ -200,7 +200,12 @@ def _source_bound_test_version(candidate_version: str, candidate_hash: str) -> s
         raise ValueError("candidate Core version is invalid")
     if "+" in candidate_version:
         raise ValueError("release candidate version already has a local label")
-    return candidate_version + "+ci.candidate" + candidate_hash[:16]
+    # Stay within the production compiler's exact dependency grammar while
+    # binding the test version deterministically to all candidate wheel bytes.
+    from packaging.version import Version
+
+    release = ".".join(str(part) for part in Version(candidate_version).release)
+    return release + "a" + str(int(candidate_hash, 16))
 
 
 def _verify_staged_test_wheel(

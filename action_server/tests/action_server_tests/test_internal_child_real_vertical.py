@@ -168,6 +168,14 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
     candidate_version, _ = _wheel_identity(core_wheel)
     test_version, _ = _wheel_identity(test_core_wheel)
+    from packaging.version import Version
+
+    release = ".".join(
+        str(part) for part in Version(candidate_version).release
+    )
+    expected_test_version = (
+        release + "a" + str(int(expected_hashes[_CORE_WHEEL], 16))
+    )
     if (
         provenance.get("schema") != "actions340-source-bound-core-test-wheel/v1"
         or provenance.get("sourceCommit") != values[_SOURCE_COMMIT]
@@ -180,8 +188,7 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         != expected_hashes[_TEST_CORE_WHEEL]
         or provenance.get("candidateCoreVersion") != candidate_version
         or provenance.get("testCoreVersion") != test_version
-        or test_version
-        != candidate_version + "+ci.candidate" + expected_hashes[_CORE_WHEEL][:16]
+        or test_version != expected_test_version
     ):
         pytest.fail("source-bound Core test wheel identity does not match the candidate")
     _verify_test_core_payload(core_wheel, test_core_wheel)
@@ -438,14 +445,16 @@ def _verify_core_wheel_matches_source(core_wheel: Path) -> None:
     except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
         pytest.fail(f"candidate Core wheel metadata is unreadable: {exc}")
     wheel_version = re.search(r"(?mi)^Version: ([^\r\n]+)\s*$", metadata)
+    from packaging.version import Version
+
+    project_release = ".".join(
+        str(part) for part in Version(project["tool"]["poetry"]["version"]).release
+    )
     if (
         wheel_version is None
-        or not wheel_version.group(1).startswith(
-            project["tool"]["poetry"]["version"] + "+ci.candidate"
-        )
         or not re.fullmatch(
-            re.escape(project["tool"]["poetry"]["version"])
-            + r"\+ci\.candidate[0-9a-f]{16}",
+            re.escape(project_release)
+            + r"a[0-9]+",
             wheel_version.group(1),
         )
     ):
