@@ -2270,6 +2270,10 @@ Action Server's `invoke lint` also runs Ruff check, Ruff format, and isort for
 imports nested inside test functions as well as module-level imports. When a
 test edit only reorders imports, use this package gate and verify the route or
 contract assertions remain unchanged.
+To reproduce a hosted Runtime formatting failure, run the locked formatter
+from `action_server/` with `poetry run ruff format --diff --config
+../devutils/ruff.toml <reported-file>`. It can reproduce a Windows formatting
+failure on Linux before another hosted run.
 
 For `devutils`, regenerate from that package directory with
 `uvx --from poetry==2.1.1 poetry lock --no-interaction`, then run
