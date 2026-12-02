@@ -1,7 +1,7 @@
 {
-  "purpose": "Preserve all-platform Runtime1.1.2 copy2",
-  "source_run_id": 45992753922,
-  "source_sha": "3cca79381da545132aa948c39e5bf066a740bd26",
-  "version": "1.1.2",
-  "manifest_sha256": "3c679f030180cb4a3b29d452580cfc88afbe72e1298ede1dfb505b3e2d59913a"
+  "purpose": "Preserve all-platform Runtime 1.2.0 copy 1",
+  "source_run_id": 46809967235,
+  "source_sha": "9ac8bc591422e12a3a6e583cbac07a12b09e387a",
+  "version": "1.2.0",
+  "manifest_sha256": "a744eace0b7088df0ef593bd7490f1eef5fe102c749f917ac32b9a79d745a94f"
 }
