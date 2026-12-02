@@ -1976,3 +1976,10 @@ Within the enrolled scope, ordinary SDK mutations are rejected. The reviewed ret
 and result writes use the same canonical PostgreSQL item and claim epoch. Use
 `test_postgres_recovery.py` with the owned PostgreSQL fixture for migration,
 rollback and contention checks.
+
+The direct fixture installs a wheel whose Python members match the checkout,
+checks package aliases, and runs the standalone example outside the repository.
+Its portable lifecycle matrix includes SQLite, PostgreSQL, a MongoDB replica set
+and Redis AOF. Read the per-suite JUnit results, wheel hash, and cleanup receipt.
+A native DocumentDB dogfood run also needs engine-specific failover and restore
+evidence from the [owner-run acceptance procedure](../../work-items/docs/recovery.md#owner-run-native-acceptance).

@@ -92,3 +92,41 @@ against the current primary, and check retry settings against the chosen engine
 version. Record the driver's response to primary failover during commit, then
 read back the operation, epoch and receipt by stable identity before retrying.
 [AWS functional differences](https://docs.aws.amazon.com/documentdb/latest/developerguide/functional-differences.html)
+
+#### Owner-run native acceptance
+
+Use a disposable native cluster in an isolated test account only after its owner
+authorizes the cluster, costs, backups and failover. Record the candidate wheel
+SHA-256, engine patch level, topology and PyMongo version. Keep the connection
+string, credentials and customer data out of receipts. The direct MongoDB and
+Floci gates run locally and do not perform this procedure.
+
+1. Use TLS certificate validation with the current AWS CA, the cluster writer
+   endpoint, primary read preference and the connection settings documented for
+   that engine. Check the exact retryable-write and session options. Limit the
+   test principal to a fresh synthetic database and its required collections.
+2. With older writers stopped, create a backup, initialize indexes sequentially
+   and enroll an empty queue. Attempt enrollment on a separate populated queue.
+   Verify rejection preserves its items. Try the old client against a copy to
+   establish its actual migration boundary.
+3. Exercise the shared lifecycle in `test_recovery_conformance.py`: two clients
+   compete for one operation, crash at reservation and effect boundaries, reject
+   the old fence, resolve only against a confirmed receipt, then publish, lose
+   the delivery acknowledgment and replay. Confirm one accepted external effect,
+   one downstream identity per epoch and both original and resolved history.
+4. Compare at least 111 distinct identities with an immutable sorted manifest
+   across multiple pages. Include a duplicate crossing a page boundary, a
+   missing key, an unexpected key and an all-failed batch. Apply reviewed repair,
+   recheck accounting and verify that a changed plan rejects the mutation.
+5. During an owner-controlled primary failover, interrupt a commit and separately
+   a delivery acknowledgment. Reconnect through the writer endpoint and read
+   back the immutable operation, replay and delivery identities. Keep ambiguous
+   effects in review. Record elapsed transaction time, command errors and
+   recovered counts. A server version, successful ping or replica-set simulation
+   alone cannot qualify these behaviors.
+6. Quiesce the synthetic writers. Preserve the post-run ledger and acknowledged
+   downstream IDs, restore the backup to a separate test database, and reconcile
+   the interval before resuming. Remove only the named disposable resources.
+   Record which cells passed, failed or were untested for that engine version.
+
+[AWS connection and failover guidance](https://docs.aws.amazon.com/documentdb/latest/developerguide/failover.html)
