@@ -2155,6 +2155,16 @@ paths:
               schema: {}
           description: Successful Response
       summary: Resolve
+  /api/managed-work-items/v1/decisions/status:
+    get:
+      operationId: availability_api_managed_work_items_v1_decisions_status_get
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+          description: Successful Response
+      summary: Availability
   /api/managed-work-items/v1/decisions/{receipt_id}:
     get:
       operationId: read_api_managed_work_items_v1_decisions__receipt_id__get

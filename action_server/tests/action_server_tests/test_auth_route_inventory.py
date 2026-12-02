@@ -75,6 +75,7 @@ def _route_policy(shutdown_enabled: bool) -> dict[_RouteIdentity, str]:
         _identity("APIRoute", "/api/managed-work-items/v1/operations", "POST"),
         _identity("APIRoute", "/api/managed-work-items/v1/decisions/evaluate", "POST"),
         _identity("APIRoute", "/api/managed-work-items/v1/decisions/resolve", "POST"),
+        _identity("APIRoute", "/api/managed-work-items/v1/decisions/status", "GET"),
         _identity(
             "APIRoute", "/api/managed-work-items/v1/decisions/{receipt_id}", "GET"
         ),

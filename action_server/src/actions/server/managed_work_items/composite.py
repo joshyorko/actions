@@ -1,4 +1,5 @@
 """Route immutable generic queue policies and reviewed queues on one SQL authority."""
+
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +15,9 @@ from .contracts import (
     Capabilities,
     Command,
     ManagedCaller,
+    Permission,
     QueuePage,
+    QueueRef,
     Queues,
     QueueView,
 )
@@ -113,6 +116,16 @@ class CompositeManagedWorkItemsService:
             raise ManagedError("storage_unavailable")
         return services
 
+    def generic_queue(
+        self, caller: ManagedCaller, queue: QueueRef
+    ) -> GenericManagedWorkItemsService:
+        """Resolve an exact visible generic queue using the managed catalog."""
+        self.reviewed._require_workspace(caller, queue.workspace_id, Permission.READ)
+        service = self._services(caller, queue.workspace_id).get(queue)
+        if service is None:
+            raise ManagedError("forbidden")
+        return service
+
     def capabilities(
         self, caller: ManagedCaller, workspace_id: WorkspaceId
     ) -> Capabilities:
@@ -149,8 +162,6 @@ class CompositeManagedWorkItemsService:
             )
             # Workspace READ is mandatory for discovery; each delegate separately
             # rechecks operation-specific grants and retained admission on replay.
-            from .contracts import Permission
-
             self.reviewed._require_workspace(caller, workspace, Permission.READ)
             services = self._services(caller, workspace)
             if not isinstance(command, Queues):

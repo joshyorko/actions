@@ -476,9 +476,12 @@ class NativeServer:
         env: dict[str, str],
         key: str,
         timeout: float,
+        *,
+        db_filename: str = "native-acceptance.db",
     ):
         self.binary, self.project, self.data = binary, project, data
         self.env, self.key, self.timeout = env, key, timeout
+        self.db_filename = db_filename
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
@@ -516,7 +519,7 @@ class NativeServer:
             "--datadir",
             str(self.data),
             "--db-file",
-            "native-acceptance.db",
+            self.db_filename,
             "--actions-sync=false",
             "--min-processes=0",
             "--max-processes=1",

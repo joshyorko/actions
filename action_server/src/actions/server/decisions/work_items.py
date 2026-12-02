@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from dataclasses import dataclass
 from typing import Literal
 from uuid import uuid4
 
@@ -16,10 +17,12 @@ from actions.server.data_queries.review import ReviewBinding
 from actions.server.deployments.ids import CapabilityRef, RuntimePlanRef, WorkspaceId
 from actions.server.foundry.models import FoundryAudit, FoundryRequest
 from actions.server.managed_work_items.api import ManagedError
+from actions.server.managed_work_items.composite import CompositeManagedWorkItemsService
 from actions.server.managed_work_items.contracts import (
     ClaimRef,
     ManagedCaller,
     Permission,
+    QueueRef,
 )
 from actions.server.managed_work_items.sql_service import SQLManagedWorkItemsService
 from actions.server.run_outputs.service import (
@@ -32,9 +35,10 @@ from actions.server.run_outputs.service import (
     _update,
 )
 
+from .binding import Binding, Provider, scope_key
 from .models import DecisionInput, Digest, ProviderResult, Question, Value
-from .openai import ProviderFailure
-from .service import Binding, DecisionService, Provider
+from .openai import PROVIDER_DIAGNOSTICS, ProviderFailure
+from .projection import EvidenceProjection
 
 
 def _digest(value) -> str:
@@ -48,10 +52,35 @@ class ClaimedEvaluation(Value):
     delivery_key: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
+class ManagedInputSource(Value):
+    kind: Literal["managed_input"]
+    evidence_digest: Digest
+    projection_revision: Digest
+    configuration_digest: Digest
+
+
+@dataclass(frozen=True)
+class ManagedBinding:
+    queue: QueueRef
+    binding: Binding
+    provider: Provider
+    questions: tuple[Question, ...]
+    projection: EvidenceProjection
+    configuration_digest: str
+
+
+@dataclass(frozen=True)
+class ManagedEvidence:
+    source: ManagedInputSource
+    text: str
+    capability: CapabilityRef
+    runtime_plan: RuntimePlanRef
+
+
 class ClaimedReceipt(Value):
-    schema_version: Literal[
+    schema_version: Literal["actions.claimed-decision/v1"] = (
         "actions.claimed-decision/v1"
-    ] = "actions.claimed-decision/v1"
+    )
     receipt_id: str
     actor_id: str
     claim: ClaimRef
@@ -59,7 +88,7 @@ class ClaimedReceipt(Value):
     payload_digest: Digest
     question_schema_digest: Digest
     source_digest: Digest
-    source: ReviewBinding
+    source: ReviewBinding | ManagedInputSource
     source_capability: CapabilityRef
     source_runtime_plan: RuntimePlanRef
     policy_revision: Digest
@@ -72,9 +101,9 @@ class ClaimedReceipt(Value):
 
 
 class DecisionResolution(Value):
-    schema_version: Literal[
+    schema_version: Literal["actions.decision-resolution/v1"] = (
         "actions.decision-resolution/v1"
-    ] = "actions.decision-resolution/v1"
+    )
     receipt_id: str
     input_digest: Digest
     decision: Literal["approve", "reject"]
@@ -84,9 +113,9 @@ class DecisionResolution(Value):
 
 
 class ClaimedDecisionStatus(Value):
-    schema_version: Literal[
+    schema_version: Literal["actions.claimed-decision-status/v1"] = (
         "actions.claimed-decision-status/v1"
-    ] = "actions.claimed-decision-status/v1"
+    )
     receipt: ClaimedReceipt
     resolution: DecisionResolution | None = None
     claim_current: bool
@@ -101,12 +130,36 @@ class ClaimedDecisionService:
 
     def __init__(
         self,
-        managed: SQLManagedWorkItemsService,
+        managed: SQLManagedWorkItemsService | CompositeManagedWorkItemsService,
         bindings: dict[str, tuple[Binding, Provider]],
+        *,
+        generic: ManagedBinding | None = None,
     ):
-        self.managed = managed
+        self.managed = (
+            managed.reviewed
+            if isinstance(managed, CompositeManagedWorkItemsService)
+            else managed
+        )
+        self.composite = (
+            managed if isinstance(managed, CompositeManagedWorkItemsService) else None
+        )
         self.db = managed.db
         self.bindings = dict(bindings)
+        self.generic = generic
+
+    def availability(self, caller: ManagedCaller) -> dict:
+        if self.generic is None or self.composite is None:
+            return {}
+        queue = self.generic.queue
+        with self.db.connect(), _transaction(self.db):
+            self.composite.generic_queue(caller, queue)
+            self._verify_provider(self.generic.binding, self.generic.provider)
+        return {
+            "workspace_id": str(queue.workspace_id.root),
+            "queue": queue.model_dump(mode="json"),
+            "provider_revision": self.generic.binding.provider_revision,
+            "policy_revision": self.generic.binding.policy_revision,
+        }
 
     def _context(
         self,
@@ -121,6 +174,10 @@ class ClaimedDecisionService:
         claim = ClaimRef.model_validate(claim)
         queue = claim.queue
         self.managed._lock_workspace_for_mutation(queue.workspace_id)
+        if self.generic is not None and queue == self.generic.queue:
+            return self._generic_context(
+                caller, claim, permission, require_live=require_live
+            )
         for grant in {Permission.READ, permission}:
             self.managed._require_workspace(caller, queue.workspace_id, grant)
             self.managed._require_queue(caller, queue, grant)
@@ -141,10 +198,20 @@ class ClaimedDecisionService:
                 permission, "read"
             ),
         )
-        configured = self.bindings.get(DecisionService.scope_key(scope))
+        configured = self.bindings.get(scope_key(scope))
         if configured is None:
             raise ProviderFailure("provider_unavailable")
         config, provider = configured
+        self._verify_provider(config, provider)
+        context = {
+            "claim": claim.model_dump(mode="json"),
+            "payload_digest": payload_fingerprint(payload),
+            "source": proposal.binding.model_dump(mode="json"),
+        }
+        return context, scope, proposal, config, provider
+
+    @staticmethod
+    def _verify_provider(config: Binding, provider: Provider) -> None:
         if config.provider_revision != provider.identity:
             raise ProviderFailure("provider_revision_changed")
         declared_model = getattr(provider, "model", None)
@@ -153,14 +220,58 @@ class ClaimedDecisionService:
             declared_model = getattr(policy, "model", declared_model)
         if declared_model is not None and config.model != declared_model:
             raise ProviderFailure("model_revision_changed")
+
+    def _generic_context(self, caller, claim, permission, *, require_live):
+        if self.composite is None or self.generic is None:
+            raise ProviderFailure("provider_unavailable")
+        configured = self.generic
+        generic = self.composite.generic_queue(caller, claim.queue)
+        envelope = generic.authorized_input(
+            caller, claim, permission, require_live=require_live
+        )
+        self._verify_provider(configured.binding, configured.provider)
+        text = _canonical(
+            {
+                "source_kind": "managed_input",
+                "fields": configured.projection.project(envelope.inputs),
+            },
+            8192,
+        )
+        source = ManagedInputSource(
+            kind="managed_input",
+            evidence_digest="sha256:" + hashlib.sha256(text.encode()).hexdigest(),
+            projection_revision=configured.projection.revision,
+            configuration_digest=configured.configuration_digest,
+        )
         context = {
+            "actor": caller.actor.principal_id,
             "claim": claim.model_dump(mode="json"),
-            "payload_digest": payload_fingerprint(payload),
-            "source": proposal.binding.model_dump(mode="json"),
+            "payload_digest": envelope.input_digest,
+            "source": source.model_dump(mode="json"),
+            "snapshot": envelope.snapshot.model_dump(mode="json"),
         }
-        return context, scope, proposal, config, provider
+        return (
+            context,
+            None,
+            ManagedEvidence(
+                source,
+                text,
+                envelope.snapshot.capability,
+                envelope.snapshot.runtime_plan,
+            ),
+            configured.binding,
+            configured.provider,
+        )
 
     def _prepared(self, caller, command, context, scope, proposal):
+        if isinstance(proposal, ManagedEvidence):
+            if self.generic is None or command.questions != self.generic.questions:
+                raise ProviderFailure("question_schema_changed")
+            return DecisionInput(
+                evidence=proposal.text,
+                questions=command.questions,
+                policy_revision=command.policy_revision,
+            )
         # Only a bounded persisted named result slice enters model context.
         rows = self.managed.reviews.queries.page(
             caller.actor,
@@ -233,7 +344,7 @@ class ClaimedDecisionService:
                     self.db,
                     FoundryRequest(
                         delivery,
-                        scope.application.workspace_id,
+                        str(command.claim.queue.workspace_id.root),
                         caller.actor.principal_id,
                         "decisions/claimed-key/v1",
                         command.delivery_key,
@@ -252,7 +363,7 @@ class ClaimedDecisionService:
                 command.claim,
                 FoundryRequest(
                     identity,
-                    scope.application.workspace_id,
+                    str(command.claim.queue.workspace_id.root),
                     caller.actor.principal_id,
                     "decisions/claimed/v1",
                     command.delivery_key,
@@ -275,7 +386,12 @@ class ClaimedDecisionService:
             result.validate_input(request)
             if result.model != config.model:
                 raise ProviderFailure("model_revision_changed")
-        except Exception:
+        except Exception as exc:
+            code = (
+                str(exc)
+                if isinstance(exc, ProviderFailure) and str(exc) in PROVIDER_DIAGNOSTICS
+                else "provider_unavailable"
+            )
             with _transaction(self.db):
                 _update(
                     self.db,
@@ -285,7 +401,7 @@ class ClaimedDecisionService:
                         "result_json": _canonical(
                             {
                                 "status": "unavailable",
-                                "error_code": "provider_unavailable",
+                                "error_code": code,
                                 "retry": "disabled",
                                 "created_ms": _now(self.db),
                                 "claim": command.claim.model_dump(mode="json"),
@@ -294,7 +410,7 @@ class ClaimedDecisionService:
                         )
                     },
                 )
-            raise ProviderFailure("provider_unavailable") from None
+            raise ProviderFailure(code) from None
         with _transaction(self.db):
             (
                 current,
@@ -319,9 +435,17 @@ class ClaimedDecisionService:
                 or verified_provider is not provider
             ):
                 raise ManagedError("changed_input")
-            snapshot = self.managed._source_snapshot(
-                caller, command.claim.queue, current_proposal
-            )
+            if isinstance(current_proposal, ManagedEvidence):
+                source = current_proposal.source
+                capability = current_proposal.capability
+                runtime_plan = current_proposal.runtime_plan
+            else:
+                snapshot = self.managed._source_snapshot(
+                    caller, command.claim.queue, current_proposal
+                )
+                source = current_proposal.binding
+                capability = snapshot.capability
+                runtime_plan = snapshot.runtime_plan
             receipt = ClaimedReceipt(
                 receipt_id=identity,
                 actor_id=caller.actor.principal_id,
@@ -332,9 +456,9 @@ class ClaimedDecisionService:
                     [q.model_dump(mode="json") for q in request.questions]
                 ),
                 source_digest=_digest(context["source"]),
-                source=current_proposal.binding,
-                source_capability=snapshot.capability,
-                source_runtime_plan=snapshot.runtime_plan,
+                source=source,
+                source_capability=capability,
+                source_runtime_plan=runtime_plan,
                 policy_revision=config.policy_revision,
                 provider_revision=provider.identity,
                 created_ms=_now(self.db),
@@ -528,7 +652,7 @@ class ClaimedDecisionService:
                 receipt.claim,
                 FoundryRequest(
                     key,
-                    scope.application.workspace_id,
+                    str(command.claim.queue.workspace_id.root),
                     caller.actor.principal_id,
                     "decisions/claimed-resolution/v1",
                     receipt.receipt_id,

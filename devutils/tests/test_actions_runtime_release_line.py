@@ -140,6 +140,26 @@ def test_runtime_artifact_matrix_and_community_provenance_are_explicit():
     assert "release" in binary_workflow["jobs"]
 
 
+def test_binary_release_qualifies_installed_claimed_decisions_before_upload():
+    workflow = yaml.safe_load(BINARY_WORKFLOW)
+    build_steps = workflow["jobs"]["build"]["steps"]
+    qualification = next(
+        step
+        for step in build_steps
+        if step.get("name") == "Verify installed Claimed Decisions"
+    )
+    assert qualification["if"] == "runner.os == 'Linux'"
+    assert "scripts/verify_installed_decisions.py" in qualification["run"]
+    assert "--binary dist/final/action-server" in qualification["run"]
+    assert "--receipt output/installed-decisions.json" in qualification["run"]
+    upload = next(
+        step
+        for step in build_steps
+        if step.get("name") == "Upload artifact: action_server/dist/final/"
+    )
+    assert build_steps.index(qualification) < build_steps.index(upload)
+
+
 def test_native_runtime_release_uses_only_community_github_release_assets():
     recovery_path = WORKFLOWS / "actions_runtime_recovery.yml"
     recovery = recovery_path.read_text()

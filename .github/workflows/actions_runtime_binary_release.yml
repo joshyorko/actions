@@ -225,6 +225,18 @@ jobs:
         GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
       run: uv run --no-project --python ${{ matrix.python }} poetry run inv build-executable
         --go-wrapper
+    - name: Verify installed Claimed Decisions
+      if: runner.os == 'Linux'
+      timeout-minutes: 20
+      run: uv run --no-project --python ${{ matrix.python }} poetry run python scripts/verify_installed_decisions.py
+        --binary dist/final/action-server --source-sha "${{ github.sha }}" --receipt
+        output/installed-decisions.json
+    - name: 'Upload artifact: action_server/output/installed-decisions.json'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: installed-decisions-${{ matrix.os }}
+        path: action_server/output/installed-decisions.json
+      if: runner.os == 'Linux'
     - name: 'Upload artifact: action_server/dist/final/'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
