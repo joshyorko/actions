@@ -636,6 +636,20 @@ class RecoveryQueue:
             )
         )
 
+    @contextmanager
+    def accounting_snapshot(self):
+        """Yield a keyset reader on one SQLite read transaction for an unbounded batch."""
+        with self._transaction() as conn:
+            # Establish the read cut before yielding to the caller.
+            conn.execute(
+                "SELECT queue FROM recovery_scope_v1 WHERE queue=?", (self.queue,)
+            ).fetchone()
+
+            def read(*, after: str, limit: int) -> tuple[Plan, ...]:
+                return self._page(conn, after, _bounded(limit, 1, 100))
+
+            yield read
+
     def reconcile(self, expected: Sequence[str], *, minimum_success: int = 0) -> Accounting:
         """Compare a bounded batch in one read snapshot; refuse a truncated total."""
         if isinstance(expected, str | bytes) or len(expected) > 100:
@@ -646,7 +660,7 @@ class RecoveryQueue:
         with self._transaction() as conn:
             records = self._page(conn, "", 101)
         if len(records) > 100:
-            raise ValueError("batch exceeds accounting limit; use dedicated bounded batch queues")
+            raise ValueError("batch exceeds single-page accounting limit; use reconcile_page")
         actual = {p.operation for p in records}
         matching = [p for p in records if p.operation in distinct]
         terminal = [

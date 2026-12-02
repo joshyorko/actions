@@ -1941,3 +1941,9 @@ Cancellation, expiry or takeover never revives mutation authority: inference,
 replay-as-work and human resolution still require the live current fence. This
 preserves authorized diagnostics after cancellation without accepting a stale
 worker or rerunning inference.
+
+For recovery accounting above one page, keep the SQLite snapshot open while
+merging a sorted immutable manifest with the ledger. Resume against a durable
+cut only when its revision covers both sources. See the
+[operator procedure](../../work-items/docs/recovery.md#accounting-across-pages)
+and `work-items/tests/work_items_tests/test_reconciliation.py`.
