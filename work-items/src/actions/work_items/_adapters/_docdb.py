@@ -259,7 +259,7 @@ class DocumentDBAdapter(BaseAdapter):
     def _init_collections(self):
         """Initialize collections and indexes."""
         # Create indexes for input queue
-        coll = self._collection()
+        coll = self._db[f"{self.queue_name}_work_items"]
         coll.create_index([("item_id", ASCENDING)], unique=True)
         coll.create_index(
             [
@@ -270,7 +270,7 @@ class DocumentDBAdapter(BaseAdapter):
         )
 
         # Create indexes for output queue
-        output_coll = self._collection(queue=self.output_queue_name)
+        output_coll = self._db[f"{self.output_queue_name}_work_items"]
         output_coll.create_index([("item_id", ASCENDING)], unique=True)
         output_coll.create_index(
             [
@@ -286,6 +286,12 @@ class DocumentDBAdapter(BaseAdapter):
     def _collection(self, queue: str | None = None):
         """Get collection for queue with document post-processing."""
         queue_name = queue or self.queue_name
+        # Business recovery owns all lifecycle writes after explicit enrollment.
+        # The recovery SDK accesses the raw collection inside its transactions.
+        if self._db["recovery_scope_v1"].find_one({"_id": queue_name}):
+            from .._fencing import ClaimRejected
+
+            raise ClaimRejected("legacy queue access is disabled for an enrolled recovery queue")
         return _CollectionWrapper(self._db[f"{queue_name}_work_items"])
 
     @staticmethod
