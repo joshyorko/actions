@@ -2849,8 +2849,12 @@ schedule/trigger/run index names before parity is checked. The Action Server
 PyInstaller spec explicitly collects `uvicorn`, `fastapi`, `starlette`,
 `mcp`, `actions`, `actions_http`, `psycopg`, `psycopg_binary`,
 `sqlite3`, `psutil`, their native libraries, and repository-owned `rcc-*`
-package data. PostgreSQL scheduler predicates use `TRUE` so native boolean
-columns work in both backends. Exact schema snapshots and the v0-to-current migration test compare the
+package data. On macOS, add the pinned RCC asset to onedir collection after
+PyInstaller analysis. Analysis classifies Mach-O files as binaries and
+collection then re-signs them. Verify the official digest and executable mode
+in the assembled tree before wrapping it. PostgreSQL scheduler predicates use
+`TRUE` so native boolean columns work in both backends. Exact schema snapshots
+and the v0-to-current migration test compare the
 fresh current table/column/index set; formatting-only fixture changes must not
 weaken that expected schema. Static collection tests do not establish packaged
 runtime behavior: if the exact PyInstaller gate is blocked by host storage,

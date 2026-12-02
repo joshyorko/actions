@@ -103,6 +103,18 @@ logger.info(f"Onefile mode: {options.onefile}")
 logger.info(f"Output name: {options.name}")
 logger.info("=====================")
 
+macos_ondir_rcc = []
+if sys.platform == "darwin" and not options.onefile:
+    # Analysis reclassifies Mach-O data as binaries, which COLLECT then re-signs.
+    # The official RCC asset must retain its original signature and checksum.
+    macos_ondir_rcc = [
+        (os.path.join(destination, Path(source).name), source, "DATA")
+        for source, destination in rcc_datas
+    ]
+    action_server_datas = [
+        data for data in action_server_datas if data not in rcc_datas
+    ]
+
 logger.info("Starting main Analysis...")
 
 logger.info("Collecting action server submodules...")
@@ -211,8 +223,14 @@ if not options.onefile:
         exe,
         a.binaries,
         a.datas,
+        macos_ondir_rcc,
         strip=False,
         upx=True,
         upx_exclude=[],
         name=options.name,
     )
+    for destination, _source, _type in macos_ondir_rcc:
+        bundled_rcc = Path(coll.name, coll.contents_directory or "", destination)
+        verify_rcc(bundled_rcc, RCC_VERSION, rcc_asset)
+        if not os.access(bundled_rcc, os.X_OK):
+            raise RuntimeError(f"Bundled RCC is not executable: {bundled_rcc}")
