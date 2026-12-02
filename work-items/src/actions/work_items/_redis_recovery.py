@@ -110,8 +110,9 @@ class RedisRecoveryQueue:
             raise KeyError("operation missing")
         return json.loads(raw)
 
-    def _list(self) -> list[str]:
-        return [self.adapter._decode(x) for x in self.client.zrange(self.items_key, 0, -1)]
+    def _list(self, limit: int = 101) -> list[str]:
+        """Return at most one accounting page plus the overflow sentinel."""
+        return [self.adapter._decode(x) for x in self.client.zrange(self.items_key, 0, limit - 1)]
 
     def submit(self, operation: str, payload: JSONType, *, schema_id: str = "v1",
                validate: Callable[[JSONType], bool] | None = None,
@@ -153,7 +154,8 @@ class RedisRecoveryQueue:
             pipe.hset(self.ops_key, operation, self._encode(doc))
             pipe.zadd(self.items_key, {operation: 0})
             pipe.hset(self.adapter._key("payload", item_id=item), mapping={
-                "payload": encoded, "queue_name": self.queue, "state": "PENDING", "recovery": "v1"})
+                "payload": encoded, "queue_name": self.queue, "state": "PENDING",
+                "recovery": "v1", "operation": operation})
             pipe.hset(self.adapter._key("timestamps", item_id=item), "created_at", time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()))
             pipe.lpush(self.adapter._key("pending"), item)
             pipe.set(f"origin:{item}", self.queue)
@@ -199,15 +201,18 @@ class RedisRecoveryQueue:
 
     def _find_claim(self, claim: WorkItemClaim) -> dict:
         if not isinstance(claim, WorkItemClaim): raise ClaimRejected("typed claim required")
-        for op in self._list():
-            try: doc = self._get(op)
-            except KeyError: continue
-            if doc["item"] == claim.item_id:
-                if doc["sequence"] != claim.epoch or doc["owner"] != claim.owner_id or doc["state"] != State.IN_PROGRESS.value:
-                    raise ClaimRejected("claim superseded")
-                if doc["deadline_ms"] <= self._now_ms(): raise ClaimRejected("claim expired")
-                return doc
-        raise ClaimRejected("claim missing")
+        operation = self.client.hget(
+            self.adapter._key("payload", item_id=claim.item_id), "operation"
+        )
+        if operation is None:
+            raise ClaimRejected("claim missing")
+        doc = self._get(self.adapter._decode(operation))
+        if doc["item"] != claim.item_id:
+            raise ClaimRejected("claim index mismatch")
+        if doc["sequence"] != claim.epoch or doc["owner"] != claim.owner_id or doc["state"] != State.IN_PROGRESS.value:
+            raise ClaimRejected("claim superseded")
+        if doc["deadline_ms"] <= self._now_ms(): raise ClaimRejected("claim expired")
+        return doc
 
     def _claim_transition(self, claim: WorkItemClaim, old: dict, *, lease_seconds: int | None = None,
                           outcome: Outcome | None = None) -> None:
@@ -276,11 +281,16 @@ class RedisRecoveryQueue:
         for a in doc["attempts"]:
             if a["outcome"]:
                 results.append(AttemptResult(a["sequence"], a["resolved"], Outcome(**a["outcome"]), a["owner"]))
+            if a.get("resolution"):
+                results.append(AttemptResult(a["sequence"], True, Outcome(**a["resolution"]), a["owner"]))
         return tuple(results)
 
     def _plan(self, doc: dict) -> Plan:
         attempt = next((a for a in reversed(doc["attempts"]) if a["sequence"] == doc["sequence"]), None)
-        outcome = self._outcome(attempt["outcome"]) if attempt else None
+        outcome = (
+            self._outcome(attempt.get("resolution") or attempt["outcome"])
+            if attempt else None
+        )
         current_delivery = next((d for d in reversed(doc["deliveries"]) if d["sequence"] == doc["sequence"]), None)
         published = current_delivery is not None
         ack = current_delivery.get("ack") if current_delivery else None
@@ -339,9 +349,14 @@ class RedisRecoveryQueue:
         if plan.action != "reconcile_effect" or self.plan(plan.operation) != plan: raise ClaimRejected("current ambiguous or abandoned attempt required")
         evidence = probe(plan)
         if not isinstance(evidence, Evidence) or evidence.inactive is not True or not isinstance(evidence.outcome, Outcome) or evidence.outcome.effect == "unknown": raise ClaimRejected("final inactivity and conclusive effect evidence required")
-        old = self._check(plan); new = dict(old, ver=old["ver"] + 1)
+        old = self._check(plan)
+        # The attempt rows are nested mutable dictionaries; copy them before
+        # adding resolution evidence so the watched comparison uses the exact
+        # persisted snapshot.
+        new = json.loads(self._encode(old))
+        new["ver"] += 1
         attempt = next(a for a in new["attempts"] if a["sequence"] == plan.sequence)
-        attempt.update(outcome=evidence.outcome.__dict__, resolved=True, at_ms=self._now_ms())
+        attempt.update(resolution=evidence.outcome.__dict__, at_ms=self._now_ms())
         new["state"] = State.DONE.value if evidence.outcome.category == "success" else State.FAILED.value
         new["owner"] = None; new["deadline_ms"] = None
         self._replace_snapshot(plan, old, new)
@@ -476,7 +491,7 @@ class RedisRecoveryQueue:
             try: keys.append(_key(value))
             except ValueError: pass
         distinct = set(keys); records = self.page(limit=100)
-        if len(self._list()) > 100: raise ValueError("batch exceeds accounting limit; use dedicated bounded batch queues")
+        if len(self._list(101)) > 100: raise ValueError("batch exceeds accounting limit; use dedicated bounded batch queues")
         actual = {p.operation for p in records}; matching = [p for p in records if p.operation in distinct]
         terminal = [p for p in matching if p.outcome and p.state in (State.DONE.value, State.FAILED.value)]
         success = sum(p.outcome.category == "success" for p in terminal if p.outcome)

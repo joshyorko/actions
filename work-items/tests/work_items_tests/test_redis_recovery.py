@@ -158,3 +158,24 @@ def test_redis_recovery_retry_is_idempotent_and_history_survives_restart(redis_r
     assert recovery.history("retry_case")[0].outcome.category == "infrastructure"
     replacement.send_signal(signal.SIGTERM)
     replacement.wait(timeout=5)
+
+
+def test_redis_recovery_resolution_preserves_unknown_attempt_history(redis_recovery):
+    from actions.work_items.recovery import AttemptResult, Evidence
+
+    recovery, _, Outcome, *_ = redis_recovery
+    recovery.submit("ambiguous", {"synthetic": True})
+    claim = recovery.claim("ambiguous", str(uuid4()), lease_seconds=30)
+    unknown = Outcome("application", "execute", "unknown", DIGEST)
+    recovery.finish(claim, unknown)
+    plan = recovery.plan("ambiguous")
+    assert plan.action == "reconcile_effect"
+
+    resolved = Outcome("infrastructure", "execute", "not_attempted", DIGEST)
+    recovery.resolve(plan, lambda _: Evidence(inactive=True, outcome=resolved))
+
+    assert recovery.plan("ambiguous").outcome == resolved
+    assert recovery.history("ambiguous") == (
+        AttemptResult(claim.epoch, False, unknown, claim.owner_id),
+        AttemptResult(claim.epoch, True, resolved, claim.owner_id),
+    )

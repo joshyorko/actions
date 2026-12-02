@@ -352,16 +352,22 @@ class RedisAdapter(BaseAdapter):
             EmptyQueue: No pending work items available
             DatabaseTemporarilyUnavailable: Redis connection error (retried)
         """
-        self._reject_if_recovery_owned()
         LOGGER.debug("Reserving next input work item from queue: %s", self.queue_name)
 
         try:
-            # Atomic move: pending -> processing
-            item_id = self._client.rpoplpush(
+            # Gate the marker check and queue move in one Redis command. A plain
+            # exists() check can race recovery enrollment between check and move.
+            item_id = self._client.eval(
+                """if redis.call('EXISTS', KEYS[1]) == 1 then return '__recovery_owned__' end
+                   return redis.call('RPOPLPUSH', KEYS[2], KEYS[3])""",
+                3,
+                f"{self.queue_name}:recovery:authority",
                 self._key("pending"),
                 self._key("processing"),
             )
 
+            if item_id == b"__recovery_owned__":
+                raise RuntimeError("queue is owned by RedisRecoveryQueue")
             if item_id is None:
                 raise EmptyQueue(f"No work items in queue: {self.queue_name}")
 
