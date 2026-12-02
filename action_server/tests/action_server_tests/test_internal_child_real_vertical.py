@@ -160,9 +160,10 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         or staged_test_wheel.resolve(strict=True) == test_core_build_wheel
     ):
         pytest.fail("source-bound Core test wheel receipt is missing")
-    if hashlib.sha256(staged_test_wheel.read_bytes()).hexdigest() != expected_hashes[
-        _TEST_CORE_WHEEL
-    ]:
+    if (
+        hashlib.sha256(staged_test_wheel.read_bytes()).hexdigest()
+        != expected_hashes[_TEST_CORE_WHEEL]
+    ):
         pytest.fail("staged source-bound Core test wheel SHA-256 differs")
     test_core_wheel = staged_test_wheel.resolve(strict=True)
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
@@ -170,11 +171,9 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
     test_version, _ = _wheel_identity(test_core_wheel)
     from packaging.version import Version
 
-    release = ".".join(
-        str(part) for part in Version(candidate_version).release
-    )
-    expected_test_version = release + "." + str(
-        1 + int(expected_hashes[_CORE_WHEEL][:15], 16)
+    release = ".".join(str(part) for part in Version(candidate_version).release)
+    expected_test_version = (
+        release + "." + str(1 + int(expected_hashes[_CORE_WHEEL][:15], 16))
     )
     if (
         provenance.get("schema") != "actions340-source-bound-core-test-wheel/v1"
@@ -182,15 +181,15 @@ def _required_inputs() -> tuple[Path, Path, Path, str, Path, Path, str, Path, st
         or provenance.get("sourceTree") != values[_SOURCE_TREE]
         or not re.fullmatch(r"[0-9a-f]{40}", values[_SOURCE_COMMIT])
         or not re.fullmatch(r"[0-9a-f]{40}", values[_SOURCE_TREE])
-        or provenance.get("candidateCoreWheelSha256")
-        != expected_hashes[_CORE_WHEEL]
-        or provenance.get("testCoreWheelSha256")
-        != expected_hashes[_TEST_CORE_WHEEL]
+        or provenance.get("candidateCoreWheelSha256") != expected_hashes[_CORE_WHEEL]
+        or provenance.get("testCoreWheelSha256") != expected_hashes[_TEST_CORE_WHEEL]
         or provenance.get("candidateCoreVersion") != candidate_version
         or provenance.get("testCoreVersion") != test_version
         or test_version != expected_test_version
     ):
-        pytest.fail("source-bound Core test wheel identity does not match the candidate")
+        pytest.fail(
+            "source-bound Core test wheel identity does not match the candidate"
+        )
     _verify_test_core_payload(core_wheel, test_core_wheel)
     with zipfile.ZipFile(runtime_wheel) as archive:
         bundled_rcc = [
@@ -221,9 +220,7 @@ def _verify_test_core_payload(candidate_wheel: Path, test_wheel: Path) -> None:
             test_wheel
         ) as test:
             candidate_members = {
-                name
-                for name in candidate.namelist()
-                if name.startswith("actions/")
+                name for name in candidate.namelist() if name.startswith("actions/")
             }
             test_members = {
                 name for name in test.namelist() if name.startswith("actions/")
@@ -231,7 +228,9 @@ def _verify_test_core_payload(candidate_wheel: Path, test_wheel: Path) -> None:
             if candidate_members != test_members or any(
                 candidate.read(name) != test.read(name) for name in candidate_members
             ):
-                pytest.fail("source-bound Core test wheel changed candidate package bytes")
+                pytest.fail(
+                    "source-bound Core test wheel changed candidate package bytes"
+                )
     except (OSError, KeyError, zipfile.BadZipFile) as exc:
         pytest.fail(f"candidate Core wheel payload is unreadable: {exc}")
 
@@ -450,12 +449,9 @@ def _verify_core_wheel_matches_source(core_wheel: Path) -> None:
     project_release = ".".join(
         str(part) for part in Version(project["tool"]["poetry"]["version"]).release
     )
-    if (
-        wheel_version is None
-        or not re.fullmatch(
-            re.escape(project_release) + r"\.[0-9]+",
-            wheel_version.group(1),
-        )
+    if wheel_version is None or not re.fullmatch(
+        re.escape(project_release) + r"\.[0-9]+",
+        wheel_version.group(1),
     ):
         pytest.fail("candidate Core wheel version differs from current source project")
     members = (
@@ -511,11 +507,11 @@ def _action_source(
         "        record_hash = 'sha256=' + base64.urlsafe_b64encode(digest).decode().rstrip('=')\n"
         "        if len(content) != expected['size'] or digest.hex() != expected['sha256'] or rows.get(name) != (record_hash, str(len(content))) or record_hash != expected['record_hash']:\n"
         "            raise AssertionError(\n"
-        "                f\"installed Core differs for {name!r}: \"\n"
+        '                f"installed Core differs for {name!r}: "\n'
         "                f\"expected_size={expected['size']} actual_size={len(content)} \"\n"
         "                f\"expected_sha256={expected['sha256']} actual_sha256={digest.hex()} \"\n"
         "                f\"expected_record=({expected['record_hash']!r}, {str(expected['size'])!r}) \"\n"
-        "                f\"actual_record={rows.get(name)!r}\"\n"
+        '                f"actual_record={rows.get(name)!r}"\n'
         "            )\n"
         "    dist_info_prefix = next(name.rsplit('/', 1)[0] + '/' for name in EXPECTED_WHEEL_FILES if name.endswith('.dist-info/METADATA'))\n"
         "    allowed_generated = {dist_info_prefix + name for name in ('RECORD', 'INSTALLER', 'REQUESTED', 'direct_url.json')}\n"
