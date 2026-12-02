@@ -84,8 +84,9 @@ outside this build-common cleanup and remain unchanged:
 - `SEMA4AI_HOME` remains in the RCC test harness at
   `devutils/src/devutils/rcc.py:182,205`; `SEMA4AI_BUILD_TIER` occurs in the
   Action Server active-contract test fixture. Neither is a build dependency.
-- `SEMA4AI_ACTION_SERVER_POST_RUN_*` appears only in the historical guide
-  `action_server/docs/guides/13-post-run-script.md:7,22–28`; that guide says the
+- `SEMA4AI_ACTION_SERVER_POST_RUN_*` appears in the historical guide
+  `action_server/docs/guides/13-post-run-script.md:7,22–28` and changelog
+  entries at `action_server/docs/CHANGELOG.md:334–373`; the guide says the
   current Runtime has no post-run contract. The old RCC timeout name appears
   only in `action_server/docs/CHANGELOG.md:77`; current source uses
   `ACTIONS_RUNTIME_RCC_DOWNLOAD_TIMEOUT`. Preserve these historical records,
