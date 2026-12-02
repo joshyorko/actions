@@ -10,7 +10,7 @@ description: Use when implementing, reviewing, debugging, testing, releasing, or
 1. Read root `AGENTS.md` and `docs/skills/README.md` completely.
 2. Follow the RCC Doctor → Bootstrap → ToolkitTest onboarding sequence in `CONTRIBUTING.md`. RCC owns the outer toolchain; Poetry owns package dependencies and lockfiles. Do not bypass toolkit failures with host Poetry/pip installs.
 3. Inspect `git status --short --branch`, the affected package's `pyproject.toml`, tests, and package-local documentation before changing files.
-4. Read the relevant canonical guide. For Work Items, read `docs/skills/work-items.md`.
+4. Read the relevant canonical guide. For Work Items, read `docs/skills/work-items.md`. For Runtime release work, follow [Check the assembled candidate](../../../docs/skills/repository-operations.md#check-the-assembled-candidate) for combined consumer tests and bundled dependency verification.
 5. Use `rcc:action-server` for Action Server package/API behavior. Use `rcc:rcc-workitems` for queues, adapters, producer/consumer flows, and attachments.
 6. When a possible defect may belong to an upstream repository, use
    [`docs/skills/upstream-reporting.md`](../../../docs/skills/upstream-reporting.md)

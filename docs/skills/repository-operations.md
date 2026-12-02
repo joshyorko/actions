@@ -1270,7 +1270,7 @@ This is a Poetry-managed Python monorepo. Work from the affected package directo
 - `action_server/`: CLI, FastAPI service, frontend, build and bundled RCC.
 - `actions/`, `mcp/`: agent-facing action and MCP libraries.
 - `work-items/`: producer/consumer library and storage adapters.
-- `common/`, `build_common/`, `devutils/`: shared runtime, build, and development utilities.
+- `common/` and `devutils/`: shared runtime and development utilities. Action Server build helpers are package-owned under `action_server/src/actions/server/_build_common/`.
 - `templates/`: generated package/workflow sources; changes require template-level regression coverage.
 
 At Community base `7c982360`, every template `package.yaml` pins the published
@@ -5265,6 +5265,44 @@ overview labels, preserving the actual exported variable across Python versions.
 
 ### Manual Runtime release preparation and publication
 
+#### Check the assembled candidate
+
+Run affected consumers together when the first combined tree is ready, while
+independent review and native CI proceed. For a Core, startup or catalog
+change, run this from `action_server/` in the prepared Runtime environment
+with the candidate Core wheel installed. Append the candidate's regression
+nodes for changed contracts (for example, shared pip/UV package identity).
+
+```sh
+poetry run python -m pytest -o addopts= --maxfail=0 -n 0 -ra \
+  tests/action_server_tests/test_candidate_work_items.py::test_runtime_uses_installed_canvas_core_candidate \
+  tests/action_server_tests/test_log_verbosity.py::test_verbose_server_startup_redacts_database_url_credentials \
+  tests/action_server_tests/test_server.py::test_action_package_rename
+```
+
+Verify every selected node executed and passed. When checks need separate
+environments, run each even if an earlier suite fails, retain each exit status
+and report failure if any required check failed or skipped. Record every
+distinct failing node with its SHA, run attempt and job. Recheck older signals
+on the current tree. Preserve the full suites, exact inventory assertions,
+redaction checks and hosted binary integration gates.
+
+For each bundled native dependency, pin the upstream version, OS/architecture,
+asset and independently trusted release checksum. Before bundling, compare the
+actual input bytes with that pin. After freezing, signing or wrapping, extract
+the dependency from each finished artifact and hash it again. Bind both digests
+to the producer commit/tree, job/attempt and outer artifact digest. If a
+documented transform changes bytes, verify the transform provenance and the
+expected output identity under the consumer's trust policy. An unexplained
+mismatch blocks qualification; never replace the trusted pin with the observed
+hash. On each target, launch the distributed entry point and exercise an
+operation that loads the bundled dependency. Retain its identity and result;
+a version banner alone cannot establish which bytes the consumer loaded.
+For Runtime, use the frozen and Go-wrapper launches in the
+[packaged Work Items acceptance workflow](../../.github/workflows/frontend-build-unauthenticated.yml).
+
+#### Qualify and publish the Runtime
+
 Before public qualification, compare current dependency alerts with the candidate's
 actual lock versions and shipped paths. Default-branch alert totals do not prove
 candidate exposure or safety. Security floors needed by a published wheel belong
@@ -7249,9 +7287,11 @@ expected Markdown inventory and actual exported API content with a baseline, and
 check D420/D421 behavior separately. Stock lazydocs 0.4.8 on Python 3.12 returned
 success while obsolete discovery omitted ten module files; fixing only discovery
 still omitted the root API and re-exported classes. Active package locks now use
-the owned adapter and official checker; orphan locks in retired common, mcp and
-build_common directories have no pyproject or active toolkit package and remain
-historical evidence, not active dependencies.
+the owned adapter and official checker; orphan locks in retired common and mcp
+directories have no pyproject or active toolkit package and remain historical
+evidence, not active dependencies. The former top-level `build_common` lock is
+archived at `docs/archive/sema4ai-build-common-poetry.lock` for provenance; it is
+not an active package lock.
 
 Owned-doc validation filters private directories relative to the selected root,
 not its absolute ancestors. A checkout beneath `_temp` still validates its public
