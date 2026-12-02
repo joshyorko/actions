@@ -8000,6 +8000,7 @@ metadata analyzers. Shorthand requires an interpreter-owning Conda manager.
 A downstream UV version must match its inherited runtime lock.
 Check that alternate PyPI spellings resolve to one canonical distribution for
 duplicate detection and SDK compatibility.
+Check duplicates across pip and UV layers as well as within one installer.
 UV locks use release target triples such as `x86_64-unknown-linux-gnu`.
 Native tool pins use RCC platform names such as `linux_amd64` and
 three-component versions. Only Rattler accepts a nonempty protocol pin.

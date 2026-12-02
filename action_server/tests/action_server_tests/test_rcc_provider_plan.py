@@ -38,6 +38,23 @@ def test_provider_shorthand_normalizes_rattler_and_pip_layers():
         validate_provider_plan(plan)
 
 
+def test_pypi_pin_identity_is_shared_between_installers():
+    plan = {
+        "spec-version": "v2",
+        "dependencies": "rcc-provider-plan-v1",
+        "rcc": {
+            "schema-version": 1,
+            "layers": [
+                {"provider": "uv-runtime", "packages": ["python=3.12.15"]},
+                {"provider": "pip", "packages": ["example_package==1.0"]},
+                {"provider": "uv", "packages": ["example.package==2.0"]},
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match="duplicate package pins"):
+        validate_provider_plan(plan)
+
+
 @pytest.mark.parametrize("pypi_provider", ["pip", "uv"])
 def test_provider_pypi_pins_do_not_own_python(pypi_provider):
     owner = {

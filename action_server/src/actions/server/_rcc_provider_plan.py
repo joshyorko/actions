@@ -257,7 +257,7 @@ def validate_provider_plan(
             name = match.group("name").lower()
             if pin_pattern is _PYPI_PIN_RE:
                 name = canonicalize_name(name)
-            identity = (provider, name)
+            identity = ("pypi" if pin_pattern is _PYPI_PIN_RE else provider, name)
             if identity in seen:
                 raise ValueError("RCC provider plan contains duplicate package pins")
             seen.add(identity)

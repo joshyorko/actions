@@ -258,6 +258,12 @@ duplicate detection and compiler requirements. Runtime lint and typecheck
 passed. The provider and compiler selection passed 70 tests with one
 opt-in skip (exit 0, JUnit SHA-256
 `7bf875ce9784a79e7b5aa7ca1afe586f506cc9c6ae49d3777de1e060718c56f8`).
+At `5e3ab184`, Astra found that pip and UV still admitted duplicate pins
+into one interpreter. The follow-up shares the PyPI duplicate key across both
+installers and keeps the provider in the emitted requirements. The mixed
+installer regression failed before the repair. Runtime lint/typecheck passed
+and the focused selection recorded 71 passes and one opt-in skip (exit 0,
+JUnit SHA-256 `cff56a82f99254113b049ffd85ede856b5afe441b35533b42189ac17aa617995`).
 The release-line selection passed nine tests (exit 0, JUnit SHA-256
 `5041f0f7803dca211fb56d30b9f37287321dce7c304e99cf2228fe39ce267908`).
 
