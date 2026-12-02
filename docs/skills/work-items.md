@@ -1996,6 +1996,8 @@ Exercise enrollment, write conflict and acknowledgment recovery using
 The Work Items verify job passes its built wheel to the direct recovery gate.
 Use `--pull-images` to acquire the pinned local fixture images when needed.
 
+The Runtime dependency lock is a Work Items verification trigger. The Dev Container
+contract tests check that its SDK entry matches the candidate package version.
 The release verification job also runs the [Floci provisioning gate](../../work-items/docs/floci-recovery.md)
 with the same wheel. Read its provisioning, restart, SDK topology refusal and cleanup
 fields independently of the direct service matrix. The shared crash tests cover worker

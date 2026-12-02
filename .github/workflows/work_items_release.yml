@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "work-items/**"
+      - "action_server/poetry.lock"
       - ".devcontainer/floci/devcontainer.json"
       - ".devcontainer/bin/verify-work-items"
       - ".devcontainer/bin/smoke-host"
@@ -18,6 +19,7 @@ on:
       - "actions-work-items-*"
     paths:
       - "work-items/**"
+      - "action_server/poetry.lock"
       - ".devcontainer/floci/devcontainer.json"
       - ".devcontainer/bin/verify-work-items"
       - ".devcontainer/bin/smoke-host"
