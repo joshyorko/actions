@@ -4,6 +4,7 @@ Enqueue retains the domain's sole request/audit owner. Claim and renew use a
 separate receipt namespace and the existing canonical queue. No automatic
 reclaim, execution launch, output-child admission or retry is exposed.
 """
+
 from __future__ import annotations
 
 import base64
@@ -87,6 +88,30 @@ class GenericManagedWorkItemsService:
         self.execution.authorize(caller, Permission.READ)
         if permission != Permission.READ:
             self.execution.authorize(caller, permission)
+
+    def authorized_input(
+        self,
+        caller: ManagedCaller,
+        ref: ClaimRef,
+        permission: Permission,
+        *,
+        require_live: bool,
+    ) -> GenericInput:
+        """Recheck the selected queue, grants and optional live claim without a Run."""
+        if ref.queue != self.queue_ref:
+            raise ManagedError("forbidden")
+        self._authorize(caller, permission)
+        if permission == Permission.CLAIM and ref.owner_id != caller.worker_id:
+            raise ManagedError("forbidden")
+        if require_live:
+            try:
+                self.queue._require(WorkItemClaim(ref.item_id, ref.owner_id, ref.epoch))
+            except ClaimRejected:
+                raise ManagedError("stale_claim") from None
+        try:
+            return self.execution.read_input(caller, ref.item_id)
+        except FenceRejected:
+            raise ManagedError("changed_input") from None
 
     def _permissions(self, caller):
         self._authorize(caller)

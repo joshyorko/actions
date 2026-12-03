@@ -3136,6 +3136,20 @@ class ActionServerBinaryRelease(BaseWorkflow):
             pinned=True,
         )
 
+    def verify_installed_decisions(self):
+        return {
+            "name": "Verify installed Claimed Decisions",
+            "if": "runner.os == 'Linux'",
+            "timeout-minutes": 20,
+            "run": (
+                f"{run_in_env}poetry run python "
+                "scripts/verify_installed_decisions.py "
+                "--binary dist/final/action-server "
+                '--source-sha "${{ github.sha }}" '
+                "--receipt output/installed-decisions.json"
+            ),
+        }
+
     def verify_binary_release_inventory(self):
         return {
             "name": "Verify Runtime binary inventory",
@@ -3181,6 +3195,15 @@ tag="$GITHUB_REF_NAME"
         steps.append(self.build_oauth2_config())
 
         steps.extend(self.build_action_server_binary_cross_platform())
+        steps.append(self.verify_installed_decisions())
+        steps.append(
+            self.upload_artifact(
+                name="installed-decisions-${{ matrix.os }}",
+                path="action_server/output/installed-decisions.json",
+                if_clause="runner.os == 'Linux'",
+                pinned=True,
+            )
+        )
         steps.append(self.upload_artifact_with_asset_path())
 
         return steps

@@ -579,6 +579,10 @@ def start_server(
 
     app = get_app()
     task_service = None
+    decisions_workspace = None
+    decisions_unavailable = (
+        "api_key_required" if not api_key else "native_authority_unavailable"
+    )
     if canvas_foundry is None and api_key:
         from ._models import get_db
         from .foundry.bootstrap import create_runtime_canvas
@@ -596,6 +600,10 @@ def start_server(
             if managed_work_items is None and managed_authenticate is None:
                 managed_work_items = native_canvas.managed_work_items
                 managed_authenticate = native_canvas.managed_authenticate
+                decisions_workspace = native_canvas.workspace
+                decisions_unavailable = native_canvas.decisions_unavailable
+                if claimed_decisions is None:
+                    claimed_decisions = native_canvas.claimed_decisions
 
             @asynccontextmanager
             async def _native_canvas_lifespan(_main_app: FastAPI):
@@ -714,7 +722,12 @@ def start_server(
     from .decisions.api import create_router as create_decisions_router
 
     app.include_router(
-        create_decisions_router(claimed_decisions, managed_authenticate),
+        create_decisions_router(
+            claimed_decisions,
+            managed_authenticate,
+            unavailable=decisions_unavailable,
+            workspace=decisions_workspace,
+        ),
         include_in_schema=settings.full_openapi_spec,
     )
     app.include_router(

@@ -19,6 +19,25 @@ class ProviderFailure(RuntimeError):
     """Sanitized failure code; never includes request, credentials or remote text."""
 
 
+PROVIDER_DIAGNOSTICS = frozenset(
+    {
+        "access_denied",
+        "authentication_failed",
+        "concurrency_budget_exceeded",
+        "credential_unavailable",
+        "egress_disabled",
+        "input_budget_exceeded",
+        "invalid_response",
+        "model_revision_changed",
+        "refusal",
+        "response_budget_exceeded",
+        "service_unavailable",
+        "throttled_or_credit_exhausted",
+        "time_budget_exceeded",
+    }
+)
+
+
 class HostedPolicy(Value):
     enabled: bool = False
     secret_ref: str = Field(min_length=1, max_length=128)

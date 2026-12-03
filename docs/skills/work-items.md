@@ -1715,9 +1715,10 @@ permission to execute again.
 
 ## Optional decision inference
 
-`actions.server.decisions` is a private trusted composition API for issue #363.
-Its managed HTTP projection is mounted default-off and requires trusted host
-service/authentication injection. It is not added to the MCP catalog.
+Claimed Decisions is an opt-in managed HTTP capability. The Linux standalone
+Runtime can bind one activated generic input queue through operator configuration.
+The existing trusted-host invoice composition remains available for sealed invoice
+review. Decisions has no MCP tool registration.
 It does not add a queue, complete an item, select a destination capability,
 automatically approve an invoice review, or execute an effect. The required OpenAI adapter uses native `POST /v1/decisions`.
 There is no Responses, Jev, or Laya fallback.
@@ -1745,7 +1746,140 @@ rejects trickling bytes. This is not a strict wall-clock deadline for DNS and
 response headers. Ordinary tests never enable paid egress. A live billed-project
 smoke and credit-grant activation require separate owner authorization.
 
-### Source and installed capability matrix
+### Standalone operator configuration and migration
+
+1. Start the Linux executable with a private datadir and `--api-key`. Call
+   `GET /api/managed-work-items/v1/decisions/status` with the bearer key. A fresh
+   keyed Runtime returns `503`, `error.reason: disabled`, and the saved
+   `error.workspace_id`. The managed `/schema` confirms authentication and
+   serialization. Call `/capabilities?workspace_id=<saved Workspace>` after
+   granting permissions to check actual queue authority.
+2. Configure the existing `ACTIONS_FOUNDRY_EXECUTION_PROFILE` with the local
+   worker, policy, output provider and prepared RCC receipt. Use the installed
+   `authorize-local --schema` and its offline `--dry-run` then apply flow to
+   authorize the selected source and exact Deployment. Activate a generic
+   capability with an explicit input queue and default Runtime Plan. Grant the
+   operator `work_items.read`, `work_items.enqueue`, and `work_items.claim` for
+   that queue. A human resolver also needs `work_items.review`. The Runtime
+   resolves its worker identity from the profile and checks each current grant.
+   Follow the [installed provisioning procedure](repository-operations.md#explicit-offline-local-owner-authorization).
+3. In a private directory (`0700`), create a private `0600` JSON file, and set
+   `ACTIONS_DECISIONS_CONFIG` to its absolute path before restarting the same
+   Runtime. Replace the example `queue` with the exact `queue` from the
+   authenticated `queues.list` response. Keep policy and projection revisions
+   under version control separately from the private deployed configuration.
+
+```json
+{
+  "schema_version": "actions.claimed-decisions-config/v1",
+  "queue": {
+    "workspace_id": "<workspace UUID>",
+    "deployment": {
+      "workspace_id": "<workspace UUID>",
+      "deployment_id": "<deployment UUID>",
+      "revision_id": "<deployment revision>"
+    },
+    "queue_id": "job-fit-input"
+  },
+  "policy_revision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "questions": [
+    {"name": "skill_fit", "kind": "check", "instructions": "Does the approved evidence support skill fit?"}
+  ],
+  "projection": {
+    "revision": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "fields": {
+      "skill_match": {"kind": "boolean"},
+      "fit_band": {"kind": "enum", "values": ["low", "high"]},
+      "fit_level": {"kind": "integer", "minimum": 0, "maximum": 2},
+      "listing_digest": {"kind": "digest"}
+    }
+  },
+  "provider": {"kind": "fixture"}
+}
+```
+
+The existing generic capability schema must accept the source fields. Each
+selected top-level field is required. Booleans, bounded integers, declared
+enum values and SHA-256 digests are supported. The projection excludes every
+other field. Publish synthetic, sanitized facts with `items.enqueue` using the
+exact `snapshot` retained by the Deployment. Then use `items.claim` with a
+bounded lease. The Runtime validates the returned claim against the canonical
+managed queue when evaluating. Configuring an input queue adds no grants.
+
+Use `fixture` for offline qualification. It emits deterministic typed answers
+with a unique request ID per invocation and performs no provider I/O. After
+separate approval for hosted use, select `provider.kind: openai` and supply
+`provider.policy` with `enabled: true`, `model: gpt-6-luna`, an explicit
+`project_id`, `secret_ref`, `max_input_bytes`, `max_response_bytes`, and
+`timeout_seconds`. Place the scoped credential in `<secret_ref>.secret` beside
+the config, owned by the Runtime user with `0600` permissions. Keep credentials
+outside the app source and any allowed materialization directory. The host must
+trust processes running as its own user. Use a new versioned reference when
+changing the credential's scope. Provider egress remains off without explicit
+enablement. The provider allows one concurrent request per process, bounds the
+serialized request and response, and never automatically retries. The provider
+project owns any aggregate spend limit.
+
+The generated Linux binary release workflow runs
+`scripts/verify_installed_decisions.py` against its produced executable. That
+bounded acceptance prepares a private RCC environment, provisions a synthetic
+generic job-fit queue through the installed CLI and MCP/HTTP boundaries, checks
+the typed fixture provider and receipt replay across restart, and denies
+malformed, foreign, stale and revoked claims. It does not call a hosted provider
+or qualify actual generated-code execution.
+
+An installed evidence-projection acceptance must compare the retained source
+evidence digest and fixture request digest to independently constructed expected
+bytes. Absence of an excluded field from the receipt proves non-disclosure, not
+that the provider did not receive that field.
+
+`/status` reports `ready` after authenticated queue discovery. Startup leaves
+Decisions unavailable with a bounded reason for missing profile, invalid
+configuration, wrong Workspace, disabled hosted egress, or unavailable
+credential. Check the actual HTTP status and diagnostic after restart. A
+configured headless Linux Runtime can serve Decisions without Canvas HTML.
+The API key, Linux private store and managed execution-profile requirements
+still apply. The configuration module remains safe to import on other
+platforms for static/package checks, but unsupported hosts do not receive the
+Decision composition. Tasks policy and the Data/Knowledge registry are
+independent.
+
+No database migration is needed for this binding. Preserve the existing
+datadir and authorization through the upgrade. Unset `ACTIONS_DECISIONS_CONFIG`
+and restart to disable evaluation and receipt access. Restore the same config
+and datadir to recover access under current grants. Changing policy, questions,
+projection, model or provider configuration requires a fresh delivery key for a
+new evaluation. Keep prior receipts as historical advisory records.
+
+### JHT shadow advisory example
+
+Use the deployment's normalized fields, such as a skill-match flag, controlled
+fit band, bounded fit level, and digests tying the evidence to the applicable
+listing, profile, strategy and evaluator revisions. Keep real contact data,
+resumes, raw postings and credentials out of the projection. Given the `claim`
+from `items.claim`, the consumer can use the public HTTP boundary directly.
+
+```sh
+status_url="${RUNTIME_URL}/api/managed-work-items/v1/decisions"
+jq -n --slurpfile item claim-response.json --slurpfile approved operator-policy.json \
+  '{claim: $item[0].claim, questions: $approved[0].questions,
+    policy_revision: $approved[0].policy_revision, delivery_key: "jht-shadow-1"}' \
+  > evaluation.json
+curl -fsS -H "Authorization: Bearer $RUNTIME_KEY" -H 'Content-Type: application/json' \
+  --data-binary @evaluation.json "$status_url/evaluate" > receipt.json
+receipt_id=$(jq -er .receipt_id receipt.json)
+curl -fsS -H "Authorization: Bearer $RUNTIME_KEY" "$status_url/$receipt_id"
+```
+
+`operator-policy.json` in the consumer needs only the approved `questions` and
+`policy_revision`. Retain the receipt ID and protected digests beside JHT's
+deterministic output. An unchanged request replays the same receipt and provider
+request ID. A malformed, foreign, expired or revoked claim cannot evaluate.
+`NEEDS_REVIEW` is advisory, and `resolve` records a separate human choice without
+execution authority. JHT keeps hard gates, authoritative ranking and application
+actions in its own deterministic flow.
+
+### Historical #363 capability matrix
 
 Source baseline is `585a0de29a9616237bf6fbe108848b572d50b236`.
 The workstation's installed native executable reports Runtime `1.1.1`.
@@ -1760,7 +1894,7 @@ of a newly built wheel.
 | Sealed invoice Data and review | Private | Candidate wheel private composition qualified | Exact application and deployment binding | Real SQLite and PostgreSQL fixtures | Narrow invoice operation, not general #131 Data | Data owner |
 | DuckDB and PostgreSQL source providers | Yes | Activation unverified | Operator-configured versioned provider | Separate provider fixtures | Missing owned service cannot count as acceptance | Data owner |
 | Knowledge ingest/search | Yes | Installed availability unverified | Knowledge authorizer | Existing source tests | Not consumed by this decision composition | #131 owner |
-| Optional Decisions provider and receipt | Private | Candidate wheel composition qualified; no default registration | Exact scoped provider/policy binding plus current Run grants | 99 focused SQLite/PostgreSQL tests passed, one SQLite-only backend case skipped | Native executable, hosted billing and decision-bound approval remain unverified | #363 integrator |
+| Optional Decisions provider and receipt | Private | Candidate wheel composition only at this baseline | Exact scoped provider/policy binding plus current Run grants | 99 focused SQLite/PostgreSQL tests passed, one SQLite-only backend case skipped | See standalone provisioning above for #379 | #363 integrator |
 | Run/Attempt and output authority | Yes | Native version only observed | Current grants and execution fences | Existing Runtime fixtures | Receipt linkage is not parent-child execution admission | Runtime owner |
 
 ### Receipt and review boundaries
@@ -1781,7 +1915,7 @@ All model scores remain uncalibrated and the recommendation is `NEEDS_REVIEW`.
 The linked `InvoiceReviewService` proposal authorizes only its sealed source
 binding. It does not approve the decision's question, evidence, model, or policy
 revision. `ClaimedDecisionService` records a separate human resolution over
-the exact claim, sealed source, payload, questions, provider, model and policy digest.
+the exact claim, authorized evidence source, payload, questions, provider, model and policy digest.
 Source invoice approval remains distinct. Neither resolution authorizes a Run,
 completes a Work Item, nor grants an external effect. General interaction UX
 remains under #92. General Work Item routing and workflow
@@ -1802,6 +1936,13 @@ from the `action_server` package in its Poetry environment.
 poetry run pytest tests/action_server_tests/test_decisions.py
 poetry run pytest tests/action_server_tests/test_managed_work_items_sql_service.py
 ```
+
+Runtime 1.2.0 mounts `/api/workspaces/{workspace_id}/outputs/{handle}` with
+Tasks. A profile-only launch leaves the route absent. Tasks need a private policy
+and a prepared receipt matching the bundled RCC. Confirm HTTP readiness and
+the negotiated Tasks extension. `providers-local configure-host` reports
+`configured-not-probed`. Reopen the descriptor after restart and separately
+invoke a declared capability to prove provider execution.
 
 The managed SQL fixture uses the real Runtime SQLite store and a synthetic
 policy port. PostgreSQL cells require `ACTIONS_INVOICE_TEST_POSTGRES` and an

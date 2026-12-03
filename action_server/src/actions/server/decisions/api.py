@@ -7,12 +7,13 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from actions.server.deployments.ids import WorkspaceId
 from actions.server.managed_work_items.api import Authenticate, ManagedError
 from actions.server.managed_work_items.contracts import API_PREFIX, ManagedCaller
 from actions.server.run_outputs.service import AccessDenied
 
 from .models import Value
-from .openai import ProviderFailure
+from .openai import PROVIDER_DIAGNOSTICS, ProviderFailure
 from .work_items import ClaimedDecisionService, ClaimedEvaluation, ClaimedReceipt
 
 
@@ -23,22 +24,26 @@ class Resolve(Value):
 
 
 def create_router(
-    service: ClaimedDecisionService | None, authenticate: Authenticate | None
+    service: ClaimedDecisionService | None,
+    authenticate: Authenticate | None,
+    *,
+    unavailable: str = "disabled",
+    workspace: WorkspaceId | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix=API_PREFIX + "/decisions")
 
-    def error(code, status):
+    def error(code, status, **details):
         return JSONResponse(
             status_code=status,
             content={
                 "schema_version": "actions.claimed-decision/v1",
-                "error": {"code": code},
+                "error": {"code": code, **details},
             },
         )
 
     async def invoke(request, operation, receipt_id=None):
-        if service is None or authenticate is None:
-            return error("unconfigured", 503)
+        if authenticate is None:
+            return error("unconfigured", 503, reason=unavailable)
         try:
             try:
                 caller = await authenticate(request)
@@ -46,6 +51,22 @@ def create_router(
                     return error("not_authenticated", 401)
             except Exception:
                 return error("not_authenticated", 401)
+            if operation == "availability":
+                if service is None:
+                    details = {"reason": unavailable}
+                    if workspace is not None:
+                        details["workspace_id"] = str(workspace.root)
+                    return error("unconfigured", 503, **details)
+                details = await run_in_threadpool(service.availability, caller)
+                return JSONResponse(
+                    {
+                        "schema_version": "actions.claimed-decisions-availability/v1",
+                        "status": "ready",
+                        **details,
+                    }
+                )
+            if service is None:
+                return error("unconfigured", 503, reason=unavailable)
             if operation == "read":
                 result = await run_in_threadpool(service.status, caller, receipt_id)
             else:
@@ -74,12 +95,22 @@ def create_router(
         except AccessDenied:
             return error("forbidden", 403)
         except ProviderFailure as exc:
-            code = (
-                "evaluation_uncertain"
-                if str(exc) == "evaluation_uncertain"
-                else "provider_unavailable"
+            code = str(exc)
+            if code in {
+                "evaluation_uncertain",
+                "policy_revision_changed",
+                "question_schema_changed",
+                "provider_revision_changed",
+                "model_revision_changed",
+            }:
+                return error(code, 409)
+            if code == "input_budget_exceeded":
+                return error(code, 413)
+            return error(
+                "provider_unavailable",
+                503,
+                reason=code if code in PROVIDER_DIAGNOSTICS else "provider_unavailable",
             )
-            return error(code, 409 if code == "evaluation_uncertain" else 503)
         except Exception:
             return error("storage_unavailable", 503)
 
@@ -90,6 +121,10 @@ def create_router(
     @router.post("/resolve")
     async def resolve(request: Request):
         return await invoke(request, "resolve")
+
+    @router.get("/status")
+    async def availability(request: Request):
+        return await invoke(request, "availability")
 
     @router.get("/{receipt_id}")
     async def read(request: Request, receipt_id: str):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import secrets
 import sys
 from dataclasses import dataclass
@@ -61,6 +62,7 @@ from actions.server.run_outputs.service import _now
 from actions.server.run_outputs.types import Actor
 
 if TYPE_CHECKING:
+    from actions.server.decisions.work_items import ClaimedDecisionService
     from actions.server.foundry.logical_execution import LogicalExecution
     from actions.server.run_outputs.task_host import DetachedTaskHost
     from actions.server.run_outputs.task_service import TaskService
@@ -163,7 +165,7 @@ class _ExecutionNotConfigured:
 
 @dataclass(frozen=True)
 class RuntimeCanvas:
-    canvas: CanvasMcp
+    canvas: CanvasMcp | None
     actor: Actor
     workspace: WorkspaceId
     source_provider: FilesystemOutputProvider
@@ -173,6 +175,8 @@ class RuntimeCanvas:
     task_service: TaskService | None = None
     logical_execution: LogicalExecution | None = None
     run_output_transport: RunOutputTransport | None = None
+    claimed_decisions: ClaimedDecisionService | None = None
+    decisions_unavailable: str = "disabled"
 
     def start(self) -> None:
         if self.task_host is not None:
@@ -253,30 +257,30 @@ def create_runtime_canvas(
     *,
     html: str | None = None,
 ) -> RuntimeCanvas | None:
-    """Mount only measured packaged HTML plus the existing authenticated owner.
-
-    Source-only checkouts without built assets and unsupported filesystem
-    platforms remain unavailable. No admin HTML or fixture is substituted.
-    The renderer argument is trusted injection for owned protocol tests/hosts.
-    """
+    """Mount packaged Canvas when present and support explicit headless Decisions."""
     if not api_key:
         return None
+    from actions.server.decisions.bootstrap import CONFIG_ENV, load_claimed_decisions
+    from actions.server.decisions.openai import ProviderFailure
+
+    decisions_path = os.environ.get(CONFIG_ENV)
     if html is None:
         from actions.server._static_contents import FILE_CONTENTS
 
         raw = FILE_CONTENTS.get("canvas.html")
         if not isinstance(raw, bytes):
             log.warning("Native Canvas unavailable: build the packaged Canvas artifact")
-            return None
-        html = raw.decode("utf-8")
+            if decisions_path is None:
+                return None
+        else:
+            html = raw.decode("utf-8")
     if sys.platform != "linux":
         log.warning(
             "Native Canvas storage unavailable: private provider currently requires Linux"
         )
         return None
-    if 'content="text/html;profile=mcp-app"' not in html:
+    if html is not None and 'content="text/html;profile=mcp-app"' not in html:
         raise ValueError("packaged MCP Apps Canvas artifact is required")
-    import os
 
     paths = prepare_boot_state(data_dir, Path(__file__).resolve().parents[1])
     fd = os.open(paths.blobs_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -526,10 +530,29 @@ def create_runtime_canvas(
                 outputs, managed_authenticate
             )
 
-        canvas = CanvasMcp(port, authenticate, html)
-        _install_model_managed_work_items(
-            canvas, managed, deployments, actor, workspace
-        )
+        claimed_decisions = None
+        decisions_unavailable = "disabled"
+        if decisions_path is not None:
+            if not isinstance(managed, CompositeManagedWorkItemsService):
+                decisions_unavailable = "execution_profile_required"
+            else:
+                try:
+                    claimed_decisions = load_claimed_decisions(
+                        managed, workspace, decisions_path
+                    )
+                except ProviderFailure as exc:
+                    decisions_unavailable = str(exc)
+                except (OSError, ValueError):
+                    decisions_unavailable = "invalid_configuration"
+            if claimed_decisions is None:
+                log.warning("Claimed Decisions unavailable: %s", decisions_unavailable)
+
+        canvas = None
+        if html is not None:
+            canvas = CanvasMcp(port, authenticate, html)
+            _install_model_managed_work_items(
+                canvas, managed, deployments, actor, workspace
+            )
         return RuntimeCanvas(
             canvas,
             actor,
@@ -541,6 +564,8 @@ def create_runtime_canvas(
             task_service,
             logical_execution,
             run_output_transport=output_transport,
+            claimed_decisions=claimed_decisions,
+            decisions_unavailable=decisions_unavailable,
         )
     except BaseException:
         provider.close()

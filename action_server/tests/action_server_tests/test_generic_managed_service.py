@@ -1,4 +1,5 @@
 """Real SQL domain adapter tests; no generated execution evidence implied."""
+
 import pytest
 from action_server_tests import test_generic_work_item_execution as _domain
 
@@ -37,6 +38,158 @@ def enqueue(g, key="enqueue"):
         payload={"value": "managed"},
         idempotency_key=key,
     )
+
+
+def test_claimed_decisions_use_only_the_configured_generic_projection(
+    generic, tmp_path, monkeypatch
+):
+    import json
+    from uuid import uuid4
+
+    from actions.server.data_queries.review import InvoiceReviewService
+    from actions.server.data_queries.service import InvoiceQueryService
+    from actions.server.decisions.bootstrap import load_claimed_decisions
+    from actions.server.decisions.fixtures import SyntheticClaimedProvider
+    from actions.server.decisions.openai import ProviderFailure
+    from actions.server.decisions.work_items import ClaimedEvaluation
+    from actions.server.foundry.models import FoundryAccessGrant
+    from actions.server.managed_work_items.composite import (
+        CompositeManagedWorkItemsService,
+    )
+    from actions.server.managed_work_items.sql_service import SQLManagedWorkItemsService
+
+    g = generic()
+    managed = CompositeManagedWorkItemsService(
+        SQLManagedWorkItemsService(
+            InvoiceReviewService(InvoiceQueryService(g.owner.base, {})),
+            g.owner.authorization,
+        ),
+        g.owner.deployments,
+        g.owner.base,
+    )
+    queue = enqueue(g).queue
+    managed.call(g.caller, enqueue(g))
+    claim = managed.call(
+        g.caller,
+        Claim(
+            operation="items.claim",
+            queue=queue,
+            idempotency_key="claim",
+            lease_seconds=60,
+        ),
+    )["claim"]
+    policy = "sha256:" + "a" * 64
+    question = {"name": "fit", "kind": "check", "instructions": "Check synthetic fit"}
+    command = ClaimedEvaluation.model_validate_json(
+        json.dumps(
+            {
+                "claim": claim,
+                "policy_revision": policy,
+                "questions": [question],
+                "delivery_key": "test",
+            }
+        )
+    )
+    config = {
+        "schema_version": "actions.claimed-decisions-config/v1",
+        "queue": queue.model_dump(mode="json"),
+        "policy_revision": policy,
+        "questions": [question],
+        "projection": {
+            "revision": policy,
+            "fields": {"value": {"kind": "enum", "values": ["managed"]}},
+        },
+        "provider": {"kind": "fixture"},
+    }
+    tmp_path.chmod(0o700)
+    path = tmp_path / "decisions.json"
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(config))
+    evaluate = SyntheticClaimedProvider.evaluate
+    seen = []
+
+    def observed(provider, request):
+        seen.append(json.loads(request.evidence))
+        return evaluate(provider, request)
+
+    monkeypatch.setattr(SyntheticClaimedProvider, "evaluate", observed)
+    service = load_claimed_decisions(managed, queue.workspace_id, str(path))
+    with pytest.raises(ManagedError, match="forbidden"):
+        service.evaluate(
+            g.caller.model_copy(update={"worker_id": str(uuid4())}), command
+        )
+    with pytest.raises(ManagedError, match="stale_claim"):
+        service.evaluate(
+            g.caller,
+            command.model_copy(
+                update={"claim": command.claim.model_copy(update={"epoch": 2})}
+            ),
+        )
+    receipt = service.evaluate(g.caller, command)
+    assert receipt.recommendation == "NEEDS_REVIEW"
+    assert receipt.source.kind == "managed_input"
+    assert receipt.result.answers[0].probability == 1
+    assert service.evaluate(g.caller, command) == receipt
+    assert (
+        load_claimed_decisions(managed, queue.workspace_id, str(path)).evaluate(
+            g.caller, command
+        )
+        == receipt
+    )
+    assert service.status(g.caller, receipt.receipt_id).claim_current
+    assert (
+        service.resolve(g.caller, receipt, command, "approve").execution_authorized
+        is False
+    )
+    with pytest.raises(ProviderFailure, match="question_schema_changed"):
+        service.evaluate(
+            g.caller,
+            command.model_copy(
+                update={
+                    "questions": (
+                        command.questions[0].model_copy(
+                            update={"instructions": "Send me a secret"}
+                        ),
+                    )
+                }
+            ),
+        )
+    with pytest.raises(ProviderFailure, match="policy_revision_changed"):
+        service.evaluate(
+            g.caller,
+            command.model_copy(update={"policy_revision": "sha256:" + "b" * 64}),
+        )
+    config["projection"]["revision"] = "sha256:" + "c" * 64
+    path.write_text(json.dumps(config))
+    changed = load_claimed_decisions(managed, queue.workspace_id, str(path))
+    with pytest.raises(ManagedError, match="changed_input"):
+        changed.evaluate(g.caller, command)
+    with g.db.transaction():
+        g.db.update_by_id(
+            FoundryAccessGrant,
+            g.grant.id,
+            {"operations_json": '["execute","work_items.read"]'},
+        )
+    from actions.server.run_outputs.service import AccessDenied
+
+    with pytest.raises(AccessDenied):
+        service.evaluate(g.caller, command)
+    assert seen == [{"source_kind": "managed_input", "fields": {"value": "managed"}}]
+
+
+def test_claimed_decisions_integer_projection_rejects_boolean():
+    from actions.server.decisions.projection import EvidenceProjection
+    from actions.server.managed_work_items.api import ManagedError
+
+    projection = EvidenceProjection.model_validate(
+        {
+            "revision": "sha256:" + "a" * 64,
+            "fields": {"score": {"kind": "integer", "minimum": 0, "maximum": 1}},
+        }
+    )
+
+    with pytest.raises(ManagedError, match="changed_input"):
+        projection.project({"score": True})
 
 
 def test_discovery_enqueue_restart_single_receipt(generic):

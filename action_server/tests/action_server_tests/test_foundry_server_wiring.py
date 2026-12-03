@@ -222,3 +222,45 @@ def test_missing_auth_or_packaged_renderer_never_bootstraps_authority(
             is None
         )
         assert db.all(FoundryAccessGrant) == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="native storage requires Linux")
+def test_explicit_decisions_bootstrap_can_diagnose_missing_profile_without_canvas(
+    database_location, tmp_path, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from actions.server import _static_contents
+    from actions.server.decisions.api import create_router
+
+    refs = _refs()
+    with _runtime_database(database_location, refs.workspace, ()) as db:
+        monkeypatch.setattr(_static_contents, "FILE_CONTENTS", {})
+        monkeypatch.setenv("ACTIONS_DECISIONS_CONFIG", str(tmp_path / "decisions.json"))
+        monkeypatch.delenv("ACTIONS_FOUNDRY_EXECUTION_PROFILE", raising=False)
+        native = create_runtime_canvas(db, tmp_path / "native", "owned-key")
+        try:
+            assert native.canvas is None
+            assert native.claimed_decisions is None
+            app = FastAPI()
+            app.include_router(
+                create_router(
+                    native.claimed_decisions,
+                    native.managed_authenticate,
+                    unavailable=native.decisions_unavailable,
+                    workspace=native.workspace,
+                )
+            )
+            status = "/api/managed-work-items/v1/decisions/status"
+            client = TestClient(app)
+            assert client.get(status).status_code == 401
+            result = client.get(status, headers={"Authorization": "Bearer owned-key"})
+            assert result.status_code == 503
+            assert result.json()["error"] == {
+                "code": "unconfigured",
+                "reason": "execution_profile_required",
+                "workspace_id": str(native.workspace.root),
+            }
+        finally:
+            native.close()

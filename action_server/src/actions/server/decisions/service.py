@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from typing import Literal, Protocol
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import Field
@@ -32,21 +32,11 @@ from actions.server.run_outputs.service import (
 )
 from actions.server.run_outputs.types import Actor, CanvasResultScope
 
+from .binding import Binding as Binding
+from .binding import Provider as Provider
+from .binding import scope_key
 from .models import DecisionInput, Digest, ProviderResult, Value
 from .openai import ProviderFailure
-
-
-class Provider(Protocol):
-    identity: str
-
-    def evaluate(self, request: DecisionInput) -> ProviderResult:
-        ...
-
-
-class Binding(Value):
-    policy_revision: Digest
-    provider_revision: str = Field(min_length=1, max_length=128)
-    model: str = Field(min_length=1, max_length=128)
 
 
 class DecisionReceipt(Value):
@@ -78,12 +68,7 @@ class DecisionService:
         self.db = reviews.db
         self.bindings = dict(bindings)
 
-    @staticmethod
-    def scope_key(scope: CanvasResultScope) -> str:
-        return _key(
-            "actions.decisions/scope/v1",
-            _canonical(scope.model_dump(mode="json"), 65536),
-        )
+    scope_key = staticmethod(scope_key)
 
     def _authorize(
         self,
