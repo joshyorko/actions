@@ -840,6 +840,23 @@ def test_preflight_stops_builds_for_missing_companions_or_existing_release(
     release = load_release()
     path = release.resolve_plan(create_checkout(tmp_path), tmp_path / "plan.json")
     plan = json.loads(path.read_text())
+    monkeypatch.setattr(
+        release, "github_api", lambda endpoint: {"protection_rules": []}
+    )
+    with pytest.raises(release.ReleaseError, match="required reviewer"):
+        release.preflight(plan)
+    monkeypatch.setattr(
+        release,
+        "github_api",
+        lambda endpoint: {
+            "protection_rules": [
+                {
+                    "type": "required_reviewers",
+                    "reviewers": [{"type": "User", "reviewer": {"login": "joshyorko"}}],
+                }
+            ]
+        },
+    )
     monkeypatch.setattr(release, "pypi_project_files", lambda project, version: [])
     with pytest.raises(release.ReleaseError, match="companion"):
         release.preflight(plan)
@@ -853,6 +870,39 @@ def test_preflight_stops_builds_for_missing_companions_or_existing_release(
         release.preflight(plan)
     monkeypatch.setattr(release, "pypi_files", lambda version: [])
     release.preflight(plan)
+
+
+@pytest.mark.parametrize(
+    "state,login,environment",
+    [
+        ("approved", "joshyorko", "pypi"),
+        ("rejected", "joshyorko", "pypi"),
+        ("approved", "joshyorko", "staging"),
+        ("approved", "another-user", "pypi"),
+    ],
+)
+def test_protected_job_requires_owner_approval_for_this_run(
+    monkeypatch, state, login, environment
+):
+    release = load_release()
+    monkeypatch.setenv("GITHUB_RUN_ID", "987")
+
+    def api(endpoint):
+        assert endpoint == "repos/joshyorko/actions/actions/runs/987/approvals"
+        return [
+            {
+                "state": state,
+                "user": {"login": login},
+                "environments": [{"name": environment}],
+            }
+        ]
+
+    monkeypatch.setattr(release, "github_api", api)
+    if (state, login, environment) == ("approved", "joshyorko", "pypi"):
+        release.require_owner_approval()
+    else:
+        with pytest.raises(release.ReleaseError, match="approval"):
+            release.require_owner_approval()
 
 
 def test_github_state_resolves_annotated_tag_objects(monkeypatch):

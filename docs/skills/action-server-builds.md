@@ -199,6 +199,13 @@ show verified per-platform status/signing and the exact artifact basename,
 size, smoke status and SHA-256. Planned matrix metadata is not a substitute
 for verified results.
 
+Configure `joshyorko` as a required reviewer on the repository's `pypi`
+environment before dispatching a publishable version. A named environment
+alone permits a job to start without review. Preflight reads its protection
+rules before building. Before the first write, the publish command checks the
+current run's deployment review history for the owner's approval of `pypi`.
+The 1.3.0 qualification path requires neither a review nor publication access.
+
 For recovery, retain the assembled bundle and evidence; do not rebuild or
 substitute artifacts. Re-run `verify` and then `publish` only after correcting
 the recorded mismatch if the bundle itself fails admission. Runner-not-assigned,

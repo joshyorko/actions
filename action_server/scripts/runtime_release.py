@@ -1561,6 +1561,16 @@ def verify_companion_versions(manifest: Mapping[str, Any]) -> None:
 def preflight(plan: Mapping[str, Any]) -> None:
     if not plan["publication"]["enabled"]:
         return
+    environment = github_api(f"repos/{REPOSITORY}/environments/pypi")
+    require(
+        any(
+            reviewer["type"] == "User" and reviewer["reviewer"]["login"] == "joshyorko"
+            for rule in environment["protection_rules"]
+            if rule["type"] == "required_reviewers"
+            for reviewer in rule["reviewers"]
+        ),
+        "configure joshyorko as a required reviewer on the pypi environment before dispatch",
+    )
     verify_companion_versions({"companions": plan["companion_versions"]})
     version = plan["runtime_version"]
     state = github_state(version)
@@ -1569,6 +1579,22 @@ def preflight(plan: Mapping[str, Any]) -> None:
         and state["tag_ref"] is None
         and not pypi_files(version),
         "version already has publication state; resume its original release run",
+    )
+
+
+def require_owner_approval() -> None:
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    require(run_id.isdecimal(), "missing GitHub run for publication approval")
+    reviews = github_api(f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals")
+    require(
+        isinstance(reviews, list)
+        and any(
+            review["state"] == "approved"
+            and review["user"]["login"] == "joshyorko"
+            and any(env["name"] == "pypi" for env in review["environments"])
+            for review in reviews
+        ),
+        "missing owner approval for this run's pypi deployment",
     )
 
 
@@ -2087,6 +2113,7 @@ def main() -> int:
             )
         )
     elif args.command == "publish":
+        require_owner_approval()
         manifest = publish_bundle(args.bundle)
         print(
             json.dumps(
