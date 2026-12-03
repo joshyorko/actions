@@ -169,6 +169,8 @@ MACOS_CI_ENABLED = False
 
 
 def scheduled_workflow(workflow, target):
+    if target == "runtime-release.yml":
+        return workflow
     if MACOS_CI_ENABLED:
         return workflow
     for job in workflow.get("jobs", {}).values():
@@ -484,6 +486,7 @@ class BaseWorkflow:
             "with": {
                 "go-version": "${{ matrix.os == 'ubuntu-24.04-arm' && '1.23.6' || '1.23' }}"
                 if self.target == "actions_runtime_binary_release.yml"
+                or self.target == "runtime-release.yml"
                 else "1.23",
                 "cache-dependency-path": "action_server/go-wrapper/go.sum",
             },
@@ -2772,6 +2775,943 @@ PY
         ]
 
 
+class ActionServerUnifiedRuntimeRelease(BaseWorkflow):
+    name = "Actions Runtime Release"
+    target = "runtime-release.yml"
+    project_name = "action_server"
+    fail_fast = False
+
+    def upload_artifact(self, name, path, if_clause=None, pinned=False):
+        step = super().upload_artifact(name, path, if_clause, pinned)
+        step["with"]["if-no-files-found"] = "error"
+        if name not in {"runtime-release-plan", "runtime-release-bundle"}:
+            step["with"]["overwrite"] = "${{ github.run_attempt > 1 }}"
+        return step
+
+    def __init__(self):
+        super().__init__()
+        self.full["permissions"] = {"contents": "read", "actions": "read"}
+        self.full["run-name"] = "Release Actions Runtime @ ${{ github.sha }}"
+        self.full["concurrency"] = {
+            "group": "runtime-release-community",
+            "cancel-in-progress": False,
+        }
+
+    @override
+    def generate(self):
+        super().generate()
+        generated_path = CURDIR / self.target
+        generated_path.write_text(
+            generated_path.read_text(encoding="utf-8").rstrip("\n") + "\n",
+            encoding="utf-8",
+        )
+
+    @override
+    def on_part(self, dep_paths):
+        return {"on": {"workflow_dispatch": {}}}
+
+    @override
+    def defaults_part(self):
+        return {"defaults": {"run": {"working-directory": "."}}}
+
+    def exact_checkout(self, name="Checkout exact resolved community commit"):
+        checkout = self.checkout_repo(pinned=True)
+        checkout["name"] = name
+        return checkout
+
+    def resolved_checkout(self, name="Checkout exact resolved community commit"):
+        checkout = self.exact_checkout(name)
+        checkout["with"] = {
+            "ref": "${{ needs.resolve.outputs.source_sha }}",
+            "fetch-depth": 1,
+            "persist-credentials": False,
+        }
+        return checkout
+
+    @staticmethod
+    def fixed_python(step, version="3.12"):
+        selected = dict(step)
+        selected["run"] = step["run"].replace("${{ matrix.python }}", version)
+        return selected
+
+    def matrix_setup_node(self):
+        step = self.setup_node(pinned=True)
+        step["with"][
+            "node-version"
+        ] = "${{ matrix.os == 'ubuntu-24.04-arm' && '20.19.3' || '20.x' }}"
+        return step
+
+    def resolve_steps(self):
+        community_checkout = self.exact_checkout("Checkout exact community dispatch")
+        community_checkout["with"] = {
+            "ref": "${{ github.sha }}",
+            "fetch-depth": 1,
+            "persist-credentials": False,
+        }
+        return [
+            {
+                "name": "Verify community dispatch",
+                "shell": "bash",
+                "run": """set -Eeuo pipefail
+test "$GITHUB_REPOSITORY" = "joshyorko/actions"
+test "$GITHUB_REF" = "refs/heads/community"
+""",
+            },
+            community_checkout,
+            *self.setup_python(pinned=True),
+            {
+                "name": "Resolve merged commit and release versions",
+                "timeout-minutes": 10,
+                "env": {"GH_TOKEN": "${{ github.token }}"},
+                "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json --preflight",
+            },
+            {
+                "name": "Pin exact resolved source SHA",
+                "id": "resolve-plan",
+                "timeout-minutes": 5,
+                "shell": "bash",
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 python - <<'PY'
+import json
+import os
+import re
+
+with open("release-plan.json", encoding="utf-8") as stream:
+    plan = json.load(stream)
+
+source = plan.get("source", {}) if isinstance(plan.get("source"), dict) else {}
+sha = plan.get("source_sha") or source.get("sha")
+if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+    raise SystemExit("release-plan.json does not contain a full source SHA")
+if os.environ["GITHUB_SHA"] != sha:
+    raise SystemExit("resolved plan is not the exact dispatch commit")
+version = plan.get("runtime_version")
+if not isinstance(version, str):
+    raise SystemExit("release-plan.json does not contain the Runtime version")
+publication = plan.get("publication", {})
+enabled = publication.get("enabled") if isinstance(publication, dict) else None
+if not isinstance(enabled, bool):
+    raise SystemExit("release-plan.json publication mode is missing")
+with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+    output.write(f"source_sha={sha}\\n")
+    output.write(f"runtime_version={version}\\n")
+    output.write(f"publication_enabled={str(enabled).lower()}\\n")
+PY
+""",
+            },
+            self.upload_artifact(
+                name="runtime-release-plan",
+                path="release-plan.json",
+                pinned=True,
+            ),
+        ]
+
+    def build_sdist_steps(self):
+        steps = [
+            self.resolved_checkout(),
+            *self.setup_python(pinned=True),
+            self.setup_node(pinned=True),
+        ]
+        steps.append(
+            {
+                **self.fixed_python(self.install_devutils()),
+                "working-directory": "action_server",
+            }
+        )
+        steps.append(
+            {
+                "name": "Install Action Server source dependencies",
+                "working-directory": "action_server",
+                "run": "uv run --no-project --python 3.12 poetry install --no-interaction",
+                "env": {"ACTION_SERVER_SKIP_DOWNLOAD_IN_BUILD": "true"},
+            }
+        )
+        build_frontend = self.fixed_python(self.build_frontend())
+        build_frontend["working-directory"] = "action_server"
+        build_oauth = self.fixed_python(self.build_oauth2_config())
+        build_oauth["working-directory"] = "action_server"
+        steps.extend([build_frontend, build_oauth])
+        build_sdist = {
+            "name": "Build sdist",
+            "timeout-minutes": 20,
+            "working-directory": "action_server",
+            "run": """set -Eeuo pipefail
+rm -f src/actions/server/bin/rcc*
+uv run --no-project --python 3.12 poetry build -f sdist
+""",
+            "env": {
+                "CI": True,
+                "ACTION_SERVER_SKIP_DOWNLOAD_IN_BUILD": True,
+            },
+        }
+        steps.append(build_sdist)
+        steps.append(
+            {
+                "name": "Bind sdist bytes to producer checkout",
+                "timeout-minutes": 5,
+                "working-directory": "action_server",
+                "run": "uv run --no-project --python 3.12 python scripts/write_runtime_build_source.py dist",
+            }
+        )
+        steps.append(
+            {
+                "name": "Install and smoke-test the exact sdist",
+                "timeout-minutes": 15,
+                "working-directory": "action_server",
+                "run": """set -Eeuo pipefail
+uv venv --python 3.12 "$RUNNER_TEMP/runtime-sdist-smoke"
+sdist=$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
+test -n "$sdist"
+uv pip install --python "$RUNNER_TEMP/runtime-sdist-smoke/bin/python" "$sdist"
+(
+  cd "$RUNNER_TEMP"
+  "$RUNNER_TEMP/runtime-sdist-smoke/bin/python" -m actions.server version
+)
+uv run --no-project --python 3.12 python - <<'PY'
+import hashlib
+import json
+import os
+import re
+import platform
+import subprocess
+import tomllib
+from pathlib import Path
+
+sdist = next(Path("dist").glob("*.tar.gz"))
+version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["tool"]["poetry"]["version"]
+installed = subprocess.check_output(
+    [str(Path(os.environ["RUNNER_TEMP"]) / "runtime-sdist-smoke/bin/python"),
+     "-c", "import importlib.metadata; print(importlib.metadata.version('actions-runtime'))"],
+    text=True,
+).strip()
+if installed != version:
+    raise SystemExit(f"installed sdist version {installed!r} != {version!r}")
+Path("output").mkdir(exist_ok=True)
+Path("output/sdist-smoke.json").write_text(json.dumps({
+    "artifacts": [{
+        "slot": "sdist",
+        "basename": sdist.name,
+        "status": "success",
+        "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "sha256": hashlib.sha256(sdist.read_bytes()).hexdigest(),
+        "installed_version": installed,
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+    }]
+}, indent=2) + "\\n", encoding="utf-8")
+PY
+""",
+            }
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-build-source-sdist",
+                path="action_server/runtime-build-source.json",
+                pinned=True,
+            )
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-sdist",
+                path="action_server/dist/*.tar.gz",
+                pinned=True,
+            )
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-sdist-smoke",
+                path="action_server/output/sdist-smoke.json",
+                pinned=True,
+            )
+        )
+        return steps
+
+    def wheel_matrix(self):
+        return {
+            "name": [
+                "linux-x64",
+                "linux-arm64",
+                "windows-x64",
+                "macos-arm64",
+            ],
+            "include": [
+                {"name": "linux-x64", "os": "ubuntu-22.04", "python": "3.12"},
+                {
+                    "name": "linux-arm64",
+                    "os": "ubuntu-24.04-arm",
+                    "python": "3.12.15",
+                },
+                {"name": "windows-x64", "os": "windows-2022", "python": "3.12"},
+                {"name": "macos-arm64", "os": "macos-26", "python": "3.12"},
+            ],
+        }
+
+    def native_matrix(self):
+        return {
+            "name": [
+                "linux-x64",
+                "linux-arm64",
+                "windows-x64",
+                "macos-arm64",
+            ],
+            "include": [
+                {"name": "linux-x64", "os": "ubuntu-22.04", "python": "3.12"},
+                {
+                    "name": "linux-arm64",
+                    "os": "ubuntu-24.04-arm",
+                    "python": "3.12.15",
+                },
+                {"name": "windows-x64", "os": "windows-2022", "python": "3.12"},
+                {"name": "macos-arm64", "os": "macos-26", "python": "3.12"},
+            ],
+        }
+
+    def build_wheel_steps(self):
+        steps = [
+            self.resolved_checkout(),
+            *native_arm64_python_steps(self.setup_python(pinned=True)),
+            self.matrix_setup_node(),
+        ]
+        steps.append(
+            {
+                **self.install_devutils(
+                    additional_packages=["cibuildwheel==2.23.4"]
+                ),
+                "working-directory": "action_server",
+            }
+        )
+        steps.append(
+            {
+                "name": "Install Action Server wheel dependencies",
+                "working-directory": "action_server",
+                "run": "uv run --no-project --python 3.12 poetry install --no-interaction",
+                "env": {"ACTION_SERVER_SKIP_DOWNLOAD_IN_BUILD": "true"},
+            }
+        )
+        build_frontend = self.build_frontend()
+        build_frontend["working-directory"] = "action_server"
+        build_oauth = self.build_oauth2_config()
+        build_oauth["working-directory"] = "action_server"
+        steps.extend([build_frontend, build_oauth])
+        steps.append(
+            {
+                "name": "Set macOS deployment target",
+                "if": "${{ matrix.name == 'macos-arm64' }}",
+                "run": "echo 'MACOSX_DEPLOYMENT_TARGET=12.0' >> \"$GITHUB_ENV\"",
+            }
+        )
+        steps.append(
+            {
+                "name": "Build and clean-test exact wheels",
+                "timeout-minutes": 55,
+                "working-directory": "action_server",
+                "run": "uv run --no-project --python 3.12 python -m cibuildwheel --output-dir wheelhouse",
+                "env": {
+                    "CIBW_SKIP": "pp*",
+                    "CIBW_BUILD": "${{ matrix.name == 'linux-x64' && 'cp312-*manylinux*x86_64 cp313-*manylinux*x86_64' || matrix.name == 'linux-arm64' && 'cp312-*manylinux*aarch64 cp313-*manylinux*aarch64' || matrix.name == 'windows-x64' && 'cp312-*win*amd64 cp313-*win*amd64' || 'cp312-*macos*arm64 cp313-*macos*arm64' }}",
+                    "CIBW_BUILD_VERBOSITY": 1,
+                    "CIBW_ARCHS_LINUX": "${{ matrix.name == 'linux-arm64' && 'aarch64' || 'auto' }}",
+                    "CIBW_MANYLINUX_AARCH64_IMAGE": "quay.io/pypa/manylinux2014_aarch64@sha256:31b71c1b6b52aa1369d6aa632fcaad2874a93620556dfb6f99344620e6ccb37b",
+                    "CIBW_ENVIRONMENT": "ACTIONS_CANDIDATE_SOURCE_SHA=${{ needs.resolve.outputs.source_sha }} ACTIONS_EXPECTED_RUNTIME_VERSION=${{ needs.resolve.outputs.runtime_version }}",
+                    "CIBW_TEST_COMMAND": "python \"{project}/scripts/verify_published_runtime_floor.py\" --installed-wheel \"{wheel}\" --checkout-root \"{project}\"",
+                },
+            }
+        )
+        steps.append(
+            {
+                "name": "Record exact wheel smoke receipts",
+                "timeout-minutes": 5,
+                "working-directory": "action_server",
+                "shell": "bash",
+                "env": {"RELEASE_PLATFORM": "${{ matrix.name }}"},
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 python - <<'PY'
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+receipts = []
+for wheel in sorted(Path("wheelhouse").glob("*.whl")):
+    tag = "cp312" if "-cp312-cp312-" in wheel.name else "cp313"
+    receipts.append({
+        "slot": f"wheel-{tag}-{os.environ['RELEASE_PLATFORM']}",
+        "basename": wheel.name,
+        "status": "success",
+        "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+    })
+if len(receipts) != 2:
+    raise SystemExit(f"expected two installed wheel smoke receipts, got {len(receipts)}")
+Path("output").mkdir(exist_ok=True)
+Path("output/wheel-smoke.json").write_text(
+    json.dumps({"artifacts": receipts}, indent=2) + "\\n",
+    encoding="utf-8",
+)
+PY
+""",
+            }
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-wheel-smoke-${{ matrix.name }}",
+                path="action_server/output/wheel-smoke.json",
+                pinned=True,
+            )
+        )
+        steps.append(
+            {
+                "name": "Bind wheel bytes to producer checkout",
+                "timeout-minutes": 5,
+                "working-directory": "action_server",
+                "run": "uv run --no-project --python 3.12 python scripts/write_runtime_build_source.py wheelhouse",
+            }
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-build-source-${{ matrix.name }}",
+                path="action_server/runtime-build-source.json",
+                pinned=True,
+            )
+        )
+        steps.append(
+            {
+                "name": "Qualify exact ARM64 wheels in an RCC environment",
+                "env": {"ACTIONS_EXPECTED_RUNTIME_VERSION": "${{ needs.resolve.outputs.runtime_version }}"},
+                "if": "${{ matrix.name == 'linux-arm64' }}",
+                "timeout-minutes": 35,
+                "working-directory": "action_server",
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 poetry run python -c 'from actions.server._download_rcc import download_rcc; download_rcc()'
+uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_wheel.py --rcc-consumers wheelhouse . --published-dependencies
+uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_wheel.py --verify-evidence wheelhouse arm64-wheel-evidence
+""",
+            }
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-wheels-${{ matrix.name }}",
+                path="action_server/wheelhouse/*",
+                pinned=True,
+            )
+        )
+        return steps
+
+    def build_unified_action_server_binary(self):
+        common_env = {
+            "RC_ACTION_SERVER_FORCE_DOWNLOAD_RCC": "true",
+            "RC_ACTION_SERVER_DO_SELFTEST": "true",
+            "GITHUB_EVENT_NAME": "${{ github.event_name }}",
+            "GITHUB_REF_NAME": "${{ needs.resolve.outputs.source_sha }}",
+        }
+        platform_signing_env = {
+            "MACOS_SIGNING_CERT": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_ACTIONS_RUNTIME || '' }}",
+            "MACOS_SIGNING_CERT_PASSWORD": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_PASSWORD_ACTIONS_RUNTIME || '' }}",
+            "MACOS_SIGNING_CERT_NAME": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_NAME_ACTIONS_RUNTIME || '' }}",
+            "APPLEID": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME || '' }}",
+            "APPLETEAMID": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_TEAM_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME || '' }}",
+            "APPLEIDPASS": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_PASSWORD_ACTIONS_RUNTIME || '' }}",
+            "VAULT_URL": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_URL_ACTIONS_RUNTIME || '' }}",
+            "CLIENT_ID": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CLIENT_ID_ACTIONS_RUNTIME || '' }}",
+            "TENANT_ID": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_TENANT_ID_ACTIONS_RUNTIME || '' }}",
+            "CLIENT_SECRET": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CLIENT_SECRET_ACTIONS_RUNTIME || '' }}",
+            "CERTIFICATE_NAME": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CERTIFICATE_NAME_ACTIONS_RUNTIME || '' }}",
+        }
+        signing_env = common_env | platform_signing_env
+        return [
+            {
+                "name": "Check signing availability",
+                "id": "signing",
+                "shell": "bash",
+                "env": signing_env | {"SIGNING_PLATFORM": "${{ matrix.name }}"},
+                "run": """set -Eeuo pipefail
+present=0
+missing=0
+signed=false
+case "$SIGNING_PLATFORM" in
+  linux-x64|linux-arm64)
+    keys=""
+    for key in MACOS_SIGNING_CERT MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID APPLEIDPASS VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME; do
+      test -z "${!key:-}" || { echo "linux rows must never sign" >&2; exit 1; }
+    done
+    ;;
+  macos-arm64)
+    keys="MACOS_SIGNING_CERT MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID APPLEIDPASS"
+    ;;
+  windows-x64)
+    keys="VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME"
+    ;;
+  *) echo "unexpected signing platform: $SIGNING_PLATFORM" >&2; exit 1 ;;
+esac
+for key in $keys; do
+  if [[ -n "${!key:-}" ]]; then present=$((present + 1)); else missing=$((missing + 1)); fi
+done
+case "$SIGNING_PLATFORM" in
+  macos-arm64)
+    if (( missing > 0 )); then echo "require complete macOS signing credentials" >&2; exit 1; fi
+    signed=true
+    ;;
+  windows-x64)
+    if (( missing > 0 )); then echo "require complete Windows signing credentials" >&2; exit 1; fi
+    signed=true
+    ;;
+esac
+echo "signed=$signed" >> "$GITHUB_OUTPUT"
+""",
+            },
+            {
+                "name": "Build binary (signed)",
+                "working-directory": "action_server",
+                "if": "${{ steps.signing.outputs.signed == 'true' }}",
+                "env": signing_env,
+                "run": f"{run_in_env}poetry run inv build-executable --sign --go-wrapper",
+            },
+            {
+                "name": "Build binary (unsigned Linux only)",
+                "working-directory": "action_server",
+                "if": "${{ steps.signing.outputs.signed != 'true' && startsWith(matrix.name, 'linux-') }}",
+                "env": common_env,
+                "run": f"{run_in_env}poetry run inv build-executable --go-wrapper",
+            },
+        ]
+
+    def build_native_steps(self):
+        steps = [
+            self.resolved_checkout(),
+            *native_arm64_python_steps(self.setup_python(pinned=True)),
+            self.setup_go(pinned=True),
+            self.matrix_setup_node(),
+            {
+                **self.install_devutils(),
+                "working-directory": "action_server",
+            },
+            {
+                "name": "Install Action Server native dependencies",
+                "working-directory": "action_server",
+                "run": "uv run --no-project --python 3.12 poetry install --no-interaction",
+            },
+        ]
+        build_frontend = self.build_frontend()
+        build_frontend["working-directory"] = "action_server"
+        build_oauth = self.build_oauth2_config()
+        build_oauth["working-directory"] = "action_server"
+        steps.extend([build_frontend, build_oauth])
+        steps.extend(self.build_unified_action_server_binary())
+        steps.extend([
+            {
+                "name": "Verify final macOS signature",
+                "if": "runner.os == 'macOS'",
+                "working-directory": "action_server",
+                "run": "codesign --verify --strict --verbose=2 dist/final/action-server",
+            },
+            {
+                "name": "Verify final Windows signature",
+                "if": "runner.os == 'Windows'",
+                "working-directory": "action_server",
+                "shell": "pwsh",
+                "run": "if ((Get-AuthenticodeSignature dist/final/action-server.exe).Status -ne 'Valid') { throw 'Invalid Runtime Authenticode signature' }",
+            },
+        ])
+        steps.append(
+            {
+                "name": "Smoke-test exact native artifact",
+                "timeout-minutes": 10,
+                "working-directory": "action_server",
+                "shell": "bash",
+                "env": {
+                    "RELEASE_PLATFORM": "${{ matrix.name }}",
+                    "RELEASE_BINARY": "${{ matrix.name == 'windows-x64' && 'dist/final/action-server.exe' || 'dist/final/action-server' }}",
+                },
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 python - <<'PY'
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+
+binary = Path(os.environ["RELEASE_BINARY"])
+version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["tool"]["poetry"]["version"]
+observed = subprocess.check_output([str(binary.resolve()), "version"], text=True).strip()
+if observed != version:
+    raise SystemExit(f"native Runtime reports {observed!r}, expected {version!r}")
+platform = os.environ["RELEASE_PLATFORM"]
+suffix = {
+    "linux-x64": "linux64",
+    "linux-arm64": "linuxarm64",
+    "windows-x64": "windows64.exe",
+    "macos-arm64": "macos-arm64",
+}[platform]
+Path("output").mkdir(exist_ok=True)
+Path("output/native-smoke.json").write_text(json.dumps({
+    "artifacts": [{
+        "slot": f"native-{platform}",
+        "basename": f"actions-runtime-{version}-{suffix}",
+        "status": "success",
+        "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+    }]
+}, indent=2) + "\\n", encoding="utf-8")
+PY
+""",
+            }
+        )
+        steps.append(
+            {
+                "name": "Smoke-test exact Linux native artifact",
+                "if": "${{ runner.os == 'Linux' }}",
+                "timeout-minutes": 20,
+                "working-directory": "action_server",
+                "run": "uv run --no-project --python 3.12 poetry run python scripts/verify_installed_decisions.py --binary dist/final/action-server --source-sha \"${{ needs.resolve.outputs.source_sha }}\" --receipt output/installed-decisions.json",
+            }
+        )
+        steps.append(
+            {
+                "name": "Record exact native producer evidence",
+                "timeout-minutes": 5,
+                "working-directory": "action_server",
+                "shell": "bash",
+                "env": {
+                    "RELEASE_PLATFORM": "${{ matrix.name }}",
+                    "SIGNING_STATUS": "${{ steps.signing.outputs.signed == 'true' && 'signed' || 'unsigned' }}",
+                },
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 python - <<'PY'
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from runpy import run_path
+
+root = Path("dist/final")
+files = sorted(path for path in root.rglob("*") if path.is_file() and not path.is_symlink())
+if not files:
+    raise SystemExit("native artifact directory is empty")
+package = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+def measured(pattern, command):
+    raw = subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
+    return re.search(pattern, raw).group(1)
+rcc_version = run_path("src/actions/server/_download_rcc.py")["RCC_VERSION"]
+rcc_name = "rcc-" + rcc_version + (".exe" if sys.platform == "win32" else "")
+rcc, = Path("dist/action-server").rglob(rcc_name)
+contract = run_path("src/actions/server/_rcc_platform.py")
+contract["verify_rcc"](rcc, rcc_version, contract["rcc_asset_name"](sys.platform, platform.machine()))
+with rcc.open("rb") as stream:
+    rcc_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+receipt = {
+    "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+    "tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),
+    "platform": os.environ["RELEASE_PLATFORM"],
+    "toolchain": {
+        "python": platform.python_version(),
+        "poetry": measured(r"([0-9]+\\.[0-9]+\\.[0-9]+)", [sys.executable, "-m", "poetry", "--version"]),
+        "node": measured(r"v([0-9]+\\.[0-9]+\\.[0-9]+)", ["node", "--version"]),
+        "go": measured(r"go([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)", ["go", "version"]),
+        "rcc": rcc_version,
+        "rcc_sha256": rcc_digest,
+    },
+    "version": package["tool"]["poetry"]["version"],
+    "producer_run_id": os.environ["GITHUB_RUN_ID"],
+    "producer_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+    "signing": os.environ["SIGNING_STATUS"],
+    "files": {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in files
+    },
+}
+Path("output").mkdir(exist_ok=True)
+Path("output/native-build-source.json").write_text(json.dumps(receipt, indent=2) + "\\n", encoding="utf-8")
+PY
+""",
+            }
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-native-source-${{ matrix.name }}",
+                path="action_server/output/native-build-source.json",
+                pinned=True,
+            )
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-native-${{ matrix.name }}",
+                path="action_server/dist/final/",
+                pinned=True,
+            )
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-native-smoke-${{ matrix.name }}",
+                path="action_server/output/native-smoke.json",
+                pinned=True,
+            )
+        )
+        steps.append(
+            self.upload_artifact(
+                name="runtime-native-decisions-${{ matrix.name }}",
+                path="action_server/output/installed-decisions.json",
+                if_clause="${{ runner.os == 'Linux' }}",
+                pinned=True,
+            )
+        )
+        return steps
+
+    def resolve_output(self):
+        return "${{ steps.resolve-plan.outputs.source_sha }}"
+
+    def assemble_steps(self):
+        return [
+            self.resolved_checkout("Checkout release workflow control"),
+            *self.setup_python(pinned=True),
+            {
+                "name": "Download all producer artifacts",
+                "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+                "with": {
+                    "pattern": "runtime-*",
+                    "path": "artifacts",
+                    "merge-multiple": False,
+                },
+            },
+            {
+                "name": "Stage canonical release plan",
+                "shell": "bash",
+                "run": "cp artifacts/runtime-release-plan/release-plan.json release-plan.json",
+            },
+            {
+                "name": "Assemble canonical release bundle",
+                "id": "assembled",
+                "timeout-minutes": 15,
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py assemble --plan release-plan.json --artifacts artifacts --output release-bundle
+echo "bundle_digest=$(sha256sum release-bundle/release-bundle.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+""",
+            },
+            self.upload_artifact(
+                name="runtime-release-bundle",
+                path="release-bundle/",
+                pinned=True,
+            ),
+        ]
+
+    def verify_steps(self):
+        return [
+            self.resolved_checkout("Checkout release workflow control"),
+            *self.setup_python(pinned=True),
+            {
+                "name": "Download canonical release bundle",
+                "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+                "with": {
+                    "name": "runtime-release-bundle",
+                    "path": "release-bundle",
+                },
+            },
+            {
+                "name": "Verify exact unpublished release bundle",
+                "timeout-minutes": 20,
+                "env": {
+                    "GH_TOKEN": "${{ github.token }}",
+                    "ASSEMBLED_DIGEST": "${{ needs.assemble.outputs.bundle_digest }}",
+                },
+                "run": """set -Eeuo pipefail
+echo "$ASSEMBLED_DIGEST  release-bundle/release-bundle.json" | sha256sum --check --strict
+# Reject missing platform results, smoke failures, mismatched digests/provenance,
+# duplicate assets, partial uploads, and partial signing state before approval.
+if [[ "${{ needs.resolve.outputs.publication_enabled }}" == "true" ]]; then
+  uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py verify --bundle release-bundle --expect-unpublished
+else
+  uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py verify --bundle release-bundle --qualification-only
+fi
+""",
+            },
+            {
+                "name": "Write qualification or approval summary",
+                "id": "verified",
+                "timeout-minutes": 5,
+                "shell": "bash",
+                "env": {
+                    "PUBLICATION_ENABLED": "${{ needs.resolve.outputs.publication_enabled }}"
+                },
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 python - <<'PY'
+import json
+import os
+from pathlib import Path
+
+bundle = Path("release-bundle")
+manifest = json.loads((bundle / "release-bundle.json").read_text(encoding="utf-8"))
+platforms = json.loads(
+    (bundle / "evidence/platform-results.json").read_text(encoding="utf-8")
+)["platforms"]
+smoke = json.loads(
+    (bundle / "evidence/smoke.json").read_text(encoding="utf-8")
+)
+signing = json.loads(
+    (bundle / "evidence/signing.json").read_text(encoding="utf-8")
+)["native"]
+versions = {"runtime": manifest["runtime_version"], "companions": manifest["companions"]}
+publication_enabled = os.environ["PUBLICATION_ENABLED"] == "true"
+smoke_by_slot = {
+    item["slot"]: item["status"]
+    for item in smoke["artifacts"]
+    if isinstance(item, dict) and item.get("slot") and item.get("status")
+}
+
+with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+    if publication_enabled:
+        summary.write("## Actions Runtime release approval\\n\\n")
+        summary.write(
+            f"- **Destination:** "
+            f"`{', '.join(manifest['approval_summary']['destinations'])}`\\n"
+        )
+    else:
+        summary.write("## Actions Runtime qualification-only dry run\\n\\n")
+        summary.write("- **Publication:** disabled for the legacy 1.3.0 line\\n")
+    summary.write(f"- **Source:** `{manifest['source_sha']}`\\n")
+    summary.write(f"- **Versions:** `{json.dumps(versions, sort_keys=True)}`\\n")
+    summary.write("- **Verified platform results:**\\n")
+    for platform, receipt in sorted(platforms.items()):
+        summary.write(
+            f"  - `{platform}`: `{receipt['status']}`; signing `{signing[platform]}`\\n"
+        )
+    summary.write("- **Exact artifacts and checksums:**\\n")
+    for artifact in manifest["artifacts"]:
+        status = smoke_by_slot.get(artifact["slot"], "checksum")
+        summary.write(
+            f"  - `{artifact['basename']}` ({artifact['size']} bytes, smoke `{status}`): "
+            f"`sha256:{artifact['sha256']}`\\n"
+        )
+PY
+echo "manifest_sha256=$(sha256sum release-bundle/release-bundle.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+""",
+            },
+        ]
+
+    def publish_steps(self):
+        return [
+            self.resolved_checkout("Checkout approved release workflow control"),
+            *self.setup_python(pinned=True),
+            {
+                "name": "Download approved canonical bundle",
+                "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+                "with": {
+                    "name": "runtime-release-bundle",
+                    "path": "release-bundle",
+                },
+            },
+            {
+                "name": "Publish exact canonical bundle",
+                "timeout-minutes": 20,
+                "run": """set -Eeuo pipefail
+echo "$APPROVED_MANIFEST_SHA256  release-bundle/release-bundle.json" | sha256sum --check --strict
+uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0 python action_server/scripts/runtime_release.py publish --bundle release-bundle
+""",
+                "env": {
+                    "APPROVED_MANIFEST_SHA256": "${{ needs.verify.outputs.bundle_digest }}",
+                    "PYPI_TOKEN_ACTIONS_RUNTIME": "${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}",
+                    "GH_TOKEN": "${{ github.token }}",
+                    "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+                },
+            },
+            {
+                "name": "Confirm registry and repository publication",
+                "timeout-minutes": 10,
+                "run": "uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0 python action_server/scripts/runtime_release.py confirm --bundle release-bundle",
+                "env": {
+                    "PYPI_TOKEN_ACTIONS_RUNTIME": "${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}",
+                    "GH_TOKEN": "${{ github.token }}",
+                    "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+                },
+            },
+        ]
+
+    @override
+    def jobs_part(self):
+        return {
+            "jobs": {
+                "resolve": {
+                    "timeout-minutes": 20,
+                    "runs-on": UBUNTU_VERSION,
+                    "outputs": {
+                        "source_sha": "${{ steps.resolve-plan.outputs.source_sha }}",
+                        "runtime_version": "${{ steps.resolve-plan.outputs.runtime_version }}",
+                        "publication_enabled": "${{ steps.resolve-plan.outputs.publication_enabled }}",
+                    },
+                    "steps": self.resolve_steps(),
+                },
+                "build-sdist": {
+                    "timeout-minutes": 45,
+                    "needs": ["resolve"],
+                    "runs-on": "ubuntu-22.04",
+                    "steps": self.build_sdist_steps(),
+                },
+                "build-wheels": {
+                    "timeout-minutes": 75,
+                    "needs": ["resolve"],
+                    "runs-on": "${{ matrix.os }}",
+                    "strategy": {
+                        "fail-fast": self.fail_fast,
+                        "matrix": self.wheel_matrix(),
+                    },
+                    "steps": self.build_wheel_steps(),
+                },
+                "build-native": {
+                    "timeout-minutes": 75,
+                    "needs": ["resolve"],
+                    "runs-on": "${{ matrix.os }}",
+                    "strategy": {
+                        "fail-fast": self.fail_fast,
+                        "matrix": self.native_matrix(),
+                    },
+                    "steps": self.build_native_steps(),
+                },
+                "assemble": {
+                    "timeout-minutes": 30,
+                    "outputs": {"bundle_digest": "${{ steps.assembled.outputs.bundle_digest }}"},
+                    "needs": [
+                        "resolve",
+                        "build-sdist",
+                        "build-wheels",
+                        "build-native",
+                    ],
+                    "runs-on": UBUNTU_VERSION,
+                    "steps": self.assemble_steps(),
+                },
+                "verify": {
+                    "timeout-minutes": 30,
+                    "outputs": {"bundle_digest": "${{ steps.verified.outputs.manifest_sha256 }}"},
+                    "needs": ["resolve", "assemble"],
+                    "runs-on": UBUNTU_VERSION,
+                    "steps": self.verify_steps(),
+                },
+                "publish": {
+                    "if": "needs.resolve.outputs.publication_enabled == 'true'",
+                    "timeout-minutes": 30,
+                    "needs": ["resolve", "verify"],
+                    "runs-on": UBUNTU_VERSION,
+                    "permissions": {"contents": "write", "actions": "read"},
+                    "environment": "pypi",
+                    "steps": self.publish_steps(),
+                },
+            }
+        }
+
+
+ActionServerUnifiedRelease = ActionServerUnifiedRuntimeRelease
+
+
 class ActionServerPyPiRelease(BaseWorkflow):
     name = "Actions Runtime PYPI Release"
     target = "actions_runtime_pypi_release.yml"
@@ -2793,6 +3733,8 @@ class ActionServerPyPiRelease(BaseWorkflow):
                         ".github/workflows/actions_runtime_pypi_release.yml",
                         ".github/workflows/actions_runtime_binary_release.yml",
                         ".github/workflows/actions_runtime_manylinux_release.yml",
+                        ".github/workflows/runtime-release.yml",
+                        "devutils/tests/test_unified_runtime_release_workflow.py",
                         "devutils/tests/test_actions_runtime_release_line.py",
                         "devutils/tests/test_runtime_release_workflows.py",
                         "docs/skills/repository-operations.md",
@@ -4125,6 +5067,7 @@ TARGETS = [
     ActionServerFrozenCatalogRollback(),
     ActionsTests(),
     HttpHelperTests(),
+    ActionServerUnifiedRuntimeRelease(),
     ActionServerPyPiRelease(),
     ActionServerBinaryRelease(),
     ActionServerRuntimeRecovery(),

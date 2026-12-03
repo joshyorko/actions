@@ -978,7 +978,13 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--candidate-sdk-wheelhouse", type=Path)
     parser.add_argument("--candidate-core-wheelhouse", type=Path)
     args = parser.parse_args(arguments)
-    expected_runtime = EXPECTED_RUNTIME
+    expected_runtime = os.environ.get(
+        "ACTIONS_EXPECTED_RUNTIME_VERSION", EXPECTED_RUNTIME
+    )
+    if not re.fullmatch(
+        r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", expected_runtime
+    ):
+        parser.error("ACTIONS_EXPECTED_RUNTIME_VERSION must be a stable X.Y.Z version")
     candidate_sdk = None
     candidate_core = None
     if args.candidate_sdk_wheelhouse is not None:

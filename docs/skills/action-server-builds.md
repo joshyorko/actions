@@ -31,10 +31,18 @@ a build as signed from configuration alone: use the workflow's signing status
 receipt and native release notes. macOS signing/notarization and Windows
 Azure Key Vault signing follow their respective platform paths.
 
+The post-1.3.0 unified workflow requires complete signing inputs for macOS and Windows while extending
+the native matrix to Linux x64, Linux ARM64, Windows x64 and macOS ARM64.
+It reuses the existing `inv build-executable --sign --go-wrapper` and unsigned
+`inv build-executable --go-wrapper` paths; it must not add a credential-free
+fallback on a platform whose signing inputs are partial. Native and wheel smoke
+receipts are produced from the exact resolved community SHA and retained beside
+the assembled bundle before protected publication.
+
 ## Active vendor boundaries and legacy references
 
 - `action_server/src/actions/server/_download_rcc.py:54` builds the RCC
-  `18.19.12` URL under `joshyorko/rcc/releases`; lines 35 and 67–82 verify the
+  `18.20.0` URL under `joshyorko/rcc/releases`; lines 35 and 67–82 verify the
   pinned asset digest before use. `action_server/tasks.py:502–509` exposes the
   download task and `action-server.spec:26` consumes RCC bundle metadata. This
   is an intentional, maintained build dependency. Safe upgrades change the
@@ -93,3 +101,125 @@ outside this build-common cleanup and remain unchanged:
   but do not treat them as active contracts.
 
 The same preservation rule applies to historical release-evidence inventories.
+
+## Post-1.3.0 Runtime release controller
+
+The normal post-1.3.0 Runtime release lane is the metadata-derived
+`action_server/scripts/runtime_release.py` interface. Its `resolve`,
+`assemble`, `verify`, `publish`, and `confirm` subcommands replace neither the
+1.3.0 prepare/publish scripts nor their tests. The existing 1.3.0 legacy
+workflows remain the historical release implementation.
+
+The controller can also qualify the current 1.3.0 source as a nonpublishing
+dry run. `resolve` marks that plan `publication.enabled=false`; local `verify
+--qualification-only` performs the complete build/bundle/evidence admission but
+does not reconcile or mutate PyPI/GitHub, and the protected publication job is
+skipped. A future source version greater than 1.3.0 gets one real protected
+publication approval.
+
+```sh
+python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json
+python action_server/scripts/runtime_release.py assemble --plan release-plan.json \
+  --artifacts artifacts --output release-bundle
+python action_server/scripts/runtime_release.py verify --bundle release-bundle \
+  --expect-unpublished
+python action_server/scripts/runtime_release.py publish --bundle release-bundle
+python action_server/scripts/runtime_release.py confirm --bundle release-bundle
+```
+
+`resolve` reads only the clean checkout. It derives the pinned source SHA,
+Runtime `actions-runtime` version, and `actions-core`,
+`actions-http-helper`, and `actions-work-items` versions from Poetry metadata.
+It emits no operator SHA, version, run-ID, checksum, or destination fields:
+the GitHub and PyPI destinations are fixed by the repository contract. A
+resolved plan requires Linux x64/ARM64, Windows x64, and macOS ARM64; it
+contains exactly one sdist, CPython 3.12/3.13 wheels for every platform, four
+native binaries, and the native checksum asset.
+
+`assemble` accepts either the canonical flat bundle inputs or the exact
+per-artifact directories downloaded by the generated workflow. The latter form
+is not flattened with a permissive multi-artifact merge: it retains every
+producer, source-receipt and smoke-receipt namespace so duplicate or omitted
+files cannot overwrite one another. Assembly maps raw `action-server` binaries
+to their versioned release names, preserves cibuildwheel's composite manylinux
+platform tags, derives the native checksum file, and writes canonical
+`evidence/producer.json`, `evidence/platform-results.json`,
+`evidence/smoke.json`, and `evidence/signing.json`.
+
+Producer evidence binds source SHA, run and attempt, and toolchain. Platform
+evidence requires every row to report success. Smoke evidence requires a
+success and exact SHA-256 for every wheel, sdist, and native artifact; Linux
+also requires the installed Decisions receipts, while the exact wheel probe
+imports the installed Work Items distribution. Signing evidence requires a
+per-native platform `signed` or `unsigned` status; `failed`, `partial`, `bad`,
+or missing status is rejected. Unified publication requires Linux to be
+unsigned and macOS/Windows to be signed. Signing variables are populated only
+for the platform row that uses them, and macOS/Windows fail if any required
+credential is absent; Linux fails if a signing credential is exposed to its
+row. These paths retain the existing platform signing implementation. The
+output is `release-bundle.json` plus exact copied artifacts and evidence. Its
+JSON is sorted and contains only stable identities, sizes, and SHA-256 digests.
+
+Assembly rejects path traversal, symlinks, hardlinks, nonregular members,
+duplicate basenames or slots, missing or extra artifacts, wrong versions,
+missing evidence or smoke results, wrong smoke digests or sources, bad
+producer/run/toolchain identities, and invalid signing states. Package wheel
+and sdist parsing reuse `publish_verified_runtime.py`; bundle inventory and
+remote reconciliation remain distinct publish-time checks.
+
+Wheel identity is its parsed distribution/version/interpreter/ABI/platform-tag
+set, not the textual order of equivalent manylinux platform tags. Producer
+receipt and downloaded filenames must map one-to-one to the plan's wheel slots
+but may retain any valid cibuildwheel tag ordering. Every distribution source
+receipt records measured tool versions; unavailable tools on non-owning rows
+are recorded as `null` rather than failing the row (for example, the sdist job
+does not install cibuildwheel). Wheel admission requires cibuildwheel from the build interpreter.
+Distribution receipts leave RCC unset. Every native producer hashes the RCC
+inside its frozen distribution and checks it against the platform's release
+checksum. The native build runs from `action_server/`; the wrapper must report
+the resolved Runtime version, and signed wrappers pass the native platform's
+signature verifier before the receipt is written. Smoke and installed native receipts record their
+producing run and attempt; the controller rejects invented plan-only
+provenance.
+
+`verify --expect-unpublished` is read-only. It verifies every local member and
+the exact companion Core, HTTP Helper and Work Items versions on PyPI, then
+fails if PyPI or GitHub already has the Runtime version. `publish` reconciles the
+actual PyPI and GitHub state and uploads only exact missing files. Unexpected,
+duplicate, mismatched, or published-partial assets fail closed and are never
+overwritten or retried as uncertain writes. The first successful state is a
+manifest-bound draft; reruns reuse that identity and add only missing exact
+files, then create or retain the exact source-bound tag. `confirm` readbacks all
+PyPI and GitHub files/digests and requires exact tag and native release
+provenance.
+
+The protected approval summary is rendered only after bundle verification and
+reads the retained manifest plus platform, smoke and signing evidence. It must
+show verified per-platform status/signing and the exact artifact basename,
+size, smoke status and SHA-256. Planned matrix metadata is not a substitute
+for verified results.
+
+Configure `joshyorko` as a required reviewer on the repository's `pypi`
+environment before dispatching a publishable version. A named environment
+alone permits a job to start without review. Preflight reads its protection
+rules before building. Before the first write, the publish command checks the
+current run's deployment review history for the owner's approval of `pypi`.
+The 1.3.0 qualification path requires neither a review nor publication access.
+
+For recovery, retain the assembled bundle and evidence; do not rebuild or
+substitute artifacts. Re-run `verify` and then `publish` only after correcting
+the recorded mismatch if the bundle itself fails admission. Runner-not-assigned,
+smoke-failed, and publication-failed states are separate operational outcomes:
+resume only the uncompleted stage or file set. Re-run the failed publication
+job with its original retained bundle after a partial external write; do not
+dispatch a fresh release or rebuild artifacts. The protected job checks the approved manifest SHA-256 before its first
+registry operation. The private draft body binds the inventory of artifact
+and evidence digests, including on a retry from the same source commit.
+The tag and public release require complete readback from both destinations.
+A complete matching retry performs no writes.
+
+A failed producer can rerun in the original workflow run. Keep successful
+rows and replace only the failed job's partial uploads. Each artifact's smoke
+and producer receipts must agree on the actual producing attempt. A later
+assembly attempt can include completed rows from earlier attempts in the same
+run. The plan and assembled bundle keep their original artifact identities.

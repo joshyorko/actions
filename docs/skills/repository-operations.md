@@ -1936,11 +1936,52 @@ wrapper, so worker readiness and shutdown checks must inspect the recursive
 process tree, identify preload workers, and retain `(pid, creation_time)` pairs
 to avoid treating a reused PID as the original child.
 Runtime release authority is one generated PyPI workflow for `actions-runtime-*`
-tags. It builds one sdist and the supported cp312/cp313 macOS arm64, manylinux
-x86_64, and Windows amd64 wheels into one retained artifact set. Poetry 2.1.1
+tags. It builds one sdist and the supported cp312/cp313 macOS ARM64, manylinux
+x86-64/ARM64, and Windows x64 wheels into one retained artifact set. Poetry 2.1.1
 and the committed lock remain authoritative; cibuildwheel 2.23.4 must clean-test
 each final repaired wheel with
 `verify_published_runtime_floor.py --installed-wheel "{wheel}" --checkout-root "{project}"`.
+
+Post-1.3.0 releases use `.github/workflows/runtime-release.yml`, generated from
+`.github/workflows/_gen_workflows.py`; `runtime-release-prepare.yml` and
+`runtime-release-publish.yml` retain the 1.3.0 manual prepare/publish behavior
+and must not be changed into the unified lane. The unified workflow dispatches
+with zero operator inputs and resolves the merged community commit, package
+versions and companion packages through
+`action_server/scripts/runtime_release.py resolve --root . --output release-plan.json --preflight`.
+For a publishable version, preflight checks companion availability and existing
+registry/release state before allocating build rows. The 1.3.0 qualification
+path skips registry lookups.
+Its matrix builds CPython 3.12/3.13 wheels and native executables for Linux
+x64, Linux ARM64, Windows x64 and macOS ARM64, plus the sdist. Build jobs
+checkout the exact resolved SHA and upload per-platform artifacts; `assemble`
+binds those namespaced directories to the plan and synthesizes the one
+canonical producer/platform/smoke/signing evidence set. It must not use
+`merge-multiple` across same-named producer receipts. `verify
+--expect-unpublished` must
+reject missing platform/smoke results, mismatched digests/provenance, duplicate
+assets or partial uploads before approval, and only the protected `pypi`
+environment may run `publish` followed by `confirm`. The approval summary is
+the source, versions, verified platform/signing/smoke results, exact artifact
+sizes/checksums and destination, read from the admitted bundle rather than the
+planned matrix. Equivalent manylinux wheel tag ordering is normalized to the
+same parsed slot; it is not an exact-text filename contract. Linux rows must
+receive no signing secrets and remain unsigned, while macOS/Windows require
+their complete platform credential set and a signed result. Current 1.3.0 is
+qualification-only: it can exercise the full no-publication dry run, but the
+publish job remains skipped until metadata advances beyond 1.3.0. Every
+`runtime_release.py` controller stage runs through a pinned Python 3.12
+`uv run --no-project --with packaging==25.0` environment; do not rely on
+runner-image packages for wheel filename parsing. The 1.3.0 summary title is
+“qualification-only dry run,” explicitly says publication is disabled, and
+omits publication destinations. Concurrency
+must remain non-cancelling and retries may rerun only failed or missing stages;
+the controller, rather than manual workflow inputs or ad hoc uploads, owns
+canonical inventory, resume state and duplicate/publication rejection.
+
+For the unified lane, test structure and action contracts in
+`devutils/tests/test_unified_runtime_release_workflow.py`; preserve ordinary PR
+checks and do not make PR-versus-merged-tree qualification a release dependency.
 The shared verifier runs `pip check`, the existing public API and CLI probes,
 and an inventory of every installed Runtime Python member. It requires exact
 member-byte equality with that selected wheel, scans all members for private
