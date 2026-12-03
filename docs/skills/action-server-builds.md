@@ -171,7 +171,10 @@ fails before building. The Windows producer checks the final executable for
 receives signing credentials. Native and distribution producers measure
 `poetry --version` using the build CLI on PATH. From `action_server/`,
 `python -m poetry` imports the local `build.py` in place of Poetry’s build
-dependency and fails to import `BuildBackendException`. The
+dependency and fails to import `BuildBackendException`. Wheel producers record
+the installed cibuildwheel distribution version from the build interpreter via
+`importlib.metadata.version("cibuildwheel")`. A missing distribution fails the
+wheel producer immediately. The sdist producer can omit this tool. The
 output is `release-bundle.json` plus exact copied artifacts and evidence. Its
 JSON is sorted and contains only stable identities, sizes, and SHA-256 digests.
 

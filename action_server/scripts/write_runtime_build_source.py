@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from importlib import metadata
 from pathlib import Path
 
 package = Path(__file__).resolve().parents[1]
@@ -29,6 +30,13 @@ def version(command):
     return match.group(1) if match else None
 
 
+try:
+    wheel_builder_version = metadata.version("cibuildwheel")
+except metadata.PackageNotFoundError:
+    if any(path.suffix == ".whl" for path in files):
+        raise
+    wheel_builder_version = None
+
 result = {
     "source_sha": subprocess.check_output(
         ["git", "rev-parse", "HEAD"], text=True
@@ -44,7 +52,7 @@ result = {
     "toolchain": {
         "python": platform.python_version(),
         "poetry": version(["poetry", "--version"]),
-        "cibuildwheel": version([sys.executable, "-m", "cibuildwheel", "--version"]),
+        "cibuildwheel": wheel_builder_version,
         "node": version(["node", "--version"]),
         "rcc": None,
     },

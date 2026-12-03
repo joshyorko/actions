@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).parents[2]
 SCRIPT = ROOT / "action_server" / "scripts" / "runtime_release.py"
 
@@ -343,7 +342,12 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
     )
 
 
-def test_build_source_receipt_tolerates_unavailable_sdist_tools(tmp_path):
+@pytest.mark.parametrize(
+    "wheel,builder_installed", [(False, False), (True, True), (True, False)]
+)
+def test_build_source_receipt_measures_installed_wheel_builder(
+    tmp_path, wheel, builder_installed
+):
     package = tmp_path / "action_server"
     scripts = package / "scripts"
     source = package / "dist"
@@ -357,7 +361,14 @@ def test_build_source_receipt_tolerates_unavailable_sdist_tools(tmp_path):
         '[tool.poetry]\nname = "actions-runtime"\nversion = "1.4.0"\n'
     )
     (module / "_download_rcc.py").write_text('RCC_VERSION = "18.20.0"\n')
-    (source / "actions_runtime-1.4.0.tar.gz").write_bytes(b"sdist")
+    if wheel:
+        (source / "actions_runtime-1.4.0-py3-none-any.whl").write_bytes(b"wheel")
+    else:
+        (source / "actions_runtime-1.4.0.tar.gz").write_bytes(b"sdist")
+    if builder_installed:
+        dist_info = scripts / "cibuildwheel-2.23.4.dist-info"
+        dist_info.mkdir()
+        (dist_info / "METADATA").write_text("Name: cibuildwheel\nVersion: 2.23.4\n")
     event = tmp_path / "event.json"
     event.write_text("{}")
     subprocess.run(
@@ -392,14 +403,23 @@ def test_build_source_receipt_tolerates_unavailable_sdist_tools(tmp_path):
     git = shutil.which("git")
     assert git
     env["PATH"] = str(Path(git).parent)
-    subprocess.run(
-        [sys.executable, str(scripts / script.name), "dist"],
+    result = subprocess.run(
+        [sys.executable, "-E", "-S", str(scripts / script.name), "dist"],
         cwd=package,
         env=env,
-        check=True,
+        capture_output=True,
+        text=True,
     )
-    receipt = json.loads((package / "runtime-build-source.json").read_text())
-    assert receipt["toolchain"]["cibuildwheel"] is None
+    receipt_path = package / "runtime-build-source.json"
+    if wheel and not builder_installed:
+        assert result.returncode != 0
+        assert "PackageNotFoundError" in result.stderr
+        assert "cibuildwheel" in result.stderr
+        assert not receipt_path.exists()
+        return
+    result.check_returncode()
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["toolchain"]["cibuildwheel"] == ("2.23.4" if wheel else None)
     assert receipt["toolchain"]["rcc"] is None
 
 
