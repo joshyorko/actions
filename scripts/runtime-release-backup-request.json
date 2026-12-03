@@ -1,7 +1,7 @@
 {
-  "purpose": "Preserve all-platform Runtime 1.2.0 independent replacement copy",
-  "source_run_id": 46809967235,
-  "source_sha": "9ac8bc591422e12a3a6e583cbac07a12b09e387a",
-  "version": "1.2.0",
-  "manifest_sha256": "a744eace0b7088df0ef593bd7490f1eef5fe102c749f917ac32b9a79d745a94f"
+  "purpose": "Preserve Runtime 1.3.0 Linux and Windows independent copy 1",
+  "source_run_id": 47128562760,
+  "source_sha": "23fd69ae49c8aa5cc40988d333de663acf434e2f",
+  "version": "1.3.0",
+  "manifest_sha256": "87bc683a6248f517bbee672f9fe2bb8ba3fd7919fd14fbc19d8fa6e7e5adc5e6"
 }
