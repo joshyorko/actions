@@ -93,3 +93,66 @@ outside this build-common cleanup and remain unchanged:
   but do not treat them as active contracts.
 
 The same preservation rule applies to historical release-evidence inventories.
+
+## Post-1.3.0 Runtime release controller
+
+The normal post-1.3.0 Runtime release lane is the metadata-derived
+`action_server/scripts/runtime_release.py` interface. Its `resolve`,
+`assemble`, `verify`, `publish`, and `confirm` subcommands replace neither the
+1.3.0 prepare/publish scripts nor their tests. The existing 1.3.0 legacy
+workflows remain the historical release implementation.
+
+```sh
+python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json
+python action_server/scripts/runtime_release.py assemble --plan release-plan.json \
+  --artifacts artifacts --output release-bundle
+python action_server/scripts/runtime_release.py verify --bundle release-bundle \
+  --expect-unpublished
+python action_server/scripts/runtime_release.py publish --bundle release-bundle
+python action_server/scripts/runtime_release.py confirm --bundle release-bundle
+```
+
+`resolve` reads only the clean checkout. It derives the pinned source SHA,
+Runtime `actions-runtime` version, and `actions-core`,
+`actions-http-helper`, and `actions-work-items` versions from Poetry metadata.
+It emits no operator SHA, version, run-ID, checksum, or destination fields:
+the GitHub and PyPI destinations are fixed by the repository contract. A
+resolved plan requires Linux x64/ARM64, Windows x64, and macOS ARM64; it
+contains exactly one sdist, CPython 3.12/3.13 wheels for every platform, four
+native binaries, and the native checksum asset.
+
+`assemble` accepts a prebuilt artifact directory plus
+`evidence/producer.json`, `evidence/platform-results.json`,
+`evidence/smoke.json`, and `evidence/signing.json`. Producer evidence binds
+source SHA, run and attempt, and toolchain. Platform evidence requires every
+row to report success. Smoke evidence requires a success and exact SHA-256 for
+every wheel, sdist, and native artifact. Signing evidence requires a per-native
+platform `signed` or `unsigned` status; `failed`, `partial`, `bad`, or missing
+status is rejected. Linux may be unsigned, but macOS/Windows signing paths retain
+their existing credential and signing protections. The output is
+`release-bundle.json` plus exact copied artifacts and evidence. Its JSON is
+sorted and contains only stable identities, sizes, and SHA-256 digests.
+
+Assembly rejects path traversal, symlinks, hardlinks, nonregular members,
+duplicate basenames or slots, missing or extra artifacts, wrong versions,
+missing evidence or smoke results, wrong smoke digests or sources, bad
+producer/run/toolchain identities, and invalid signing states. Package wheel
+and sdist parsing reuse `publish_verified_runtime.py`; bundle inventory and
+remote reconciliation remain distinct publish-time checks.
+
+`verify --expect-unpublished` is read-only. It verifies every local member and
+then fails if PyPI or GitHub already has the version. `publish` reconciles the
+actual PyPI and GitHub state and uploads only exact missing files. Unexpected,
+duplicate, mismatched, or published-partial assets fail closed and are never
+overwritten or retried as uncertain writes. The first successful state is a
+manifest-bound draft; reruns reuse that identity and add only missing exact
+files, then create or retain the exact source-bound tag. `confirm` readbacks all
+PyPI and GitHub files/digests and requires exact tag and native release
+provenance.
+
+For recovery, retain the assembled bundle and evidence; do not rebuild or
+substitute artifacts. Re-run `verify` and then `publish` only after correcting
+the recorded mismatch if the bundle itself fails admission. Runner-not-assigned,
+smoke-failed, and publication-failed states are separate operational outcomes:
+resume only the uncompleted stage or file set. A complete matching retry is a
+no-op.
