@@ -47,6 +47,40 @@ This guide is the repository contract for capability/execution provenance. It
 does not define agent or LLM tracing, and it does not make telemetry a source
 of execution authority.
 
+## Chat attachments
+
+`actions.chat` files are conversation-scoped exchange, distinct from Action
+Server Run artifacts. Run artifacts are keyed and authorized by Runtime Run
+identity; they are not automatically visible to a later chat invocation.
+`ACTIONS_FILE_MANAGEMENT_URL` is the canonical SDK configuration. The deprecated
+`SEMA4AI_FILE_MANAGEMENT_URL` and `FILE_MANAGEMENT_URL` names remain fallback
+aliases in that order. An explicit `file://` URI selects the local development
+backend; it stores files in one shared directory and does not isolate threads.
+Local file URIs use the repository URI helper's filesystem normalization,
+including lowercase Windows drive letters; compare paths through that helper
+rather than assuming URI conversion preserves drive-letter case. Local writes
+atomically replace a same-named file. Remote duplicate-name
+behavior is defined by the configured service and is not established by this
+SDK. \`list_files\` sorts returned names lexically in both local and remote modes;
+this makes client output deterministic without imposing ordering on the remote
+service. Names are single portable filename components, and the SDK rejects
+local symlink escapes.
+
+The remote SDK protocol asks a configured service to list, resolve, and create
+thread files, then transfers bytes through the returned HTTPS URL. HTTP is
+allowed only for loopback development endpoints, with same-origin transfer
+URLs. Redirects and `file://` transfer URLs are rejected. The SDK bounds each
+transfer to 50 MiB and includes the declared content type in the upload request.
+These client checks do not provide server-side identity, authorization,
+conversation membership, tenant isolation, duplicate handling, or atomic
+publication. The `x-action-invocation-context` request header is context, not
+authorization. The repository's protocol test server proves the SDK's synthetic
+HTTP ingress/egress path only; it is not an owned production service or
+authorized-client acceptance. Do not claim automatic chat attachment delivery
+from MCP resource links, Executor results, Run artifacts, or files merely
+written inside an action container. A deployed attachment service and its
+server-side scope checks remain a release prerequisite for remote chat exchange.
+
 ## Version and identity
 
 The contract version is `actions.runtime.evidence/v1`. Every request, Run, and

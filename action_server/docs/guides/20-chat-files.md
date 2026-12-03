@@ -1,20 +1,18 @@
 ## Historical: Working with Files in Chat Actions
 
-This guide is retained for provenance only. Its legacy editor integration and
-environment-variable contract are not part of the current Actions Runtime.
+This guide is retained for historical API examples. Its legacy editor setup,
+vendor configuration and production storage claims are not part of the current
+Actions Runtime. Current configuration and security limits are documented in
+the [chat attachment contract](../../../docs/skills/provenance-observability.md#chat-attachments).
 
 The `actions.chat` module provides functionality to attach and retrieve files during chat interactions.
 
 ### Why These APIs Are Needed
 
-These APIs are essential because when running in the cloud (Workroom), actions don't have access to the local filesystem.
-
-`CAVEAT`: It's possible to access files locally when developing an action in VSCode, but then, later on, when running in the cloud, where
-multiple servers may be involved, files stored in one action will NOT be available in a new action invocation.
-
-As such, the `actions.chat` module was created to provide a consistent way to handle files across both local and cloud environments.
-
-`NOTE`: Data shared through these APIs are properly isolated between different chat threads, so, for instance, files uploaded in one chat thread are not available in another.
+Local `file://` storage shares one configured directory across all invocations
+and does not isolate threads. Remote thread isolation and authorization depend
+on a separately configured attachment service; the SDK context header is not
+authorization, and this repository does not provide that service.
 
 ### Available Functions
 
@@ -123,17 +121,16 @@ def get_notes(search: str="") -> Response[list[str]]:
 
 The storage location for files depends on the environment and how the action is being run:
 
-1. **In VSCode with Sema4.ai Extension**:
-   When running actions in VSCode with the Sema4.ai Extension, files are stored in a local directory at:
+1. **Local development**:
+   Set `ACTIONS_FILE_MANAGEMENT_URL` to an explicit local URI:
 
    ```
    file://<path-to-action-package>/devdata/chat-files
    ```
 
-   This is the default behavior specifically for the VSCode development environment.
-
-2. **In Production (Workroom)**:
-   When running in production through Workroom, files are automatically stored in cloud storage.
-
-3. **Custom Configuration**:
-   For other development environments or custom setups, you can override the storage location by setting the `SEMA4AI_FILE_MANAGEMENT_URL` environment variable.
+2. **Remote service**:
+   Configure `ACTIONS_FILE_MANAGEMENT_URL` to an independently operated HTTPS
+   service implementing the SDK thread-file protocol. The deprecated
+   `SEMA4AI_FILE_MANAGEMENT_URL` and `FILE_MANAGEMENT_URL` environment names
+   remain fallbacks for existing clients. The SDK does not establish server-side
+   authorization or guarantee that a chat UI will show uploaded files.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -75,6 +76,37 @@ def _generated_action_entries(action_source: bytes | None = None) -> list:
             b"        self.assertEqual(generated_echo(value='synthetic'), 'synthetic')\n",
         ),
     ]
+
+
+def test_vertical_exact_pin_passes_compiler_and_rejects_published_version():
+    helper_path = (
+        REPOSITORY_ROOT
+        / "developer/tests/prepare_internal_child_real_vertical_rcc.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "vertical_preparation_compiler_test", helper_path
+    )
+    assert spec and spec.loader
+    helper = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = helper
+    spec.loader.exec_module(helper)
+
+    candidate_hash = "0123456789abcdef" + "0" * 48
+    version = helper._source_bound_test_version("1.1.1", candidate_hash)
+    manifest = (
+        "name: actions340-real-vertical-action\n"
+        "description: Actions 340 real child vertical Action\n"
+        "dependencies:\n"
+        "  conda-forge:\n"
+        "    - python=3.12.15\n"
+        "    - pip=24\n"
+        "  pypi:\n"
+        f"    - actions-core={version}\n"
+    ).encode()
+
+    helper._validate_action_manifest(manifest, version)
+    with pytest.raises(ValueError, match="exactly pin"):
+        helper._validate_action_manifest(manifest, "1.1.1")
 
 
 class _FakeCompilerExecutor:

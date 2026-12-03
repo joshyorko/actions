@@ -1,14 +1,140 @@
 """Exercise installed-vertical RCC admission without downloads or host mutation."""
 
+import base64
+import csv
 import hashlib
 import importlib.util
+import io
 import os
+import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
 import pytest
+
+
+def _preparation_module():
+    path = Path(__file__).with_name("prepare_internal_child_real_vertical_rcc.py")
+    spec = importlib.util.spec_from_file_location("vertical_preparation_test", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _write_core_wheel(path: Path, version: str, package_bytes: bytes) -> None:
+    dist_info = f"actions_core-{version}.dist-info"
+    members = {
+        "actions/__init__.py": package_bytes,
+        f"{dist_info}/METADATA": (
+            f"Metadata-Version: 2.1\nName: actions-core\nVersion: {version}\n\n"
+        ).encode(),
+        f"{dist_info}/WHEEL": b"Wheel-Version: 1.0\n",
+    }
+    rows = []
+    for name, content in members.items():
+        digest = base64.urlsafe_b64encode(
+            hashlib.sha256(content).digest()
+        ).decode().rstrip("=")
+        rows.append((name, "sha256=" + digest, str(len(content))))
+    record_name = f"{dist_info}/RECORD"
+    rows.append((record_name, "", ""))
+    record = io.StringIO()
+    csv.writer(record, lineterminator="\n").writerows(rows)
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+        archive.writestr(record_name, record.getvalue())
+
+
+def test_source_bound_core_version_excludes_published_release():
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
+
+    module = _preparation_module()
+    candidate_hash = "0123456789abcdef" + "0" * 48
+    version = module._source_bound_test_version("1.1.1", candidate_hash)
+    exact = SpecifierSet("==" + version)
+    assert Version(version) in exact
+    assert Version("1.1.1") not in exact
+    assert version == "1.1.1." + str(1 + int(candidate_hash[:15], 16))
+    assert 0 < int(version.rsplit(".", 1)[1]) < 2**64 - 1
+    maximum_hash = "f" * 64
+    maximum_version = module._source_bound_test_version("1.1.1", maximum_hash)
+    assert maximum_version == "1.1.1." + str(1 + int("f" * 15, 16))
+    assert int(maximum_version.rsplit(".", 1)[1]) < 2**64 - 1
+    with pytest.raises(ValueError, match="SHA-256"):
+        module._source_bound_test_version("1.1.1", "not-a-digest")
+
+
+def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_path):
+    module = _preparation_module()
+    candidate_hash = "0123456789abcdef" + "0" * 48
+    version = module._source_bound_test_version("1.1.1", candidate_hash)
+
+    project = tomllib.loads(
+        (Path(__file__).parents[2] / "action_server/pyproject.toml").read_text()
+    )
+    runtime_range = project["tool"]["poetry"]["dependencies"]["actions-core"][
+        "version"
+    ]
+    runtime_wheel = tmp_path / "runtime-requirement-fixture.whl"
+    try:
+        with zipfile.ZipFile(runtime_wheel, "w") as archive:
+            archive.writestr(
+                "actions_runtime-0.dist-info/METADATA",
+                "Metadata-Version: 2.1\nName: actions-runtime\nVersion: 0\n"
+                f"Requires-Dist: actions-core ({runtime_range})\n\n",
+            )
+        script = Path(__file__).with_name("run_internal_child_vertical_ci.sh").read_text()
+        marker = (
+            '"$host_venv/bin/python" - "$core_version" "$core_test_version" '
+            '"$runtime_wheel" <<\'PY\'\n'
+        )
+        check_block = script.split(marker, 1)[1].split("\nPY", 1)[0]
+        subprocess.run(
+            [sys.executable, "-", "1.1.1", version, str(runtime_wheel)],
+            input=check_block,
+            text=True,
+            check=True,
+            capture_output=True,
+        )
+    finally:
+        runtime_wheel.unlink(missing_ok=True)
+
+
+def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):
+    module = _preparation_module()
+    candidate = tmp_path / "candidate.whl"
+    _write_core_wheel(candidate, "1.1.1", b"candidate package bytes")
+    candidate_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    test_version = module._source_bound_test_version("1.1.1", candidate_hash)
+    test_candidate = tmp_path / f"actions_core-{test_version}-py3-none-any.whl"
+    _write_core_wheel(test_candidate, test_version, b"candidate package bytes")
+    assert (
+        module._verify_test_candidate_wheel(
+            candidate.read_bytes(), test_candidate.read_bytes(), candidate_hash
+        )
+        == test_version
+    )
+    staged_directory = tmp_path / "action-role"
+    staged_directory.mkdir()
+    staged_candidate = staged_directory / test_candidate.name
+    shutil.copyfile(test_candidate, staged_candidate)
+    module._verify_staged_test_wheel(
+        test_candidate,
+        staged_candidate,
+        hashlib.sha256(test_candidate.read_bytes()).hexdigest(),
+    )
+    _write_core_wheel(test_candidate, test_version, b"changed package bytes")
+    with pytest.raises(ValueError, match="changed candidate package bytes"):
+        module._verify_test_candidate_wheel(
+            candidate.read_bytes(), test_candidate.read_bytes(), candidate_hash
+        )
 
 
 @pytest.mark.parametrize("embedded", [b"current built Canvas", b"stale Canvas"])

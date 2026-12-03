@@ -1,6 +1,28 @@
 from actions._action import get_x_action_invocation_context
 
 FileId = str
+_MAX_FILE_SIZE = 50 * 1024 * 1024
+
+
+def _remote_url(value: str, *, allow_http_loopback: bool = False) -> str:
+    """Validate a service or presigned URL before sending data to it."""
+    import urllib.parse
+
+    parsed = urllib.parse.urlparse(value)
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
+        raise ValueError("Attachment service returned an unsafe URL")
+    if parsed.scheme == "http" and (
+        not allow_http_loopback
+        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+    ):
+        raise ValueError("Attachment service URLs must use HTTPS")
+    return value
 
 
 class _Client:
@@ -9,8 +31,9 @@ class _Client:
     def __init__(self, file_management_url_value: str = ""):
         """
 
-        :param file_management_url_value: If given uses this value for the url, otherwise
-        it will use the value of the SEMA4AI_FILE_MANAGEMENT_URL environment variable, if set.
+        :param file_management_url_value: Service URL or explicit local file URI.
+            Otherwise ACTIONS_FILE_MANAGEMENT_URL is used, followed by the
+            deprecated SEMA4AI_FILE_MANAGEMENT_URL and FILE_MANAGEMENT_URL aliases.
         """
         import os
         import urllib
@@ -19,10 +42,13 @@ class _Client:
 
         if not file_management_url_value:
             file_management_url_value = os.environ.get(
-                "SEMA4AI_FILE_MANAGEMENT_URL", ""
+                "ACTIONS_FILE_MANAGEMENT_URL", ""
             )
             if not file_management_url_value:
-                # Backward compatibility
+                file_management_url_value = os.environ.get(
+                    "SEMA4AI_FILE_MANAGEMENT_URL", ""
+                )
+            if not file_management_url_value:
                 file_management_url_value = os.environ.get("FILE_MANAGEMENT_URL", "")
         else:
             file_management_url_value = file_management_url_value
@@ -30,10 +56,8 @@ class _Client:
         self._url = file_management_url_value
         if not self._url:
             raise ValueError(
-                """The SEMA4AI_FILE_MANAGEMENT_URL environment variable is not set.
-It must be set either to the service URL (https://localhost:56781/server)
-or to a local file system path (file:///path/to/directory) where
-files will be stored to or accessed from."""
+                """Set ACTIONS_FILE_MANAGEMENT_URL to an HTTPS attachment service
+or an explicit local file URI (file:///path/to/directory)."""
             )
 
         parsed_url = urllib.parse.urlparse(self._url)
@@ -41,41 +65,43 @@ files will be stored to or accessed from."""
         if self._is_local_mode:
             self._local_path = _uris.to_fs_path(self._url)
         else:
+            if parsed_url.query or parsed_url.fragment:
+                raise ValueError(
+                    "Attachment service URL must not contain query or fragment"
+                )
+            self._url = _remote_url(
+                self._url,
+                allow_http_loopback=parsed_url.scheme == "http"
+                and parsed_url.hostname in {"localhost", "127.0.0.1", "::1"},
+            ).rstrip("/")
             self._local_path = None
 
     def is_local_mode(self) -> bool:
         return self._is_local_mode
 
     def get_bytes(self, filename: str, thread_id: str) -> bytes:
-        import os.path
-        from pathlib import Path
-
-        from actions import _uris
-
+        self._validate_filename(filename)
         if self.is_local_mode():
-            # Join the filename to the uri
             assert (
                 self._local_path is not None
             ), "Expected local_path to be set when in local mode."
-            path = os.path.join(self._local_path, filename)
-
-            p = Path(path)
-            return p.read_bytes()
+            p = self._local_file_path(filename, create_parent=False)
+            return self._read_local_bounded(p)
         else:
             # In this case we have the following protocol to follow: a GET request
             # is done to the server (to <_url>/threads) sending the `x-action-invocation-context`
             # header with a body with a json with {"file_name": <filename>}. The server
             # will then respond with a body with:
             # response.body {
-            # file_url: string // presigned-get URL (could be the path to a local file such as file://c/temp/save-to-file.pdf or an S3 URL)
+            # file_url: HTTPS presigned-get URL (HTTP is accepted only for a same-origin loopback development service)
             # }
             # The client will then do a GET request to the file_url with the content of the file and
             # should later send the upload complete notification.
-            import urllib
+            from urllib.parse import quote
 
             import actions_http
 
-            url = f"{self._url}/threads/{thread_id}/file-by-ref"
+            url = f"{self._url}/threads/{quote(thread_id, safe='')}/file-by-ref"
             headers = {
                 "Content-Type": "application/json",
                 "x-action-invocation-context": get_x_action_invocation_context(),
@@ -83,7 +109,7 @@ files will be stored to or accessed from."""
 
             # Send the initial request
             response = actions_http.get(
-                url, fields={"file_ref": filename}, headers=headers
+                url, fields={"file_ref": filename}, headers=headers, redirect=False
             )
             self._raise_for_status(
                 f"Failed to get file {filename} from {self._url}.", response, (200,)
@@ -93,31 +119,108 @@ files will be stored to or accessed from."""
             file_url = response_data.get("file_url")
             if not file_url:
                 raise ValueError(
-                    f"Failed to get file {filename} from {self._url}. "
-                    f"Response: {response_data}"
+                    f"Failed to get file {filename}: attachment service omitted file_url"
                 )
 
-            parsed_url = urllib.parse.urlparse(file_url)
-            if parsed_url.scheme == "file":
-                p = Path(_uris.to_fs_path(file_url))
-                return p.read_bytes()
-            else:
-                response = actions_http.get(file_url)
-                self._raise_for_status(
-                    f"Failed to get file {filename} from {file_url}. ",
-                    response,
-                    (200,),
-                )
+            file_url = _remote_url(
+                file_url,
+                allow_http_loopback=self._allow_http_loopback_url(file_url),
+            )
+            response = actions_http.get(file_url, preload_content=False, redirect=False)
+            self._raise_for_status(
+                f"Failed to get file {filename} from the attachment service.",
+                response,
+                (200,),
+            )
+            return self._read_bounded(response)
 
-                return response.data
+    @staticmethod
+    def _read_bounded(response) -> bytes:
+        length = response.headers.get("Content-Length")
+        if length and int(length) > _MAX_FILE_SIZE:
+            response.close()
+            raise ValueError("Attachment exceeds the 50 MiB size limit")
+        chunks = []
+        size = 0
+        try:
+            for chunk in response.stream(64 * 1024):
+                size += len(chunk)
+                if size > _MAX_FILE_SIZE:
+                    raise ValueError("Attachment exceeds the 50 MiB size limit")
+                chunks.append(chunk)
+        finally:
+            response.close()
+        return b"".join(chunks)
+
+    @staticmethod
+    def _read_local_bounded(path) -> bytes:
+        import os
+
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        chunks = []
+        size = 0
+        try:
+            while chunk := os.read(descriptor, 64 * 1024):
+                size += len(chunk)
+                if size > _MAX_FILE_SIZE:
+                    raise ValueError("Attachment exceeds the 50 MiB size limit")
+                chunks.append(chunk)
+        finally:
+            os.close(descriptor)
+        return b"".join(chunks)
+
+    def _local_file_path(self, filename: str, *, create_parent: bool):
+        from pathlib import Path
+
+        self._validate_filename(filename)
+        assert self._local_path is not None
+        root = Path(self._local_path).resolve()
+        candidate = root / filename
+        if create_parent:
+            root.mkdir(parents=True, exist_ok=True)
+            root = root.resolve()
+        try:
+            candidate.resolve(strict=False).relative_to(root)
+        except ValueError as error:
+            raise ValueError(
+                "Attachment path escapes the configured local root"
+            ) from error
+        if candidate.is_symlink():
+            raise ValueError("Attachment path must not be a symlink")
+        return candidate
+
+    @staticmethod
+    def _validate_filename(filename: str) -> None:
+        if (
+            not filename
+            or filename in {".", ".."}
+            or "/" in filename
+            or "\\" in filename
+            or "\0" in filename
+            or any(ord(char) < 32 for char in filename)
+        ):
+            raise ValueError("Attachment name must be a single safe filename")
+
+    def _allow_http_loopback_url(self, value: str) -> bool:
+        import urllib.parse
+
+        base = urllib.parse.urlparse(self._url)
+        candidate = urllib.parse.urlparse(value)
+        return (
+            base.scheme == "http"
+            and base.hostname in {"localhost", "127.0.0.1", "::1"}
+            and candidate.scheme == "http"
+            and candidate.netloc == base.netloc
+        )
 
     def _raise_for_status(
         self, message: str, response, valid_statuses: tuple[int, ...]
     ):
         if response.status not in valid_statuses:
-            raise ValueError(
-                f"{message}\nStatus: {response.status}\nBody: {response.data!r}"
-            )
+            close = getattr(response, "close", None)
+            if close is not None:
+                close()
+            raise ValueError(f"{message}\nStatus: {response.status}")
 
     def set_bytes(
         self,
@@ -131,19 +234,26 @@ files will be stored to or accessed from."""
         service -- usually it's the same as the filename, but it's possible that it gets
         changed by the file management service to avoid conflicts).
         """
-        from pathlib import Path
+        import os
+        import tempfile
 
-        from actions import _uris
-
+        self._validate_filename(filename)
+        if not isinstance(content, bytes) or len(content) > _MAX_FILE_SIZE:
+            raise ValueError("Attachment must be bytes no larger than 50 MiB")
         if self.is_local_mode():
             # Join the filename to the uri
             assert (
                 self._local_path is not None
             ), "Expected local_path to be set when in local mode."
-            path = Path(self._local_path) / filename
-
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
+            path = self._local_file_path(filename, create_parent=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                temporary = stream.name
+                stream.write(content)
+            try:
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
             file_id = filename
         else:
             # In this case we have the following protocol to follow: a POST request
@@ -151,7 +261,7 @@ files will be stored to or accessed from."""
             # header with a body with a json with {"file_name": <filename>}. The server
             # will then respond with a body with:
             # response.body {
-            #   url: string // presigned-POST URL (could be the path to a local file such as file://c/temp/save-to-file.pdf or an S3 URL)
+            #   url: HTTPS presigned-POST URL (HTTP is accepted only for a same-origin loopback development service)
             #   form_data: {} // form data to be used in the PUT request to the url
             #   file_id: string // used for the upload complete notification
             #   file_ref: string // possibly different than the request, to handle duplicate names
@@ -159,23 +269,30 @@ files will be stored to or accessed from."""
             # The client will then do a POST request to the url with the content of the file and
             # should later send the upload complete notification.
             import json
-            import urllib
+            from urllib.parse import quote
 
             import actions_http
 
-            url = f"{self._url}/threads/{thread_id}/files/request-upload"
+            thread = quote(thread_id, safe="")
+            url = f"{self._url}/threads/{thread}/files/request-upload"
             headers = {
                 "Content-Type": "application/json",
                 "x-action-invocation-context": get_x_action_invocation_context(),
             }
             data = json.dumps(
-                {"file_name": filename, "file_size": len(content)}
+                {
+                    "file_name": filename,
+                    "file_size": len(content),
+                    "content_type": content_type,
+                }
             ).encode("utf-8")
 
             # Send the initial request
-            response = actions_http.post(url, body=data, headers=headers)
+            response = actions_http.post(
+                url, body=data, headers=headers, redirect=False
+            )
             self._raise_for_status(
-                f"Failed when requesting upload for file {filename} to {url}.",
+                f"Failed when requesting upload for file {filename}.",
                 response,
                 (200,),
             )
@@ -185,41 +302,30 @@ files will be stored to or accessed from."""
             file_id = response_data["file_id"]
             file_ref = response_data["file_ref"]
 
-            parsed_url = urllib.parse.urlparse(file_url)
-            if parsed_url.scheme == "file":
-                # We need to add the file to the local file system
-                p = Path(_uris.to_fs_path(file_url))
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(content)
-            else:
-                # We have a presigned-post URL, upload to it!
+            file_url = _remote_url(
+                file_url,
+                allow_http_loopback=self._allow_http_loopback_url(file_url),
+            )
+            # Send the file as multipart/form-data with the signed form fields.
+            from urllib3.filepost import encode_multipart_formdata
 
-                # Note: The file must be sent as a multipart/form-data request.
-                from urllib3.filepost import encode_multipart_formdata
-
-                fields = []
-                for key, value in response_data["form_data"].items():
-                    fields.append((key, value))
-
-                # Add the file to the request after the form data (the order
-                # of the fields is important -- the "key" field must
-                # be the first field).
-                fields.append(("file", (filename, content)))
-
-                encoded_data, content_type = encode_multipart_formdata(fields)
-
-                response = actions_http.post(
-                    file_url, body=encoded_data, headers={"Content-Type": content_type}
-                )
-
-                self._raise_for_status(
-                    f"Failed when uploading file {filename} to {file_url}.",
-                    response,
-                    (200, 204),
-                )
+            fields = list(response_data["form_data"].items())
+            fields.append(("file", (filename, content)))
+            encoded_data, multipart_content_type = encode_multipart_formdata(fields)
+            response = actions_http.post(
+                file_url,
+                body=encoded_data,
+                headers={"Content-Type": multipart_content_type},
+                redirect=False,
+            )
+            self._raise_for_status(
+                f"Failed when uploading file {filename} to attachment storage.",
+                response,
+                (200, 204),
+            )
 
             # Send the upload complete notification
-            url = f"{self._url}/threads/{thread_id}/files/confirm-upload"
+            url = f"{self._url}/threads/{thread}/files/confirm-upload"
             headers = {
                 "Content-Type": "application/json",
                 "x-action-invocation-context": get_x_action_invocation_context(),
@@ -227,9 +333,11 @@ files will be stored to or accessed from."""
             data = json.dumps({"file_ref": file_ref, "file_id": file_id}).encode(
                 "utf-8"
             )
-            response = actions_http.post(url, body=data, headers=headers)
+            response = actions_http.post(
+                url, body=data, headers=headers, redirect=False
+            )
             self._raise_for_status(
-                f"Failed when completing upload for file {filename} to {url}.",
+                f"Failed when completing upload for file {filename}.",
                 response,
                 (303, 200),
             )
@@ -262,21 +370,23 @@ files will be stored to or accessed from."""
 
             if path.exists() and path.is_dir():
                 for file_path in path.iterdir():
-                    if file_path.is_file():
+                    if file_path.is_file() and not file_path.is_symlink():
                         files.append(file_path.name)
 
-            return files
+            return sorted(files)
         else:
             # In remote mode, call the file management server API
+            from urllib.parse import quote
+
             import actions_http
 
-            url = f"{self._url}/threads/{thread_id}/files"
+            url = f"{self._url}/threads/{quote(thread_id, safe='')}/files"
             headers = {
                 "Content-Type": "application/json",
                 "x-action-invocation-context": get_x_action_invocation_context(),
             }
 
-            response = actions_http.get(url, headers=headers)
+            response = actions_http.get(url, headers=headers, redirect=False)
             self._raise_for_status(
                 f"Failed to list files from thread {thread_id}.", response, (200,)
             )
@@ -284,6 +394,8 @@ files will be stored to or accessed from."""
             response_data = response.json()
             files = []
             for entry in response_data:
-                files.append(entry["file_ref"])
+                file_ref = entry["file_ref"]
+                self._validate_filename(file_ref)
+                files.append(file_ref)
 
-            return files
+            return sorted(files)

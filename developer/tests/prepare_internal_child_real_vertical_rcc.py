@@ -12,6 +12,7 @@ Example, after setting ACTIONS_INTERNAL_CHILD_PREPARE_RCC=1::
     python developer/tests/prepare_internal_child_real_vertical_rcc.py \\
       --rcc /path/to/pinned/rcc \\
       --core-wheel /path/to/actions_core-1.1.0a8-py3-none-any.whl \\
+      --test-core-wheel /path/to/actions_core-1.1.0a8.123456789-py3-none-any.whl \\
       --action-manifest /path/to/action-package.yaml \\
       --robot-manifest /path/to/robot-package.yaml \\
       --output-dir /path/to/new/private/preparation \\
@@ -26,13 +27,17 @@ the task-owned wheel cache.
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import zipfile
 from dataclasses import dataclass
@@ -186,6 +191,126 @@ def _candidate_version(wheel_bytes: bytes) -> str:
             return versions[0]
     except (OSError, KeyError, UnicodeDecodeError, zipfile.BadZipFile) as exc:
         raise ValueError("candidate wheel is not a readable Core wheel") from exc
+
+
+def _source_bound_test_version(candidate_version: str, candidate_hash: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", candidate_hash):
+        raise ValueError("candidate Core wheel SHA-256 is invalid")
+    if not re.fullmatch(r"[A-Za-z0-9.!+_-]+", candidate_version):
+        raise ValueError("candidate Core version is invalid")
+    if "+" in candidate_version:
+        raise ValueError("release candidate version already has a local label")
+    # Stay within the production compiler's exact dependency grammar while
+    # binding the test version deterministically to all candidate wheel bytes.
+    from packaging.version import Version
+
+    release = ".".join(str(part) for part in Version(candidate_version).release)
+    # Keep the decimal component below uv's 64-bit filename parser limit.
+    bounded_component = 1 + int(candidate_hash[:15], 16)
+    return release + "." + str(bounded_component)
+
+
+def _verify_staged_test_wheel(
+    source_wheel: Path, staged_wheel: Path, expected_hash: str
+) -> None:
+    if (
+        source_wheel.name != staged_wheel.name
+        or source_wheel.resolve() == staged_wheel.resolve()
+    ):
+        raise ValueError("a distinct same-name staged test wheel is required")
+    for path in (source_wheel, staged_wheel):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or path.is_symlink():
+            raise ValueError("regular non-symlink test wheel required")
+        actual_hash = hashlib.sha256(
+            _read_regular(path, byte_limit=_MAX_WHEEL_BYTES)
+        ).hexdigest()
+        if actual_hash != expected_hash:
+            raise ValueError("staged test wheel SHA-256 differs")
+
+
+def _verify_test_candidate_wheel(
+    candidate_bytes: bytes, test_bytes: bytes, candidate_hash: str
+) -> str:
+    from io import BytesIO
+
+    def inspect(payload: bytes):
+        with zipfile.ZipFile(BytesIO(payload)) as archive:
+            names = set(archive.namelist())
+            metadata_names = [
+                name for name in names if name.endswith(".dist-info/METADATA")
+            ]
+            record_names = [
+                name for name in names if name.endswith(".dist-info/RECORD")
+            ]
+            if len(metadata_names) != 1 or len(record_names) != 1:
+                raise ValueError("test Core wheel metadata inventory is ambiguous")
+            metadata_name = metadata_names[0]
+            metadata = archive.read(metadata_name).decode("utf-8", errors="strict")
+            if not re.search(r"(?mi)^Name: actions[-_]core\s*$", metadata):
+                raise ValueError("test Core wheel is not actions-core")
+            versions = re.findall(r"(?mi)^Version: ([^\r\n]+)\s*$", metadata)
+            if len(versions) != 1:
+                raise ValueError("test Core wheel has no unique version")
+            record_name = record_names[0]
+            rows: dict[str, tuple[str, str]] = {}
+            for row in csv.reader(
+                io.StringIO(archive.read(record_name).decode("utf-8", errors="strict"))
+            ):
+                if len(row) != 3 or row[0] in rows:
+                    raise ValueError("test Core wheel RECORD is malformed")
+                rows[row[0]] = (row[1], row[2])
+            if set(rows) != names or rows[record_name] != ("", ""):
+                raise ValueError("test Core wheel RECORD inventory differs")
+            for name in names - {record_name}:
+                content = archive.read(name)
+                expected_hash = "sha256=" + base64.urlsafe_b64encode(
+                    hashlib.sha256(content).digest()
+                ).decode().rstrip("=")
+                if rows[name] != (expected_hash, str(len(content))):
+                    raise ValueError("test Core wheel RECORD does not bind its payload")
+            return versions[0]
+
+    try:
+        with zipfile.ZipFile(BytesIO(candidate_bytes)) as candidate:
+            candidate_names = set(candidate.namelist())
+            candidate_metadata = [
+                name
+                for name in candidate_names
+                if name.endswith(".dist-info/METADATA")
+            ]
+            if len(candidate_metadata) != 1:
+                raise ValueError("candidate Core wheel metadata inventory is ambiguous")
+            candidate_text = candidate.read(candidate_metadata[0]).decode(
+                "utf-8", errors="strict"
+            )
+            candidate_versions = re.findall(
+                r"(?mi)^Version: ([^\r\n]+)\s*$", candidate_text
+            )
+            if len(candidate_versions) != 1:
+                raise ValueError("candidate Core wheel has no unique version")
+            candidate_members = {
+                name for name in candidate_names if name.startswith("actions/")
+            }
+            with zipfile.ZipFile(BytesIO(test_bytes)) as test:
+                test_names = set(test.namelist())
+                test_members = {
+                    name for name in test_names if name.startswith("actions/")
+                }
+                if test_members != candidate_members or any(
+                    test.read(name) != candidate.read(name)
+                    for name in candidate_members
+                ):
+                    raise ValueError("test Core wheel changed candidate package bytes")
+        test_version = inspect(test_bytes)
+        expected_version = _source_bound_test_version(
+            candidate_versions[0], candidate_hash
+        )
+        if test_version != expected_version:
+            raise ValueError("test Core wheel version is not source-bound")
+        return test_version
+    except (OSError, KeyError, UnicodeDecodeError, zipfile.BadZipFile) as exc:
+        raise ValueError("test Core wheel is not a readable source-bound wheel") from exc
 
 
 def _validate_action_manifest(manifest: bytes, core_version: str) -> None:
@@ -404,6 +529,12 @@ def _parse_args(argv: list[str] | None = None):
     parser.add_argument(
         "--core-wheel", type=Path, required=True, help="candidate actions-core wheel"
     )
+    parser.add_argument(
+        "--test-core-wheel",
+        type=Path,
+        required=True,
+        help="Poetry-built source-bound local-version Core wheel for RCC testing",
+    )
     parser.add_argument("--action-manifest", type=Path, required=True)
     parser.add_argument("--robot-manifest", type=Path, required=True)
     parser.add_argument(
@@ -439,17 +570,27 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("existing non-symlink output parent required")
 
     wheel_bytes = _read_regular(args.core_wheel, byte_limit=_MAX_WHEEL_BYTES)
+    test_wheel_bytes = _read_regular(
+        args.test_core_wheel, byte_limit=_MAX_WHEEL_BYTES
+    )
+    core_hash = hashlib.sha256(wheel_bytes).hexdigest()
+    test_core_hash = hashlib.sha256(test_wheel_bytes).hexdigest()
+    core_version = _candidate_version(wheel_bytes)
+    test_core_version = _verify_test_candidate_wheel(
+        wheel_bytes, test_wheel_bytes, core_hash
+    )
     if shutil.disk_usage(args.output_dir.parent).free < (
-        args.minimum_free_bytes + _TWO_HOME_START_RESERVE + len(wheel_bytes)
+        args.minimum_free_bytes
+        + _TWO_HOME_START_RESERVE
+        + len(wheel_bytes)
+        + len(test_wheel_bytes)
     ):
         raise RuntimeError("insufficient free space for two fresh RCC homes")
-    core_hash = hashlib.sha256(wheel_bytes).hexdigest()
-    core_version = _candidate_version(wheel_bytes)
     action_manifest = _read_regular(
         args.action_manifest, byte_limit=_MAX_MANIFEST_BYTES
     )
     robot_manifest = _read_regular(args.robot_manifest, byte_limit=_MAX_MANIFEST_BYTES)
-    _validate_action_manifest(action_manifest, core_version)
+    _validate_action_manifest(action_manifest, test_core_version)
 
     rcc = args.rcc.resolve(strict=True)
     if not rcc.is_file() or not os.access(rcc, os.X_OK):
@@ -470,15 +611,45 @@ def main(argv: list[str] | None = None) -> int:
     action_role = _make_role(args.output_dir, "action", action_manifest)
     wheels = action_role.robocorp_home / "wheels"
     _mkdir_new(wheels)
-    candidate_cache_wheel = wheels / args.core_wheel.name
-    _write_new(candidate_cache_wheel, wheel_bytes)
+    candidate_cache_wheel = wheels / args.test_core_wheel.name
+    _write_new(candidate_cache_wheel, test_wheel_bytes)
     if (
         hashlib.sha256(
             _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
         ).hexdigest()
-        != core_hash
+        != test_core_hash
     ):
-        raise RuntimeError("candidate wheel changed while staging")
+        raise RuntimeError("source-bound test wheel changed while staging")
+    action_test_wheel = action_role.directory / args.test_core_wheel.name
+    _write_new(action_test_wheel, test_wheel_bytes)
+    _verify_staged_test_wheel(
+        args.test_core_wheel, action_test_wheel, test_core_hash
+    )
+    source_commit = subprocess.check_output(
+        ["git", "-C", str(_repo_root()), "rev-parse", "HEAD"], text=True
+    ).strip()
+    source_tree = subprocess.check_output(
+        ["git", "-C", str(_repo_root()), "rev-parse", "HEAD^{tree}"], text=True
+    ).strip()
+    _write_new(
+        action_role.directory / "candidate-wheel-provenance.json",
+        (
+            json.dumps(
+                {
+                    "schema": "actions340-source-bound-core-test-wheel/v1",
+                    "sourceCommit": source_commit,
+                    "sourceTree": source_tree,
+                    "candidateCoreVersion": core_version,
+                    "candidateCoreWheelSha256": core_hash,
+                    "testCoreVersion": test_core_version,
+                    "testCoreWheelSha256": test_core_hash,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8"),
+    )
     robot_role = _make_role(args.output_dir, "robot", robot_manifest)
 
     prepared_types = _compiler_api()
@@ -505,13 +676,10 @@ def main(argv: list[str] | None = None) -> int:
         parse_published_artifact_details,
         args.minimum_free_bytes,
     )
-    if (
-        hashlib.sha256(
-            _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
-        ).hexdigest()
-        != core_hash
-    ):
-        raise RuntimeError("RCC changed the staged candidate wheel")
+    if hashlib.sha256(
+        _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
+    ).hexdigest() != test_core_hash:
+        raise RuntimeError("RCC changed the staged source-bound test wheel")
     robot_details = _publish_and_acquire(
         rcc,
         robot_role,
@@ -529,13 +697,13 @@ def main(argv: list[str] | None = None) -> int:
             != expected_manifest
         ):
             raise RuntimeError("RCC preparation changed an exact package.yaml")
-    if (
-        hashlib.sha256(
-            _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
-        ).hexdigest()
-        != core_hash
-    ):
-        raise RuntimeError("candidate wheel changed after environment publication")
+    if hashlib.sha256(
+        _read_regular(candidate_cache_wheel, byte_limit=_MAX_WHEEL_BYTES)
+    ).hexdigest() != test_core_hash:
+        raise RuntimeError("source-bound test wheel changed after publication")
+    _verify_staged_test_wheel(
+        args.test_core_wheel, action_test_wheel, test_core_hash
+    )
 
     # Stage and validate both receipts before making either visible. The two
     # renames cannot be one filesystem transaction, so if the second rename
@@ -572,6 +740,10 @@ def main(argv: list[str] | None = None) -> int:
         "rccBinary": str(rcc),
         "candidateCoreWheelSha256": core_hash,
         "candidateCoreVersion": core_version,
+        "testCoreWheelSha256": test_core_hash,
+        "testCoreVersion": test_core_version,
+        "sourceCommit": source_commit,
+        "sourceTree": source_tree,
         "action": {
             "receipt": str(action_receipt),
             "robocorpHome": str(action_role.robocorp_home),

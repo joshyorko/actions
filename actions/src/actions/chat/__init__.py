@@ -79,6 +79,8 @@ def _check_that_name_is_valid_in_filesystem(name: str):
     # Common checks: empty name or relative path indicators
     if not name or name in (".", ".."):
         raise ValueError(f"Name '{name}' is not valid.")
+    if "\\" in name:
+        raise ValueError(f"Name '{name}' contains invalid characters: '\\'.")
 
     is_windows = sys.platform == "win32"
 

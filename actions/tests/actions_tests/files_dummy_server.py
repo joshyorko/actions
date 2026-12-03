@@ -2,6 +2,7 @@ import json
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 
 class _SimpleFileServer(BaseHTTPRequestHandler):
@@ -98,7 +99,7 @@ class _SimpleFileServer(BaseHTTPRequestHandler):
                 )
             else:
                 # Get the presigned get url
-                url = f"http://localhost:{self._server.get_port()}/download"
+                url = f"http://localhost:{self._server.get_port()}/download?file_ref={urllib.parse.quote(file_ref)}"
                 response_body = json.dumps({"file_url": url})
                 self._send_response(
                     200,
@@ -107,11 +108,19 @@ class _SimpleFileServer(BaseHTTPRequestHandler):
                 )
         # /download
         elif len(path_parts) == 1 and path_parts[0] == "download":
-            self._send_response(
-                200,
-                headers={"Content-Type": "application/json"},
-                body="content-gotten-from-download",
-            )
+            from urllib.parse import parse_qs
+
+            file_ref = parse_qs(parsed_path.query).get("file_ref", [""])[0]
+            file_path = self.files_path / file_ref
+            if not file_ref or not file_path.is_file():
+                self._send_response(404)
+                return
+            content = file_path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
             return
         else:
             self._send_response(
@@ -154,7 +163,23 @@ class _SimpleFileServer(BaseHTTPRequestHandler):
             assert content_type in [
                 "application/octet-stream",
             ] or content_type.startswith("multipart/form-data")
-            self._send_response(200, headers={"Content-Type": "application/json"})
+            from email.parser import BytesParser
+            from email.policy import default
+            from urllib.parse import parse_qs
+
+            message = BytesParser(policy=default).parsebytes(
+                f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode()
+                + post_data
+            )
+            file_ref = parse_qs(parsed_path.query).get("file_ref", [""])[0]
+            part = next(
+                (part for part in message.iter_parts() if part.get_filename()), None
+            )
+            if not file_ref or part is None:
+                self._send_response(400)
+                return
+            (self.files_path / file_ref).write_bytes(part.get_payload(decode=True))
+            self._send_response(204)
             return
 
         if not self._check_action_invocation_context_header():
@@ -177,6 +202,7 @@ class _SimpleFileServer(BaseHTTPRequestHandler):
             # Handle the file upload initiation
             file_name = request_body.get("file_name")
             file_size = request_body.get("file_size")
+            self._server.upload_metadata[file_name] = request_body
             if not file_name:
                 self._send_response(
                     400,
@@ -184,7 +210,7 @@ class _SimpleFileServer(BaseHTTPRequestHandler):
                     body=json.dumps({"error": "file_name is required"}),
                 )
                 return
-            if not file_size:
+            if file_size is None or file_size < 0:
                 self._send_response(
                     400,
                     headers={"Content-Type": "application/json"},
@@ -253,7 +279,7 @@ class _SimpleFileServer(BaseHTTPRequestHandler):
                     url = upload_data["url"]
                     form_data = upload_data["form_data"]
                 else:
-                    url = f"http://localhost:{self._server.get_port()}/upload"
+                    url = f"http://localhost:{self._server.get_port()}/upload?file_ref={urllib.parse.quote(file_name)}"
                     form_data = {"in": "form-data"}
 
             response_body = json.dumps(
@@ -308,7 +334,8 @@ class _SimpleFileServer(BaseHTTPRequestHandler):
 class FilesDummyServer:
     def __init__(self, files_path: Path):
         self.files_path = files_path
-        self.write_to_local = True
+        self.write_to_local = False
+        self.upload_metadata: dict[str, dict[str, Any]] = {}
 
     def _start_in_thread(self, files_path: Path):
         import threading
