@@ -122,7 +122,10 @@ def _exercise_attachments_output_and_cleanup(adapter):
 def test_redis_service_atomic_fifo_recovery_attachments_routing_cleanup(redis_adapter):
     _exercise_atomic_fifo_recovery(redis_adapter)
     _exercise_attachments_output_and_cleanup(redis_adapter)
-    assert list(redis_adapter._client.scan_iter(match="service_*")) == []
+    # Queue authority survives deletion of the last item. No per-item keys remain.
+    markers = sorted(redis_adapter._client.scan_iter(match="service_*"))
+    assert markers == [b"service_jobs:recovery:authority", b"service_results:recovery:authority"]
+    assert redis_adapter._client.mget(markers) == [b"legacy", b"legacy"]
     assert list(redis_adapter._client.scan_iter(match="origin:*")) == []
     assert not any(redis_adapter.files_dir.rglob("*"))
 
@@ -132,5 +135,54 @@ def test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup(mongo_
     _exercise_attachments_output_and_cleanup(mongo_adapter)
     assert mongo_adapter._db["fs.files"].count_documents({}) == 0
     assert mongo_adapter._db["fs.chunks"].count_documents({}) == 0
-    assert mongo_adapter._db["service_jobs_work_items"].count_documents({}) == 0
-    assert mongo_adapter._db["service_results_work_items"].count_documents({}) == 0
+    assert (
+        mongo_adapter._db["service_jobs_work_items"].count_documents({"item_id": {"$exists": True}})
+        == 0
+    )
+    assert (
+        mongo_adapter._db["service_results_work_items"].count_documents(
+            {"item_id": {"$exists": True}}
+        )
+        == 0
+    )
+
+
+def test_redis_legacy_writer_and_enrollment_choose_one_authority(redis_adapter):
+    from threading import Barrier
+    from uuid import uuid4
+
+    from actions.work_items.recovery import open_recovery_queue
+
+    # This test requires the owned recovery fixture's durable configuration.
+    if os.environ.get("ACTIONS_RECOVERY_SERVICES") != "owned":
+        pytest.skip("requires owned Redis configured for recovery")
+    redis_adapter.queue_name = f"race_{uuid4().hex}"
+    barrier = Barrier(2)
+
+    def enroll():
+        barrier.wait()
+        try:
+            return open_recovery_queue(redis_adapter)
+        except ValueError:
+            return None
+
+    def write():
+        barrier.wait()
+        try:
+            return redis_adapter.seed_input({"synthetic": True})
+        except RuntimeError:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        enrollment, writer = pool.submit(enroll), pool.submit(write)
+        queue, item = enrollment.result(), writer.result()
+    assert bool(queue) != bool(item)
+    if queue is not None:
+        redis_adapter.output_queue_name = redis_adapter.queue_name
+        redis_adapter.queue_name = "another_legacy_input"
+        with pytest.raises(RuntimeError, match="owned"):
+            redis_adapter.create_output(None, {})
+        with pytest.raises(RuntimeError, match="owned"):
+            redis_adapter.seed_input({}, queue_name=redis_adapter.output_queue_name)
+    else:
+        assert redis_adapter.get_item(item)["payload"] == {"synthetic": True}

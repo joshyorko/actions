@@ -157,6 +157,25 @@ class RedisAdapter(BaseAdapter):
         # Cache for resolved queues to avoid redundant lookups
         self._queue_cache: dict[str, str] = {}
 
+    def _bind_legacy_writers(self, target: str | None = None) -> None:
+        """Permanently bind both touched namespaces before the first legacy write."""
+        queues = dict.fromkeys((self.queue_name, target or self.queue_name))
+        keys = [f"{queue}:recovery:authority" for queue in queues]
+        accepted = self._client.eval(
+            """
+            for _, key in ipairs(KEYS) do
+                local mode = redis.call('GET', key)
+                if mode and mode ~= 'legacy' then return 0 end
+            end
+            for _, key in ipairs(KEYS) do redis.call('SETNX', key, 'legacy') end
+            return 1
+            """,
+            len(keys),
+            *keys,
+        )
+        if not accepted:
+            raise RuntimeError("queue is owned by RedisRecoveryQueue")
+
     def _key(self, suffix: str, queue: str | None = None, item_id: str = "") -> str:
         """Generate Redis key with queue namespace.
 
@@ -350,12 +369,8 @@ class RedisAdapter(BaseAdapter):
         LOGGER.debug("Reserving next input work item from queue: %s", self.queue_name)
 
         try:
-            # Atomic move: pending -> processing
-            item_id = self._client.rpoplpush(
-                self._key("pending"),
-                self._key("processing"),
-            )
-
+            self._bind_legacy_writers()
+            item_id = self._client.rpoplpush(self._key("pending"), self._key("processing"))
             if item_id is None:
                 raise EmptyQueue(f"No work items in queue: {self.queue_name}")
 
@@ -431,6 +446,7 @@ class RedisAdapter(BaseAdapter):
 
         try:
             queue_name = self._resolve_item_queue(item_id)
+            self._bind_legacy_writers(queue_name)
             lifecycle_state = (
                 ProcessingState.COMPLETED.value
                 if state == State.DONE
@@ -525,6 +541,7 @@ class RedisAdapter(BaseAdapter):
         item_id = str(uuid.uuid4())
         payload_data = payload if payload is not None else {}
         output_queue = self.output_queue_name
+        self._bind_legacy_writers(output_queue)
 
         LOGGER.debug(
             "Creating output work item for parent %s in queue %s",
@@ -600,6 +617,7 @@ class RedisAdapter(BaseAdapter):
         item_id = str(uuid.uuid4())
         payload_data = payload if payload is not None else {}
         target_queue = queue_name or self.queue_name
+        self._bind_legacy_writers(target_queue)
 
         try:
             payload_key = self._key("payload", queue=target_queue, item_id=item_id)
@@ -672,6 +690,7 @@ class RedisAdapter(BaseAdapter):
     def delete_item(self, item_id: str) -> None:
         """Delete a work item and its files."""
         queue_name = self._resolve_item_queue(item_id)
+        self._bind_legacy_writers(queue_name)
 
         file_refs = self._client.hgetall(self._key("files", queue=queue_name, item_id=item_id))
         filesystem_directories: set[Path] = set()
@@ -798,6 +817,7 @@ class RedisAdapter(BaseAdapter):
 
         try:
             queue_name = self._resolve_item_queue(item_id)
+            self._bind_legacy_writers(queue_name)
             exists = self._client.exists(self._key("payload", queue=queue_name, item_id=item_id))
             if not exists:
                 raise ValueError(f"Work item not found: {item_id}")
@@ -949,6 +969,7 @@ class RedisAdapter(BaseAdapter):
         try:
             # Resolve queue first to avoid redundant lookups
             queue_name = self._resolve_item_queue(item_id)
+            self._bind_legacy_writers(queue_name)
 
             # Check if file already exists
             exists = self._client.hexists(
@@ -1008,6 +1029,7 @@ class RedisAdapter(BaseAdapter):
 
         try:
             queue_name = self._resolve_item_queue(item_id)
+            self._bind_legacy_writers(queue_name)
             file_ref = self._client.hget(
                 self._key("files", queue=queue_name, item_id=item_id), name
             )
@@ -1047,6 +1069,7 @@ class RedisAdapter(BaseAdapter):
         )
 
         try:
+            self._bind_legacy_writers()
             processing_items = self._client.lrange(self._key("processing"), 0, -1)
             recovered_ids = []
 

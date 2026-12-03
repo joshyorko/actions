@@ -282,6 +282,17 @@ class FakeMongoCollection:
     def create_index(self, *args, **kwargs):
         self.indexes.append((args, kwargs))
 
+    def with_options(self, **kwargs):
+        return self
+
+    def find_one_and_update(self, query, update, *, upsert, return_document):
+        assert upsert and return_document
+        existing = self.find_one(query)
+        if existing is None:
+            existing = {**query, **update["$setOnInsert"]}
+            self.insert_one(existing)
+        return existing
+
     def insert_one(self, doc):
         self.docs.append(copy.deepcopy(doc))
         return mock.Mock(inserted_id=doc.get("_id"))
@@ -295,10 +306,16 @@ class FakeMongoCollection:
 
 class FakeMongoDatabase:
     def __init__(self):
-        self.collections = {}
+        self._handles = {}
+
+    @property
+    def collections(self):
+        # MongoDB materializes collections on write. Reading an absent
+        # collection only produces an empty handle.
+        return {name: coll for name, coll in self._handles.items() if coll.docs or coll.indexes}
 
     def __getitem__(self, name):
-        return self.collections.setdefault(name, FakeMongoCollection())
+        return self._handles.setdefault(name, FakeMongoCollection())
 
 
 class FakeMongoClient:
@@ -324,6 +341,7 @@ class TestDocumentDBAdapterOutputQueueConfig:
         monkeypatch.setattr(module, "_pymongo_available", True)
         monkeypatch.setattr(module, "MongoClient", mongo_client)
         monkeypatch.setattr(module, "GridFS", lambda db: object())
+        monkeypatch.setattr(module, "WriteConcern", lambda _: object())
 
         return module, clients
 

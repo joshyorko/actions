@@ -474,6 +474,33 @@ RCC execution or output files; use the separately measured bounded composition
 above for those claims. Generic retry/dead-letter policy, external-effect
 deduplication and the complete release workflow remain open gates.
 
+### Standalone business recovery
+
+The [SDK recovery contract](../../work-items/docs/recovery.md) covers opt-in
+SQLite, PostgreSQL, MongoDB replica-set and Redis AOF enrollment and rollback. A lost lease requires a conclusive
+application probe before an expired operation can advance. A terminal result,
+publication and downstream acknowledgment can be recovered independently.
+Use `work-items/tests/work_items_tests/test_recovery.py` for crash, stale-plan
+and fencing regressions, then run `python -I work-items/examples/recover_operation.py`
+with the installed candidate. This exercises worker-process exit and delivery
+resume outside the managed Runtime. Ordinary queues stay at schema 6 until
+another queue in the same database enrolls.
+
+The Runtime candidate exposes a scoped recovery reader on the managed SQL service
+and composite. Pass the same authenticated caller and queue used by `items.get`.
+Page retained mutation receipts by request ID. Supply a positive integer for the
+page size. Boolean limits are rejected. Retry and cancel go through the
+existing intervention contract and its audit transaction. The managed path does
+not enroll an SDK queue. Qualify both SQL engines with
+`test_managed_work_items_recovery.py` and `test_managed_work_items_mutation_recovery.py`
+using the owned `ACTIONS_INVOICE_TEST_POSTGRES` fixture.
+
+On Redis, recovery and ordinary SDK writers acquire an immutable namespace
+marker before the first lifecycle write. Enroll a fresh queue with old writers
+quiesced. The marker outlives item cleanup and also protects cross-queue output
+and explicitly targeted seed operations. See
+`test_redis_legacy_writer_and_enrollment_choose_one_authority`.
+
 ### Artifact and legacy queue boundaries
 
 Action Server filesystem artifacts use canonical, root-relative run keys. The
@@ -1929,3 +1956,51 @@ Cancellation, expiry or takeover never revives mutation authority: inference,
 replay-as-work and human resolution still require the live current fence. This
 preserves authorized diagnostics after cancellation without accepting a stale
 worker or rerunning inference.
+
+For recovery accounting above one page, keep the SQLite snapshot open while
+merging a sorted immutable manifest with the ledger. Resume against a durable
+cut only when its revision covers both sources. See the
+[operator procedure](../../work-items/docs/recovery.md#accounting-across-pages)
+and `work-items/tests/work_items_tests/test_reconciliation.py`.
+
+Run `work-items/scripts/verify_recovery_services.py --evidence-dir ABSOLUTE_EMPTY_DIRECTORY`
+for the isolated wheel/service matrix. The direct Mongo fixture advertises its
+container-local replica member and uses a direct replica-set connection through
+the ephemeral loopback port. The launcher removes anonymous database volumes
+along with the owned containers. Check the recorded tests and cleanup status
+before claiming any backend; a wheel build alone does not qualify recovery.
+
+PostgreSQL recovery enrollment advances the fenced schema marker atomically with
+creation of the recovery ledger. Stop older writers before enrollment and retain a
+database backup. Old fenced clients reject the new marker on their next transaction.
+Within the enrolled scope, ordinary SDK mutations are rejected. The reviewed retry
+and result writes use the same canonical PostgreSQL item and claim epoch. Use
+`test_postgres_recovery.py` with the owned PostgreSQL fixture for migration,
+rollback and contention checks.
+
+The direct fixture installs a wheel whose Python members match the checkout,
+checks package aliases, and runs the standalone example outside the repository.
+Its portable lifecycle matrix includes SQLite, PostgreSQL, a MongoDB replica set
+and Redis AOF. Read the per-suite JUnit results, wheel hash, and cleanup receipt.
+A native DocumentDB dogfood run also needs engine-specific failover and restore
+evidence from the [owner-run acceptance procedure](../../work-items/docs/recovery.md#owner-run-native-acceptance).
+
+On MongoDB the ordinary and recovery clients contend on an immutable metadata
+document in the queue collection. It has no item ID or queue state. Reads of
+ordinary Work Items filter it out, and item deletion retains the binding.
+Use a fresh queue after quiescing older clients. Recovery uses majority commits
+on a writable replica-set primary and rechecks the primary clock before a
+fenced finish commits. Host probes and validators run outside transaction retry.
+Exercise enrollment, write conflict and acknowledgment recovery using
+`test_mongo_recovery.py` with the owned replica-set suite.
+
+The Work Items verify job passes its built wheel to the direct recovery gate.
+Use `--pull-images` to acquire the pinned local fixture images when needed.
+
+The Runtime dependency lock is a Work Items verification trigger. The Dev Container
+contract tests check that its SDK entry matches the candidate package version.
+The release verification job also runs the [Floci provisioning gate](../../work-items/docs/floci-recovery.md)
+with the same wheel. Read its provisioning, restart, SDK topology refusal and cleanup
+fields independently of the direct service matrix. The shared crash tests cover worker
+exit, reservation replay, stale finalization and lost delivery acknowledgments on
+four backends. Native primary failover and AWS DocumentDB require separate evidence.

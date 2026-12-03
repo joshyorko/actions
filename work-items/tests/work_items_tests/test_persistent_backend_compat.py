@@ -32,6 +32,11 @@ class _RedisWriteFake:
         self.mappings = {}
         self.values = {}
 
+    def eval(self, script, count, *markers):
+        assert "SETNX" in script and count == len(markers)
+        assert all(key.endswith(":recovery:authority") for key in markers)
+        return 1
+
     def _record(self, key, *args, **kwargs):
         self.keys.append(key)
         self.keys.extend(arg for arg in args if isinstance(arg, str) and ":" in arg)

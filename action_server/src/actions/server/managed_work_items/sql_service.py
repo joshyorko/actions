@@ -164,6 +164,9 @@ class SQLManagedWorkItemsService(ManagedWorkItemsPort):
         self.native_runs = NativeRunProjection(
             reviews, authorization, self._review_for_item
         )
+        from actions.server.managed_work_items.recovery import ManagedRuntimeRecovery
+
+        self.recovery = ManagedRuntimeRecovery(self)
 
     def capabilities(
         self, caller: ManagedCaller, workspace_id: WorkspaceId
