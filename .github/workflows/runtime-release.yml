@@ -345,6 +345,7 @@ jobs:
     - name: Record exact wheel smoke receipts
       timeout-minutes: 5
       working-directory: action_server
+      shell: bash
       env:
         RELEASE_PLATFORM: ${{ matrix.name }}
       run: "set -Eeuo pipefail\npython - <<'PY'\nimport hashlib\nimport json\nimport\
@@ -861,14 +862,16 @@ jobs:
         path: release-bundle
     - name: Publish exact canonical bundle
       timeout-minutes: 20
-      run: python action_server/scripts/runtime_release.py publish --bundle release-bundle
+      run: uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0
+        python action_server/scripts/runtime_release.py publish --bundle release-bundle
       env:
         PYPI_TOKEN_ACTIONS_RUNTIME: ${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}
         GH_TOKEN: ${{ github.token }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Confirm registry and repository publication
       timeout-minutes: 10
-      run: python action_server/scripts/runtime_release.py confirm --bundle release-bundle
+      run: uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0
+        python action_server/scripts/runtime_release.py confirm --bundle release-bundle
       env:
         PYPI_TOKEN_ACTIONS_RUNTIME: ${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}
         GH_TOKEN: ${{ github.token }}
