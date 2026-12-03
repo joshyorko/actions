@@ -171,9 +171,12 @@ Wheel identity is its parsed distribution/version/interpreter/ABI/platform-tag
 set, not the textual order of equivalent manylinux platform tags. Producer
 receipt and downloaded filenames must map one-to-one to the plan's wheel slots
 but may retain any valid cibuildwheel tag ordering. Every distribution source
-receipt records measured tool versions, while smoke and installed native
-receipts record their producing run and attempt; the controller rejects
-invented plan-only provenance.
+receipt records measured tool versions; unavailable tools on non-owning rows
+are recorded as `null` rather than failing the row (for example, the sdist job
+does not install cibuildwheel). The wheel admission still requires the actual
+cibuildwheel identity. Smoke and installed native receipts record their
+producing run and attempt; the controller rejects invented plan-only
+provenance.
 
 `verify --expect-unpublished` is read-only. It verifies every local member and
 the exact companion Core, HTTP Helper and Work Items versions on PyPI, then

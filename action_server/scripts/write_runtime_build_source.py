@@ -19,7 +19,10 @@ event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf
 
 
 def version(command):
-    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    try:
+        result = subprocess.run(command, check=False, capture_output=True, text=True)
+    except OSError:
+        return None
     if result.returncode:
         return None
     match = re.search(r"([0-9]+\.[0-9]+\.[0-9]+)", result.stdout + result.stderr)

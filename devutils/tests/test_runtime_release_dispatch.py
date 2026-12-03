@@ -319,6 +319,67 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
     )
 
 
+def test_build_source_receipt_tolerates_unavailable_sdist_tools(tmp_path):
+    package = tmp_path / "action_server"
+    scripts = package / "scripts"
+    source = package / "dist"
+    module = package / "src/actions/server"
+    scripts.mkdir(parents=True)
+    source.mkdir()
+    module.mkdir(parents=True)
+    script = ROOT / "action_server/scripts/write_runtime_build_source.py"
+    (scripts / script.name).write_bytes(script.read_bytes())
+    (package / "pyproject.toml").write_text(
+        '[tool.poetry]\nname = "actions-runtime"\nversion = "1.4.0"\n'
+    )
+    (module / "_download_rcc.py").write_text('RCC_VERSION = "18.20.0"\n')
+    (source / "actions_runtime-1.4.0.tar.gz").write_bytes(b"sdist")
+    event = tmp_path / "event.json"
+    event.write_text("{}")
+    subprocess.run(
+        ["git", "init", "--quiet", "-b", "community"],
+        cwd=tmp_path,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.invalid"],
+        cwd=tmp_path,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Release Test"],
+        cwd=tmp_path,
+        check=True,
+    )
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "fixture"],
+        cwd=tmp_path,
+        check=True,
+    )
+    env = os.environ.copy()
+    env.update(
+        GITHUB_EVENT_PATH=str(event),
+        GITHUB_SHA="a" * 40,
+        GITHUB_RUN_ID="123",
+        GITHUB_RUN_ATTEMPT="1",
+        PATH=str(Path(os.environ["PATH"].split(os.pathsep)[0])),
+    )
+    git = subprocess.run(
+        ["which", "git"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    env["PATH"] += os.pathsep + str(Path(git).parent)
+    subprocess.run(
+        [os.environ.get("PYTHON", "python"), str(scripts / script.name), "dist"],
+        cwd=package,
+        env=env,
+        check=True,
+    )
+    receipt = json.loads((package / "runtime-build-source.json").read_text())
+    assert receipt["toolchain"]["cibuildwheel"] is None
+    assert receipt["toolchain"]["rcc"] == "18.20.0"
+
+
 def test_resolve_allows_legacy_source_only_as_qualification(tmp_path):
     release = load_release()
     checkout = create_checkout(tmp_path)
