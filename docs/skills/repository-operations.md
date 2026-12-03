@@ -5362,6 +5362,10 @@ are available through their existing tag workflows. The Runtime controller's
 `EXPECTED_RUNTIME`/public Core canary at its authentic published 1.0.4 baseline;
 explicit candidate-wheel mode verifies the prepared version and companion bytes.
 Historical compatibility evidence is not acceptance of the new version.
+For a version-only qualification PR, check each required workflow's path
+filters before pushing. The Runtime release-line contract under `devutils/tests/`
+matches both the Core and HTTP Helper test triggers. Changing only Runtime
+metadata and release notes can omit HTTP Helper evidence on the qualifying SHA.
 
 
 The manual **Prepare Actions Runtime Release** / **Publish Actions Runtime

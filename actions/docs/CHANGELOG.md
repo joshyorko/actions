@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+
+- Harden chat attachment path, size, and transport checks.
+
 ## 1.1.1 candidate
 
 - Resolve nested Pydantic model references during discovery. Preserve

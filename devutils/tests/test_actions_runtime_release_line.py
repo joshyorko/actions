@@ -248,7 +248,12 @@ def test_native_runtime_release_notes_match_the_exact_tag_contract():
     assert not release_input.get("release_text")
     assert '"release_text"' not in release_generator
     assert headings.count(tag) == 1
-    assert headings.index(tag) == 1
+    assert headings.index(tag) > 0
+
+    project = tomllib.loads((ROOT / "action_server" / "pyproject.toml").read_text())
+    current_tag = "actions-runtime-" + project["tool"]["poetry"]["version"]
+    assert headings[1] == current_tag
+    assert headings.count(current_tag) == 1
     assert headings[0] == "Unreleased"
     assert "## 1.0.2 - 2026-09-07" in changelog
     assert "## 1.0.1 - 2026-09-07" in changelog

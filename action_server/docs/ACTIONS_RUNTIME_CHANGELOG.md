@@ -8,6 +8,13 @@ an Actions Runtime release.
 
 ## Unreleased
 
+## actions-runtime-1.3.0
+
+- Enable standalone claimed Decisions with explicit configuration.
+- Add durable Work Items recovery and reconciliation across queue backends.
+- Harden the Core chat attachment SDK contract.
+- Add explicit refresh and offline use of trusted external template catalogs.
+
 ## actions-runtime-1.2.0
 
 Release candidate. Qualification is in progress.
