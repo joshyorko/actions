@@ -74,10 +74,13 @@ def test_source_bound_core_version_excludes_published_release():
 def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_path):
     module = _preparation_module()
     candidate_hash = "0123456789abcdef" + "0" * 48
-    version = module._source_bound_test_version("1.1.1", candidate_hash)
+    repository = Path(__file__).parents[2]
+    core_project = tomllib.loads((repository / "actions/pyproject.toml").read_text())
+    core_version = core_project["tool"]["poetry"]["version"]
+    version = module._source_bound_test_version(core_version, candidate_hash)
 
     project = tomllib.loads(
-        (Path(__file__).parents[2] / "action_server/pyproject.toml").read_text()
+        (repository / "action_server/pyproject.toml").read_text()
     )
     runtime_range = project["tool"]["poetry"]["dependencies"]["actions-core"][
         "version"
@@ -97,7 +100,7 @@ def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_p
         )
         check_block = script.split(marker, 1)[1].split("\nPY", 1)[0]
         subprocess.run(
-            [sys.executable, "-", "1.1.1", version, str(runtime_wheel)],
+            [sys.executable, "-", core_version, version, str(runtime_wheel)],
             input=check_block,
             text=True,
             check=True,
