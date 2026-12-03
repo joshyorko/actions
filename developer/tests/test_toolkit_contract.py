@@ -92,12 +92,22 @@ def test_toolkit_workflow_cache_tracks_all_environment_configs() -> None:
 
 
 def test_toolkit_workflow_pins_primary_previous_and_legacy_rcc_assets() -> None:
-    workflow = yaml.safe_load(
-        (
-            REPOSITORY_ROOT / ".github" / "workflows" / "developer_toolkit.yml"
-        ).read_text()
-    )
+    workflow_text = (
+        REPOSITORY_ROOT / ".github/workflows/developer_toolkit.yml"
+    ).read_text()
+    workflow = yaml.safe_load(workflow_text)
     entries = workflow["jobs"]["toolkit"]["strategy"]["matrix"]["include"]
+    assert all(entry["os"] != "macos-26" for entry in entries)
+
+    # The paused rows remain pinned and ready to restore, but cannot be scheduled.
+    disabled_rows = []
+    for line in workflow_text.splitlines():
+        if line.startswith(("          # - lane:", "          #   ")):
+            disabled_rows.append(line.removeprefix("          # "))
+    suspended = yaml.safe_load("\n".join(disabled_rows))
+    assert len(suspended) == 2
+    assert {entry["os"] for entry in suspended} == {"macos-26"}
+    entries = entries + suspended
     assert (
         "ACTIONS_TOOLKIT_EXPECTED_RCC_VERSION: v${{ matrix.rcc_version }}"
         in (
