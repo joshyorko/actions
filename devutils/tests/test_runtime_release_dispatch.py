@@ -608,3 +608,19 @@ def test_github_missing_ref_does_not_hide_transport_failures(tmp_path, monkeypat
     monkeypatch.setattr(release.subprocess, "run", lambda *args, **kwargs: Result())
     with pytest.raises(release.ReleaseError, match="GitHub API GET failed"):
         release.github_api("repos/joshyorko/actions/git/ref/tags/missing", missing=True)
+
+
+def test_github_state_resolves_annotated_tag_objects(monkeypatch):
+    release = load_release()
+
+    def api(endpoint, **kwargs):
+        if "/releases?" in endpoint:
+            return []
+        if endpoint.endswith("/git/ref/tags/actions-runtime-1.4.0"):
+            return {"object": {"type": "tag", "sha": "tag-object"}}
+        if endpoint.endswith("/git/tags/tag-object"):
+            return {"object": {"type": "commit", "sha": "a" * 40}}
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(release, "github_api", api)
+    assert release.github_state("1.4.0")["tag_sha"] == "a" * 40

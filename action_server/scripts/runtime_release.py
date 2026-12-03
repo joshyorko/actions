@@ -1406,7 +1406,9 @@ def github_state(version: str) -> dict[str, Any]:
                 tag_sha = target.get("sha")
                 break
             require(target.get("type") == "tag", "tag does not resolve to a commit")
-            target = github_api(f"repos/{REPOSITORY}/git/tags/{target['sha']}")
+            tag_object = github_api(f"repos/{REPOSITORY}/git/tags/{target['sha']}")
+            target = tag_object.get("object") if isinstance(tag_object, dict) else None
+            require(isinstance(target, dict), "tag object is malformed")
     return {"release": release, "tag_sha": tag_sha, "tag_ref": ref}
 
 

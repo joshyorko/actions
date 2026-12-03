@@ -15,6 +15,7 @@
 name: Actions Runtime Release
 permissions:
   contents: read
+  actions: read
 'on':
   workflow_dispatch: {}
 defaults:
@@ -298,7 +299,7 @@ jobs:
     - name: Setup node
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
       with:
-        node-version: 20.x
+        node-version: ${{ matrix.os == 'ubuntu-24.04-arm' && '20.19.3' || '20.x' }}
     - name: Install devutils requirements
       run: 'uv run --no-project --python ${{ matrix.python }}  python -m pip install
         --break-system-packages -r ../devutils/requirements.txt
@@ -483,12 +484,12 @@ jobs:
     - name: Setup go
       uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
       with:
-        go-version: '1.23'
+        go-version: ${{ matrix.os == 'ubuntu-24.04-arm' && '1.23.6' || '1.23' }}
         cache-dependency-path: action_server/go-wrapper/go.sum
     - name: Setup node
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
       with:
-        node-version: 20.x
+        node-version: ${{ matrix.os == 'ubuntu-24.04-arm' && '20.19.3' || '20.x' }}
     - name: Install devutils requirements
       run: uv run --no-project --python ${{ matrix.python }}  python -m pip install
         --break-system-packages -r ../devutils/requirements.txt
@@ -820,6 +821,7 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      actions: read
     environment: pypi
     steps:
     - name: Checkout approved release workflow control

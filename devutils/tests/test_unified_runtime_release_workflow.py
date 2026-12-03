@@ -39,6 +39,7 @@ def test_unified_workflow_has_one_dispatch_and_one_protected_approval():
     dispatch = workflow["on"]["workflow_dispatch"]
 
     assert dispatch == {}
+    assert workflow["permissions"] == {"contents": "read", "actions": "read"}
     assert "prepare" not in text.lower()
     assert "preparation_run_id" not in text
     assert "qualification_sha" not in text
@@ -51,6 +52,10 @@ def test_unified_workflow_has_one_dispatch_and_one_protected_approval():
     ]
     assert len(approval_jobs) == 1
     assert approval_jobs[0]["environment"] == "pypi"
+    assert approval_jobs[0]["permissions"] == {
+        "contents": "write",
+        "actions": "read",
+    }
     assert workflow["concurrency"]["cancel-in-progress"] is False
     assert "runtime-release-" in workflow["concurrency"]["group"]
 
@@ -130,6 +135,18 @@ def test_unified_workflow_preserves_full_platform_and_python_coverage():
         {"name": "macos-arm64", "os": "macos-26", "python": "3.12"},
     ]
     assert native_matrix["include"] == wheel_matrix["include"]
+    for job_name in ("build-wheels", "build-native"):
+        node = next(
+            step
+            for step in workflow["jobs"][job_name]["steps"]
+            if step.get("name") == "Setup node"
+        )
+        assert "20.19.3" in node["with"]["node-version"]
+    assert any(
+        "1.23.6" in step["with"]["go-version"]
+        for step in workflow["jobs"]["build-native"]["steps"]
+        if step.get("name") == "Setup go"
+    )
     assert "${{ matrix.python }}" not in "\n".join(
         step.get("run", "")
         for job_name, job in workflow["jobs"].items()

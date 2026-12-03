@@ -486,6 +486,7 @@ class BaseWorkflow:
             "with": {
                 "go-version": "${{ matrix.os == 'ubuntu-24.04-arm' && '1.23.6' || '1.23' }}"
                 if self.target == "actions_runtime_binary_release.yml"
+                or self.target == "runtime-release.yml"
                 else "1.23",
                 "cache-dependency-path": "action_server/go-wrapper/go.sum",
             },
@@ -2782,7 +2783,7 @@ class ActionServerUnifiedRuntimeRelease(BaseWorkflow):
 
     def __init__(self):
         super().__init__()
-        self.full["permissions"] = {"contents": "read"}
+        self.full["permissions"] = {"contents": "read", "actions": "read"}
         self.full["run-name"] = "Release Actions Runtime @ ${{ github.sha }}"
         self.full["concurrency"] = {
             "group": "runtime-release-${{ github.sha }}",
@@ -2825,6 +2826,13 @@ class ActionServerUnifiedRuntimeRelease(BaseWorkflow):
         selected = dict(step)
         selected["run"] = step["run"].replace("${{ matrix.python }}", version)
         return selected
+
+    def matrix_setup_node(self):
+        step = self.setup_node(pinned=True)
+        step["with"][
+            "node-version"
+        ] = "${{ matrix.os == 'ubuntu-24.04-arm' && '20.19.3' || '20.x' }}"
+        return step
 
     def resolve_steps(self):
         community_checkout = self.exact_checkout("Checkout exact community dispatch")
@@ -3045,7 +3053,7 @@ PY
         steps = [
             self.resolved_checkout(),
             *native_arm64_python_steps(self.setup_python(pinned=True)),
-            self.setup_node(pinned=True),
+            self.matrix_setup_node(),
         ]
         steps.append(
             {
@@ -3177,7 +3185,7 @@ uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_w
             self.resolved_checkout(),
             *native_arm64_python_steps(self.setup_python(pinned=True)),
             self.setup_go(pinned=True),
-            self.setup_node(pinned=True),
+            self.matrix_setup_node(),
             {
                 **self.install_devutils(),
                 "working-directory": "action_server",
@@ -3543,7 +3551,7 @@ PY
                     "timeout-minutes": 30,
                     "needs": ["resolve", "verify"],
                     "runs-on": UBUNTU_VERSION,
-                    "permissions": {"contents": "write"},
+                    "permissions": {"contents": "write", "actions": "read"},
                     "environment": "pypi",
                     "steps": self.publish_steps(),
                 },
