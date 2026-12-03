@@ -96,6 +96,115 @@ def write_evidence(release, artifacts_dir, plan):
     return evidence
 
 
+def write_downloaded_workflow_artifacts(artifacts_dir, plan):
+    source_sha = plan["source_sha"]
+    run_id = plan["producer"]["run_id"]
+    run_attempt = plan["producer"]["run_attempt"]
+    tree = plan["source"]["tree"]
+    plan_dir = artifacts_dir / "runtime-release-plan"
+    plan_dir.mkdir(parents=True)
+    (plan_dir / "release-plan.json").write_text(json.dumps(plan))
+
+    smoke_receipts = {}
+    source_receipts = {}
+    for artifact in plan["artifacts"]:
+        platform = artifact["platform"]
+        if artifact["kind"] == "sdist":
+            artifact_dir = artifacts_dir / "runtime-sdist"
+            receipt_dir = artifacts_dir / "runtime-build-source-sdist"
+            smoke_dir = artifacts_dir / "runtime-sdist-smoke"
+            source_name = "runtime-build-source.json"
+            smoke_name = "sdist-smoke.json"
+        elif artifact["kind"] == "wheel":
+            artifact_dir = artifacts_dir / f"runtime-wheels-{platform}"
+            receipt_dir = artifacts_dir / f"runtime-build-source-{platform}"
+            smoke_dir = artifacts_dir / f"runtime-wheel-smoke-{platform}"
+            source_name = "runtime-build-source.json"
+            smoke_name = "wheel-smoke.json"
+        elif artifact["kind"] == "native":
+            artifact_dir = artifacts_dir / f"runtime-native-{platform}"
+            receipt_dir = artifacts_dir / f"runtime-native-source-{platform}"
+            smoke_dir = artifacts_dir / f"runtime-native-smoke-{platform}"
+            source_name = "native-build-source.json"
+            smoke_name = "native-smoke.json"
+        else:
+            continue
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        receipt_dir.mkdir(parents=True, exist_ok=True)
+        smoke_dir.mkdir(parents=True, exist_ok=True)
+        original_name = (
+            "action-server.exe"
+            if artifact["kind"] == "native" and platform == "windows-x64"
+            else "action-server"
+            if artifact["kind"] == "native"
+            else artifact["basename"]
+        )
+        path = artifact_dir / original_name
+        path.write_bytes(artifact["basename"].encode())
+        source_receipts.setdefault(receipt_dir, {
+            "source_sha": source_sha,
+            "tree": tree,
+            "run_id": run_id,
+            "run_attempt": run_attempt,
+            "version": plan["runtime_version"],
+            "files": {},
+        })["files"][original_name] = sha256(path)
+        if artifact["kind"] == "native":
+            source_receipts[receipt_dir].update({
+                "platform": platform,
+                "signing": "unsigned",
+                "producer_run_id": run_id,
+                "producer_run_attempt": run_attempt,
+            })
+            receipt = {
+                "slot": artifact["slot"],
+                "basename": artifact["basename"],
+                "status": "success",
+                "source_sha": source_sha,
+                "sha256": sha256(path),
+            }
+        else:
+            receipt = {
+                "slot": artifact["slot"],
+                "basename": artifact["basename"],
+                "status": "success",
+                "source_sha": source_sha,
+                "sha256": sha256(path),
+            }
+        smoke_receipts.setdefault(smoke_dir, {"artifacts": []})["artifacts"].append(
+            receipt
+        )
+        (receipt_dir / source_name).touch()
+        (smoke_dir / smoke_name).touch()
+
+    for directory, payload in source_receipts.items():
+        receipt = next(directory.glob("*.json"))
+        receipt.write_text(json.dumps(payload))
+    for directory, payload in smoke_receipts.items():
+        receipt = next(directory.glob("*.json"))
+        receipt.write_text(json.dumps(payload))
+
+    for platform in ("linux-x64", "linux-arm64"):
+        decisions = artifacts_dir / f"runtime-native-decisions-{platform}"
+        decisions.mkdir()
+        native = next(
+            item
+            for item in plan["artifacts"]
+            if item["slot"] == f"native-{platform}"
+        )
+        binary = (
+            artifacts_dir
+            / f"runtime-native-{platform}"
+            / "action-server"
+        )
+        (decisions / "installed-decisions.json").write_text(json.dumps({
+            "status": "PASS",
+            "source_sha": source_sha,
+            "binary_sha256": sha256(binary),
+            "machine": "x86_64" if platform == "linux-x64" else "arm64",
+        }))
+
+
 def make_bundle(tmp_path, release=None):
     release = release or load_release()
     checkout = create_checkout(tmp_path)
@@ -138,6 +247,55 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
     }
     assert "sdist" in package_slots
     assert len([slot for slot in package_slots if slot.startswith("wheel-cp")]) == 8
+    assert {
+        artifact["python"]
+        for artifact in plan["artifacts"]
+        if artifact["kind"] == "wheel"
+    } == {"3.12", "3.13"}
+    wheels = {
+        item["basename"]
+        for item in plan["artifacts"]
+        if item["slot"] == "wheel-cp312-linux-x64"
+    }
+    assert (
+        "actions_runtime-1.4.0-cp312-cp312-manylinux_2_17_x86_64."
+        "manylinux_2_5_x86_64.manylinux1_x86_64.manylinux2014_x86_64.whl"
+        in wheels
+    )
+
+
+def test_assemble_accepts_exact_namespaced_workflow_downloads(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    release = load_release()
+    checkout = create_checkout(tmp_path)
+    plan_path = tmp_path / "release-plan.json"
+    release.resolve_plan(checkout, plan_path)
+    plan = json.loads(plan_path.read_text())
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    write_downloaded_workflow_artifacts(artifacts, plan)
+
+    bundle = tmp_path / "release-bundle"
+    release.assemble_bundle(plan_path, artifacts, bundle)
+
+    manifest = json.loads((bundle / release.BUNDLE_NAME).read_text())
+    assert len([
+        name for name in manifest["files"] if name.startswith("pypi/")
+    ]) == 9
+    assert len([
+        name for name in manifest["files"] if name.startswith("native/")
+    ]) == 5
+    assert {
+        name for name in manifest["files"] if name.startswith("evidence/")
+    } == {
+        "evidence/producer.json",
+        "evidence/platform-results.json",
+        "evidence/smoke.json",
+        "evidence/signing.json",
+    }
 
 
 @pytest.mark.parametrize("mutation", [
@@ -358,3 +516,38 @@ def test_verify_rejects_existing_mismatched_publication(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "github_state", lambda version: {"release": None, "tag_sha": None, "tag_ref": None})
     with pytest.raises(release.ReleaseError):
         release.verify_bundle(bundle, expect_unpublished=True)
+
+
+def test_verify_requires_every_exact_companion_version(tmp_path, monkeypatch):
+    release, _, plan, bundle = make_bundle(tmp_path)
+    monkeypatch.setattr(release, "pypi_files", lambda version: [])
+    monkeypatch.setattr(
+        release,
+        "github_state",
+        lambda version: {"release": None, "tag_sha": None, "tag_ref": None},
+    )
+    monkeypatch.setattr(
+        release,
+        "pypi_project_files",
+        lambda distribution, version: (
+            [] if distribution == "actions-work-items" else [{"filename": "ok.whl"}]
+        ),
+    )
+
+    with pytest.raises(release.ReleaseError, match="actions-work-items==0.7.0"):
+        release.verify_bundle(bundle, expect_unpublished=True)
+
+
+def test_github_missing_ref_does_not_hide_transport_failures(
+    tmp_path, monkeypatch
+):
+    release = load_release()
+
+    class Result:
+        returncode = 1
+        stdout = b""
+        stderr = b"network unavailable"
+
+    monkeypatch.setattr(release.subprocess, "run", lambda *args, **kwargs: Result())
+    with pytest.raises(release.ReleaseError, match="GitHub API GET failed"):
+        release.github_api("repos/joshyorko/actions/git/ref/tags/missing", missing=True)

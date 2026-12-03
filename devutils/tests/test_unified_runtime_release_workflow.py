@@ -119,12 +119,22 @@ def test_unified_workflow_preserves_full_platform_and_python_coverage():
         "macos-arm64",
     ]
     assert wheel_matrix["include"] == [
-        {"name": "linux-x64", "os": "ubuntu-22.04"},
-        {"name": "linux-arm64", "os": "ubuntu-24.04-arm"},
-        {"name": "windows-x64", "os": "windows-2022"},
-        {"name": "macos-arm64", "os": "macos-26"},
+        {"name": "linux-x64", "os": "ubuntu-22.04", "python": "3.12"},
+        {
+            "name": "linux-arm64",
+            "os": "ubuntu-24.04-arm",
+            "python": "3.12.15",
+        },
+        {"name": "windows-x64", "os": "windows-2022", "python": "3.12"},
+        {"name": "macos-arm64", "os": "macos-26", "python": "3.12"},
     ]
     assert native_matrix["include"] == wheel_matrix["include"]
+    assert "${{ matrix.python }}" not in "\n".join(
+        step.get("run", "")
+        for job_name, job in workflow["jobs"].items()
+        if "matrix" not in job.get("strategy", {})
+        for step in job.get("steps", [])
+    )
     assert "cp312-" in text
     assert "cp313-" in text
     assert "Build sdist" in text
@@ -135,6 +145,9 @@ def test_unified_workflow_preserves_full_platform_and_python_coverage():
     assert "verify_installed_decisions.py" in text
     assert "verify_published_runtime_floor.py" in text
     assert "runtime-build-source" in text
+    assert "runtime-wheel-smoke-" in text
+    assert "runtime-sdist-smoke" in text
+    assert "runtime-native-smoke-" in text
     assert "GITHUB_RUN_ID" in text
     assert "GITHUB_RUN_ATTEMPT" in text
 
@@ -158,6 +171,22 @@ def test_unified_workflow_rejects_partial_signing_and_retries_missing_state():
     assert "duplicate" in text.lower()
     assert "mismatched" in text.lower()
     assert "partial" in text.lower()
+    verify_job = workflow["jobs"]["verify"]
+    verify_step = next(
+        step
+        for step in verify_job["steps"]
+        if "runtime_release.py verify" in step.get("run", "")
+    )
+    assert verify_step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    publish_job = workflow["jobs"]["publish"]
+    publish_step = next(
+        step
+        for step in publish_job["steps"]
+        if "runtime_release.py publish" in step.get("run", "")
+    )
+    assert publish_step["env"]["PYPI_TOKEN_ACTIONS_RUNTIME"] == (
+        "${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}"
+    )
 
 
 def test_unified_workflow_pins_actions_and_checkouts_and_has_clear_statuses():
@@ -176,8 +205,8 @@ def test_unified_workflow_pins_actions_and_checkouts_and_has_clear_statuses():
         for step in workflow["jobs"]["resolve"]["steps"]
         if step.get("uses", "").startswith("actions/checkout@")
     )
-    assert resolve_checkout["with"]["ref"] == "community"
-    assert resolve_checkout["with"]["fetch-depth"] == 0
+    assert resolve_checkout["with"]["ref"] == "${{ github.sha }}"
+    assert resolve_checkout["with"]["fetch-depth"] == 1
     assert resolve_checkout["with"]["persist-credentials"] is False
 
     for job_name in ("build-sdist", "build-wheels", "build-native"):

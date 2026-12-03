@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       source_sha: ${{ steps.resolve-plan.outputs.source_sha }}
+      runtime_version: ${{ steps.resolve-plan.outputs.runtime_version }}
     steps:
     - name: Verify community dispatch
       shell: bash
@@ -36,15 +37,15 @@ jobs:
         test "$GITHUB_REF" = "refs/heads/community"
 
         '
-    - name: Checkout community dispatch
+    - name: Checkout exact community dispatch
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       env:
         GIT_CONFIG_COUNT: ${{ runner.os == 'Windows' && '1' || '0' }}
         GIT_CONFIG_KEY_0: core.longpaths
         GIT_CONFIG_VALUE_0: 'true'
       with:
-        ref: community
-        fetch-depth: 0
+        ref: ${{ github.sha }}
+        fetch-depth: 1
         persist-credentials: false
     - name: Verify macOS26 ARM runner
       if: runner.os == 'macOS'
@@ -77,17 +78,18 @@ jobs:
       id: resolve-plan
       timeout-minutes: 5
       shell: bash
-      run: "set -Eeuo pipefail\npython - <<'PY'\nimport json\nimport os\nimport subprocess\n\
+      run: "set -Eeuo pipefail\npython - <<'PY'\nimport json\nimport os\nimport re\n\
         \nwith open(\"release-plan.json\", encoding=\"utf-8\") as stream:\n    plan\
         \ = json.load(stream)\n\nsource = plan.get(\"source\", {}) if isinstance(plan.get(\"\
-        source\"), dict) else {}\nsha = (\n    plan.get(\"source_sha\")\n    or plan.get(\"\
-        selected_sha\")\n    or source.get(\"sha\")\n    or source.get(\"commit\"\
-        )\n)\nif not isinstance(sha, str):\n    sha = subprocess.check_output(\n \
-        \       [\"git\", \"rev-parse\", \"origin/community\"], text=True\n    ).strip()\n\
-        if not sha or len(sha) != 40:\n    raise SystemExit(\"release-plan.json does\
-        \ not contain a full source SHA\")\nwith open(os.environ[\"GITHUB_OUTPUT\"\
+        source\"), dict) else {}\nsha = plan.get(\"source_sha\") or source.get(\"\
+        sha\")\nif not isinstance(sha, str) or not re.fullmatch(r\"[0-9a-f]{40}\"\
+        , sha):\n    raise SystemExit(\"release-plan.json does not contain a full\
+        \ source SHA\")\nif os.environ[\"GITHUB_SHA\"] != sha:\n    raise SystemExit(\"\
+        resolved plan is not the exact dispatch commit\")\nversion = plan.get(\"runtime_version\"\
+        )\nif not isinstance(version, str):\n    raise SystemExit(\"release-plan.json\
+        \ does not contain the Runtime version\")\nwith open(os.environ[\"GITHUB_OUTPUT\"\
         ], \"a\", encoding=\"utf-8\") as output:\n    output.write(f\"source_sha={sha}\\\
-        n\")\nPY\n"
+        n\")\n    output.write(f\"runtime_version={version}\\n\")\nPY\n"
     - name: 'Upload artifact: release-plan.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
@@ -137,8 +139,8 @@ jobs:
       with:
         node-version: 20.x
     - name: Install devutils requirements
-      run: uv run --no-project --python ${{ matrix.python }}  python -m pip install
-        --break-system-packages -r ../devutils/requirements.txt
+      run: uv run --no-project --python 3.12  python -m pip install --break-system-packages
+        -r ../devutils/requirements.txt
       working-directory: action_server
     - name: Install Action Server source dependencies
       working-directory: action_server
@@ -146,12 +148,12 @@ jobs:
       env:
         ACTION_SERVER_SKIP_DOWNLOAD_IN_BUILD: 'true'
     - name: Build frontend
-      run: uv run --no-project --python ${{ matrix.python }} inv build-frontend
+      run: uv run --no-project --python 3.12 inv build-frontend
       env:
         CI: true
       working-directory: action_server
     - name: Build OAuth2 config
-      run: uv run --no-project --python ${{ matrix.python }} inv build-oauth2-config
+      run: uv run --no-project --python 3.12 inv build-oauth2-config
       env: {}
       working-directory: action_server
     - name: Build sdist
@@ -172,6 +174,28 @@ jobs:
       working-directory: action_server
       run: uv run --no-project --python 3.12 python scripts/write_runtime_build_source.py
         dist
+    - name: Install and smoke-test the exact sdist
+      timeout-minutes: 15
+      working-directory: action_server
+      run: "set -Eeuo pipefail\nuv venv --python 3.12 \"$RUNNER_TEMP/runtime-sdist-smoke\"\
+        \nsdist=$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)\ntest\
+        \ -n \"$sdist\"\nuv pip install --python \"$RUNNER_TEMP/runtime-sdist-smoke/bin/python\"\
+        \ \"$sdist\"\n(\n  cd \"$RUNNER_TEMP\"\n  \"$RUNNER_TEMP/runtime-sdist-smoke/bin/python\"\
+        \ -m actions.server version\n)\npython - <<'PY'\nimport hashlib\nimport json\n\
+        import os\nimport subprocess\nimport tomllib\nfrom pathlib import Path\n\n\
+        sdist = next(Path(\"dist\").glob(\"*.tar.gz\"))\nversion = tomllib.loads(Path(\"\
+        pyproject.toml\").read_text(encoding=\"utf-8\"))[\"tool\"][\"poetry\"][\"\
+        version\"]\ninstalled = subprocess.check_output(\n    [str(Path(os.environ[\"\
+        RUNNER_TEMP\"]) / \"runtime-sdist-smoke/bin/python\"),\n     \"-c\", \"import\
+        \ importlib.metadata; print(importlib.metadata.version('actions-runtime'))\"\
+        ],\n    text=True,\n).strip()\nif installed != version:\n    raise SystemExit(f\"\
+        installed sdist version {installed!r} != {version!r}\")\nPath(\"output\").mkdir(exist_ok=True)\n\
+        Path(\"output/sdist-smoke.json\").write_text(json.dumps({\n    \"artifacts\"\
+        : [{\n        \"slot\": \"sdist\",\n        \"basename\": sdist.name,\n  \
+        \      \"status\": \"success\",\n        \"source_sha\": subprocess.check_output([\"\
+        git\", \"rev-parse\", \"HEAD\"], text=True).strip(),\n        \"sha256\":\
+        \ hashlib.sha256(sdist.read_bytes()).hexdigest(),\n        \"installed_version\"\
+        : installed,\n    }]\n}, indent=2) + \"\\n\", encoding=\"utf-8\")\nPY\n"
     - name: 'Upload artifact: action_server/runtime-build-source.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
@@ -182,6 +206,11 @@ jobs:
       with:
         name: runtime-sdist
         path: action_server/dist/*.tar.gz
+    - name: 'Upload artifact: action_server/output/sdist-smoke.json'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: runtime-sdist-smoke
+        path: action_server/output/sdist-smoke.json
   build-wheels:
     timeout-minutes: 75
     needs:
@@ -198,12 +227,16 @@ jobs:
         include:
         - name: linux-x64
           os: ubuntu-22.04
+          python: '3.12'
         - name: linux-arm64
           os: ubuntu-24.04-arm
+          python: 3.12.15
         - name: windows-x64
           os: windows-2022
+          python: '3.12'
         - name: macos-arm64
           os: macos-26
+          python: '3.12'
     steps:
     - name: Checkout exact resolved community commit
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -232,12 +265,36 @@ jobs:
         printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
 
         '
+    - name: Verify native Linux ARM64 runner
+      if: matrix.os == 'ubuntu-24.04-arm'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: 'set -euo pipefail
+
+        test "$RUNNER_OS" = Linux
+
+        test "$RUNNER_ARCH" = ARM64
+
+        test "$(uname -m)" = aarch64
+
+        df -h "$HOME" /tmp
+
+        test "$(df -Pk "$HOME" | awk ''NR == 2 { print $4 }'')" -ge 20971520
+
+        '
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
       with:
         enable-cache: true
+        version: ${{ matrix.os == 'ubuntu-24.04-arm' && '0.9.26' || '' }}
     - name: Install Python 3.12
       run: uv python install 3.12
+      if: matrix.os != 'ubuntu-24.04-arm'
+    - name: Set up pinned ARM64 Python
+      if: matrix.os == 'ubuntu-24.04-arm'
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      with:
+        python-version: 3.12.15
     - name: Setup node
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
       with:
@@ -281,9 +338,32 @@ jobs:
           }}
         CIBW_MANYLINUX_AARCH64_IMAGE: quay.io/pypa/manylinux2014_aarch64@sha256:31b71c1b6b52aa1369d6aa632fcaad2874a93620556dfb6f99344620e6ccb37b
         CIBW_ENVIRONMENT: ACTIONS_CANDIDATE_SOURCE_SHA=${{ needs.resolve.outputs.source_sha
+          }} ACTIONS_EXPECTED_RUNTIME_VERSION=${{ needs.resolve.outputs.runtime_version
           }}
         CIBW_TEST_COMMAND: python "{project}/scripts/verify_published_runtime_floor.py"
           --installed-wheel "{wheel}" --checkout-root "{project}"
+    - name: Record exact wheel smoke receipts
+      timeout-minutes: 5
+      working-directory: action_server
+      env:
+        RELEASE_PLATFORM: ${{ matrix.name }}
+      run: "set -Eeuo pipefail\npython - <<'PY'\nimport hashlib\nimport json\nimport\
+        \ os\nimport subprocess\nfrom pathlib import Path\n\nreceipts = []\nfor wheel\
+        \ in sorted(Path(\"wheelhouse\").glob(\"*.whl\")):\n    tag = \"cp312\" if\
+        \ \"-cp312-cp312-\" in wheel.name else \"cp313\"\n    receipts.append({\n\
+        \        \"slot\": f\"wheel-{tag}-{os.environ['RELEASE_PLATFORM']}\",\n  \
+        \      \"basename\": wheel.name,\n        \"status\": \"success\",\n     \
+        \   \"source_sha\": subprocess.check_output([\"git\", \"rev-parse\", \"HEAD\"\
+        ], text=True).strip(),\n        \"sha256\": hashlib.sha256(wheel.read_bytes()).hexdigest(),\n\
+        \    })\nif len(receipts) != 2:\n    raise SystemExit(f\"expected two installed\
+        \ wheel smoke receipts, got {len(receipts)}\")\nPath(\"output\").mkdir(exist_ok=True)\n\
+        Path(\"output/wheel-smoke.json\").write_text(\n    json.dumps({\"artifacts\"\
+        : receipts}, indent=2) + \"\\n\",\n    encoding=\"utf-8\",\n)\nPY\n"
+    - name: 'Upload artifact: action_server/output/wheel-smoke.json'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: runtime-wheel-smoke-${{ matrix.name }}
+        path: action_server/output/wheel-smoke.json
     - name: Bind wheel bytes to producer checkout
       timeout-minutes: 5
       working-directory: action_server
@@ -331,12 +411,16 @@ jobs:
         include:
         - name: linux-x64
           os: ubuntu-22.04
+          python: '3.12'
         - name: linux-arm64
           os: ubuntu-24.04-arm
+          python: 3.12.15
         - name: windows-x64
           os: windows-2022
+          python: '3.12'
         - name: macos-arm64
           os: macos-26
+          python: '3.12'
     steps:
     - name: Checkout exact resolved community commit
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -365,12 +449,36 @@ jobs:
         printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
 
         '
+    - name: Verify native Linux ARM64 runner
+      if: matrix.os == 'ubuntu-24.04-arm'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: 'set -euo pipefail
+
+        test "$RUNNER_OS" = Linux
+
+        test "$RUNNER_ARCH" = ARM64
+
+        test "$(uname -m)" = aarch64
+
+        df -h "$HOME" /tmp
+
+        test "$(df -Pk "$HOME" | awk ''NR == 2 { print $4 }'')" -ge 20971520
+
+        '
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
       with:
         enable-cache: true
+        version: ${{ matrix.os == 'ubuntu-24.04-arm' && '0.9.26' || '' }}
     - name: Install Python 3.12
       run: uv python install 3.12
+      if: matrix.os != 'ubuntu-24.04-arm'
+    - name: Set up pinned ARM64 Python
+      if: matrix.os == 'ubuntu-24.04-arm'
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      with:
+        python-version: 3.12.15
     - name: Setup go
       uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
       with:
@@ -473,6 +581,28 @@ jobs:
         GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
       run: uv run --no-project --python ${{ matrix.python }} poetry run inv build-executable
         --go-wrapper
+    - name: Smoke-test exact native artifact
+      timeout-minutes: 10
+      working-directory: action_server
+      shell: bash
+      env:
+        RELEASE_PLATFORM: ${{ matrix.name }}
+        RELEASE_BINARY: ${{ matrix.name == 'windows-x64' && 'dist/final/action-server.exe'
+          || 'dist/final/action-server' }}
+      run: "set -Eeuo pipefail\n\"$RELEASE_BINARY\" version\npython - <<'PY'\nimport\
+        \ hashlib\nimport json\nimport os\nimport subprocess\nimport tomllib\nfrom\
+        \ pathlib import Path\n\nbinary = Path(os.environ[\"RELEASE_BINARY\"])\nversion\
+        \ = tomllib.loads(Path(\"pyproject.toml\").read_text(encoding=\"utf-8\"))[\"\
+        tool\"][\"poetry\"][\"version\"]\nplatform = os.environ[\"RELEASE_PLATFORM\"\
+        ]\nsuffix = {\n    \"linux-x64\": \"linux64\",\n    \"linux-arm64\": \"linuxarm64\"\
+        ,\n    \"windows-x64\": \"windows64.exe\",\n    \"macos-arm64\": \"macos-arm64\"\
+        ,\n}[platform]\nPath(\"output\").mkdir(exist_ok=True)\nPath(\"output/native-smoke.json\"\
+        ).write_text(json.dumps({\n    \"artifacts\": [{\n        \"slot\": f\"native-{platform}\"\
+        ,\n        \"basename\": f\"actions-runtime-{version}-{suffix}\",\n      \
+        \  \"status\": \"success\",\n        \"source_sha\": subprocess.check_output([\"\
+        git\", \"rev-parse\", \"HEAD\"], text=True).strip(),\n        \"sha256\":\
+        \ hashlib.sha256(binary.read_bytes()).hexdigest(),\n    }]\n}, indent=2) +\
+        \ \"\\n\", encoding=\"utf-8\")\nPY\n"
     - name: Smoke-test exact Linux native artifact
       if: ${{ runner.os == 'Linux' }}
       timeout-minutes: 20
@@ -486,6 +616,8 @@ jobs:
       shell: bash
       env:
         RELEASE_PLATFORM: ${{ matrix.name }}
+        SIGNING_STATUS: ${{ steps.signing.outputs.signed == 'true' && 'signed' ||
+          'unsigned' }}
       run: "set -Eeuo pipefail\npython - <<'PY'\nimport hashlib\nimport json\nimport\
         \ os\nimport subprocess\nimport tomllib\nfrom pathlib import Path\n\nroot\
         \ = Path(\"dist/final\")\nfiles = sorted(path for path in root.rglob(\"*\"\
@@ -497,11 +629,11 @@ jobs:
         : os.environ[\"RELEASE_PLATFORM\"],\n    \"toolchain\": \"Python 3.12; Node.js\
         \ 20.x; Go 1.23\",\n    \"version\": package[\"tool\"][\"poetry\"][\"version\"\
         ],\n    \"producer_run_id\": os.environ[\"GITHUB_RUN_ID\"],\n    \"producer_run_attempt\"\
-        : os.environ[\"GITHUB_RUN_ATTEMPT\"],\n    \"files\": {\n        str(path.relative_to(root)):\
-        \ hashlib.sha256(path.read_bytes()).hexdigest()\n        for path in files\n\
-        \    },\n}\nPath(\"output\").mkdir(exist_ok=True)\nPath(\"output/native-build-source.json\"\
-        ).write_text(json.dumps(receipt, indent=2) + \"\\n\", encoding=\"utf-8\")\n\
-        PY\n"
+        : os.environ[\"GITHUB_RUN_ATTEMPT\"],\n    \"signing\": os.environ[\"SIGNING_STATUS\"\
+        ],\n    \"files\": {\n        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()\n\
+        \        for path in files\n    },\n}\nPath(\"output\").mkdir(exist_ok=True)\n\
+        Path(\"output/native-build-source.json\").write_text(json.dumps(receipt, indent=2)\
+        \ + \"\\n\", encoding=\"utf-8\")\nPY\n"
     - name: 'Upload artifact: action_server/output/native-build-source.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
@@ -512,10 +644,15 @@ jobs:
       with:
         name: runtime-native-${{ matrix.name }}
         path: action_server/dist/final/
-    - name: 'Upload artifact: action_server/output/installed-decisions.json'
+    - name: 'Upload artifact: action_server/output/native-smoke.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: runtime-native-smoke-${{ matrix.name }}
+        path: action_server/output/native-smoke.json
+    - name: 'Upload artifact: action_server/output/installed-decisions.json'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: runtime-native-decisions-${{ matrix.name }}
         path: action_server/output/installed-decisions.json
       if: ${{ runner.os == 'Linux' }}
   assemble:
@@ -638,6 +775,8 @@ jobs:
       run: cp release-plan-download/release-plan.json release-plan.json
     - name: Verify exact unpublished release bundle
       timeout-minutes: 20
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: 'set -Eeuo pipefail
 
         # Reject missing platform results, smoke failures, mismatched digests/provenance,
@@ -651,29 +790,27 @@ jobs:
     - name: Write protected approval summary
       timeout-minutes: 5
       shell: bash
-      env:
-        GITHUB_STEP_SUMMARY: ${{ github.step_summary }}
       run: "set -Eeuo pipefail\npython - <<'PY'\nimport hashlib\nimport json\nimport\
         \ os\nfrom pathlib import Path\n\nplan_path = Path(\"release-plan.json\")\n\
         plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}\nsource\
         \ = plan.get(\"source\", {}) if isinstance(plan.get(\"source\"), dict) else\
         \ {}\nsha = plan.get(\"source_sha\") or source.get(\"sha\") or \"${{ needs.resolve.outputs.source_sha\
-        \ }}\"\nversions = plan.get(\"versions\", plan.get(\"version\", \"resolved\
-        \ by runtime_release.py\"))\nplatforms = plan.get(\"platforms\", [\n    \"\
-        Linux x64\", \"Linux ARM64\", \"Windows x64\", \"macOS ARM64\"\n])\ndestination\
-        \ = plan.get(\"destination\", \"PyPI and GitHub release\")\n\nchecksums =\
-        \ []\nfor path in sorted(Path(\"release-bundle\").rglob(\"*\")):\n    if path.is_file():\n\
-        \        digest = hashlib.sha256(path.read_bytes()).hexdigest()\n        checksums.append((str(path),\
-        \ digest))\n\nwith open(os.environ[\"GITHUB_STEP_SUMMARY\"], \"a\", encoding=\"\
-        utf-8\") as summary:\n    summary.write(\"## Actions Runtime release approval\\\
-        n\\n\")\n    summary.write(f\"- **Source:** `{sha}`\\n\")\n    summary.write(f\"\
-        - **Versions:** `{json.dumps(versions, sort_keys=True)}`\\n\")\n    summary.write(f\"\
-        - **Platform results:** `{json.dumps(platforms, sort_keys=True)}`\\n\")\n\
-        \    summary.write(f\"- **Destination:** `{destination}`\\n\")\n    summary.write(\"\
-        - **Checksums:**\\n\")\n    if checksums:\n        for path, digest in checksums:\n\
-        \            summary.write(f\"  - `{path}`: `{digest}`\\n\")\n    else:\n\
-        \        summary.write(\"  - No files; verification must reject the bundle.\\\
-        n\")\nPY\n"
+        \ }}\"\nversions = {\n    \"runtime\": plan.get(\"runtime_version\"),\n  \
+        \  \"companions\": plan.get(\"companion_versions\"),\n}\nplatforms = plan.get(\"\
+        platforms\", [\n    \"Linux x64\", \"Linux ARM64\", \"Windows x64\", \"macOS\
+        \ ARM64\"\n])\ndestination = plan.get(\"destination\", \"PyPI and GitHub release\"\
+        )\n\nchecksums = []\nfor path in sorted(Path(\"release-bundle\").rglob(\"\
+        *\")):\n    if path.is_file():\n        digest = hashlib.sha256(path.read_bytes()).hexdigest()\n\
+        \        checksums.append((str(path), digest))\n\nwith open(os.environ[\"\
+        GITHUB_STEP_SUMMARY\"], \"a\", encoding=\"utf-8\") as summary:\n    summary.write(\"\
+        ## Actions Runtime release approval\\n\\n\")\n    summary.write(f\"- **Source:**\
+        \ `{sha}`\\n\")\n    summary.write(f\"- **Versions:** `{json.dumps(versions,\
+        \ sort_keys=True)}`\\n\")\n    summary.write(f\"- **Platform results:** `{json.dumps(platforms,\
+        \ sort_keys=True)}`\\n\")\n    summary.write(f\"- **Destination:** `{destination}`\\\
+        n\")\n    summary.write(\"- **Checksums:**\\n\")\n    if checksums:\n    \
+        \    for path, digest in checksums:\n            summary.write(f\"  - `{path}`:\
+        \ `{digest}`\\n\")\n    else:\n        summary.write(\"  - No files; verification\
+        \ must reject the bundle.\\n\")\nPY\n"
   publish:
     timeout-minutes: 30
     needs:
@@ -726,13 +863,15 @@ jobs:
       timeout-minutes: 20
       run: python action_server/scripts/runtime_release.py publish --bundle release-bundle
       env:
-        RUNTIME_PYPI_TOKEN: ${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}
+        PYPI_TOKEN_ACTIONS_RUNTIME: ${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}
+        GH_TOKEN: ${{ github.token }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Confirm registry and repository publication
       timeout-minutes: 10
       run: python action_server/scripts/runtime_release.py confirm --bundle release-bundle
       env:
-        RUNTIME_PYPI_TOKEN: ${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}
+        PYPI_TOKEN_ACTIONS_RUNTIME: ${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}
+        GH_TOKEN: ${{ github.token }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 run-name: Release Actions Runtime @ ${{ github.sha }}
 concurrency:

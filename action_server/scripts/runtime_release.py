@@ -174,6 +174,10 @@ def resolve_plan(root: Path, output: Path | None = None) -> Path:
     runtime_name, runtime_version = poetry_identity(root, "action_server/pyproject.toml")
     require(runtime_name == "actions-runtime", "wrong Runtime distribution identity")
     stable_version(runtime_version)
+    require(
+        tuple(map(int, runtime_version.split("."))) > (1, 3, 0),
+        "post-1.3.0 controller cannot release the legacy 1.3.0 line",
+    )
 
     init = root / "action_server/src/actions/server/__init__.py"
     require(init.is_file(), "missing Runtime version module")
@@ -225,7 +229,7 @@ def resolve_plan(root: Path, output: Path | None = None) -> Path:
     for platform in platforms:
         platform_id = platform["id"]
         for python_tag in ("312", "313"):
-            tag = wheel_tags[platform_id][0]
+            tag = ".".join(wheel_tags[platform_id])
             basename = f"actions_runtime-{runtime_version}-cp{python_tag}-cp{python_tag}-{tag}.whl"
             slot = f"wheel-cp{python_tag}-{platform_id}"
             wheel_rows.append({
@@ -234,7 +238,7 @@ def resolve_plan(root: Path, output: Path | None = None) -> Path:
                 "kind": "wheel",
                 "destination": "pypi",
                 "platform": platform_id,
-                "python": f"3.{python_tag[-1]}",
+                "python": f"3.{int(python_tag[1:])}",
             })
 
     artifacts: list[dict[str, Any]] = [{
@@ -565,6 +569,257 @@ def smoke_receipt(
     return matches[0] if matches else None
 
 
+def _one_file(directory: Path, label: str) -> Path:
+    files = list(directory.iterdir())
+    require(
+        len(files) == 1 and files[0].is_file() and not files[0].is_symlink(),
+        f"{label} must contain one regular file",
+    )
+    return files[0]
+
+
+def _receipt_identity(receipt: Mapping[str, Any]) -> tuple[Any, Any]:
+    return (
+        receipt.get("run_id", receipt.get("producer_run_id")),
+        receipt.get("run_attempt", receipt.get("producer_run_attempt")),
+    )
+
+
+def _validate_producer_receipt(
+    plan: Mapping[str, Any], receipt: Mapping[str, Any], label: str
+) -> None:
+    require(nested_source_sha(receipt) == plan["source_sha"], f"{label} source SHA mismatch")
+    require(receipt.get("tree") == plan["source"]["tree"], f"{label} tree mismatch")
+    require(receipt.get("version") == plan["runtime_version"], f"{label} version mismatch")
+    qualification_sha = receipt.get("qualification_sha")
+    require(
+        qualification_sha in {None, plan["source_sha"]},
+        f"{label} qualification source mismatch",
+    )
+    run_id, run_attempt = _receipt_identity(receipt)
+    plan_producer = plan["producer"]
+    require(run_id is not None and run_attempt is not None, f"{label} run identity missing")
+    for field, value in (("run_id", run_id), ("run_attempt", run_attempt)):
+        require(
+            not isinstance(value, bool) and isinstance(value, (int, str)),
+            f"{label} {field} is invalid",
+        )
+        planned = plan_producer.get(field)
+        if planned is not None:
+            require(str(value) == str(planned), f"{label} {field} mismatch")
+
+
+def _receipt_files(directory: Path, label: str) -> dict[str, Any]:
+    return read_json(_one_file(directory, label), label)
+
+
+def collect_namespaced_workflow_inputs(
+    plan: Mapping[str, Any], artifacts: Path
+) -> tuple[dict[str, Path], dict[str, dict[str, Any]], dict[str, bytes]]:
+    """Admit the exact artifact layout downloaded from this workflow run."""
+    platform_ids = list(PLATFORM_ROWS)
+    expected_directories = {
+        "runtime-release-plan",
+        "runtime-sdist",
+        "runtime-build-source-sdist",
+        "runtime-sdist-smoke",
+    }
+    for platform_id in platform_ids:
+        expected_directories.update({
+            f"runtime-wheels-{platform_id}",
+            f"runtime-build-source-{platform_id}",
+            f"runtime-wheel-smoke-{platform_id}",
+            f"runtime-native-{platform_id}",
+            f"runtime-native-source-{platform_id}",
+            f"runtime-native-smoke-{platform_id}",
+        })
+    expected_directories.update({
+        "runtime-native-decisions-linux-x64",
+        "runtime-native-decisions-linux-arm64",
+    })
+    roots = {path.name for path in artifacts.iterdir()}
+    require(roots == expected_directories, "namespaced workflow artifact inventory differs")
+    for path in artifacts.iterdir():
+        require(path.is_dir() and not path.is_symlink(), f"invalid artifact directory: {path.name}")
+
+    downloaded_plan = _receipt_files(
+        artifacts / "runtime-release-plan", "downloaded release plan"
+    )
+    require(downloaded_plan == plan, "downloaded release plan differs from selected plan")
+
+    by_name = expected_artifact_rows(plan)
+    by_slot = {artifact["slot"]: artifact for artifact in plan["artifacts"]}
+    actual: dict[str, Path] = {}
+    smoke_receipts: list[dict[str, Any]] = []
+    source_records: dict[str, dict[str, Any]] = {}
+    platforms: dict[str, dict[str, Any]] = {}
+    signing: dict[str, str] = {}
+
+    def admit_distribution(
+        artifact_dir: Path,
+        source_dir: Path,
+        smoke_dir: Path,
+        slots: list[str],
+        label: str,
+    ) -> None:
+        source = _receipt_files(source_dir, f"{label} producer receipt")
+        _validate_producer_receipt(plan, source, f"{label} producer receipt")
+        source_files = source.get("files")
+        require(isinstance(source_files, dict), f"{label} producer file inventory missing")
+        expected_names = {by_slot[slot]["basename"] for slot in slots}
+        require(set(source_files) == expected_names, f"{label} producer inventory differs")
+        artifact_files = list(artifact_dir.iterdir())
+        require(
+            {path.name for path in artifact_files} == expected_names
+            and all(path.is_file() and not path.is_symlink() for path in artifact_files),
+            f"{label} artifact inventory differs",
+        )
+        for path in artifact_files:
+            require(source_files[path.name] == sha256(path), f"{label} producer digest mismatch: {path.name}")
+            actual[path.name] = path
+        smoke = _receipt_files(smoke_dir, f"{label} smoke receipt")
+        receipts = smoke.get("artifacts")
+        require(isinstance(receipts, list), f"{label} smoke inventory missing")
+        require(
+            {receipt.get("slot") for receipt in receipts if isinstance(receipt, dict)}
+            == set(slots),
+            f"{label} smoke slots differ",
+        )
+        smoke_receipts.extend(receipt for receipt in receipts if isinstance(receipt, dict))
+        source_records[label] = {
+            "source_sha": source["source_sha"],
+            "tree": source["tree"],
+            "run_id": _receipt_identity(source)[0],
+            "run_attempt": _receipt_identity(source)[1],
+            "files": source_files,
+        }
+
+    admit_distribution(
+        artifacts / "runtime-sdist",
+        artifacts / "runtime-build-source-sdist",
+        artifacts / "runtime-sdist-smoke",
+        ["sdist"],
+        "sdist",
+    )
+    for platform_id in platform_ids:
+        wheel_slots = [
+            f"wheel-cp312-{platform_id}",
+            f"wheel-cp313-{platform_id}",
+        ]
+        admit_distribution(
+            artifacts / f"runtime-wheels-{platform_id}",
+            artifacts / f"runtime-build-source-{platform_id}",
+            artifacts / f"runtime-wheel-smoke-{platform_id}",
+            wheel_slots,
+            f"wheels-{platform_id}",
+        )
+
+        native_slot = f"native-{platform_id}"
+        planned_native = by_slot[native_slot]["basename"]
+        native_dir = artifacts / f"runtime-native-{platform_id}"
+        binary = _one_file(native_dir, f"native artifact {platform_id}")
+        native_source_dir = artifacts / f"runtime-native-source-{platform_id}"
+        native_source = _receipt_files(
+            native_source_dir, f"native producer receipt {platform_id}"
+        )
+        _validate_producer_receipt(
+            plan, native_source, f"native producer receipt {platform_id}"
+        )
+        require(
+            native_source.get("platform") == platform_id,
+            f"native producer platform mismatch: {platform_id}",
+        )
+        source_files = native_source.get("files")
+        require(
+            isinstance(source_files, dict)
+            and set(source_files) == {binary.name}
+            and source_files[binary.name] == sha256(binary),
+            f"native producer inventory mismatch: {platform_id}",
+        )
+        signature = native_source.get("signing")
+        require(
+            signature in {"signed", "unsigned"},
+            f"native signature status missing: {platform_id}",
+        )
+        actual[planned_native] = binary
+        native_smoke = _receipt_files(
+            artifacts / f"runtime-native-smoke-{platform_id}",
+            f"native smoke receipt {platform_id}",
+        )
+        native_smoke = (
+            dict(native_smoke.get("artifacts", [])[0])
+            if isinstance(native_smoke.get("artifacts"), list)
+            and len(native_smoke["artifacts"]) == 1
+            and isinstance(native_smoke["artifacts"][0], dict)
+            else dict(native_smoke)
+        )
+        require(native_smoke.get("slot") == native_slot, f"native smoke slot mismatch: {platform_id}")
+        smoke_receipts.append(native_smoke)
+        source_records[f"native-{platform_id}"] = {
+            "source_sha": native_source["source_sha"],
+            "tree": native_source["tree"],
+            "run_id": _receipt_identity(native_source)[0],
+            "run_attempt": _receipt_identity(native_source)[1],
+            "files": source_files,
+            "signing": signature,
+        }
+        run_id, run_attempt = _receipt_identity(native_source)
+        platforms[platform_id] = {
+            "status": "success",
+            "source_sha": plan["source_sha"],
+            "run_id": run_id,
+            "run_attempt": run_attempt,
+        }
+        signing[platform_id] = signature
+
+    decisions_receipts: list[dict[str, Any]] = []
+    for platform_id in ("linux-x64", "linux-arm64"):
+        receipt = _receipt_files(
+            artifacts / f"runtime-native-decisions-{platform_id}",
+            f"installed Decisions receipt {platform_id}",
+        )
+        native_slot = f"native-{platform_id}"
+        native_path = actual[by_slot[native_slot]["basename"]]
+        require(receipt.get("status") == "PASS", f"installed Decisions failed: {platform_id}")
+        require(receipt.get("source_sha") == plan["source_sha"], f"installed Decisions source mismatch: {platform_id}")
+        require(receipt.get("binary_sha256") == sha256(native_path), f"installed Decisions binary mismatch: {platform_id}")
+        decisions_receipts.append(dict(receipt, platform=platform_id))
+
+    producer = {
+        "source_sha": plan["source_sha"],
+        "run_id": plan["producer"]["run_id"],
+        "run_attempt": plan["producer"]["run_attempt"],
+        "toolchain": plan["toolchain"],
+        "receipts": source_records,
+    }
+    smoke = {
+        "source_sha": plan["source_sha"],
+        "artifacts": smoke_receipts,
+        "decisions": decisions_receipts,
+    }
+    evidence = {
+        "producer.json": producer,
+        "platform-results.json": {
+            "source_sha": plan["source_sha"],
+            "platforms": platforms,
+        },
+        "smoke.json": smoke,
+        "signing.json": {"native": signing},
+    }
+
+    native_names = [
+        by_slot[f"native-{platform_id}"]["basename"] for platform_id in platform_ids
+    ]
+    checksum = "".join(
+        f"{sha256(actual[name])}  {name}\n" for name in sorted(native_names)
+    ).encode()
+    require(set(actual) == set(by_name) - {
+        by_slot["native-checksum"]["basename"]
+    }, "namespaced workflow artifact slots differ")
+    generated = {by_slot["native-checksum"]["basename"]: checksum}
+    return actual, evidence, generated
+
+
 def expected_artifact_rows(plan: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     runtime_version = plan["runtime_version"]
     expected: dict[str, dict[str, Any]] = {}
@@ -574,8 +829,13 @@ def expected_artifact_rows(plan: Mapping[str, Any]) -> dict[str, dict[str, Any]]
         for python_tag in ("312", "313"):
             artifact = by_slot[f"wheel-cp{python_tag}-{platform_id}"]
             tag_suffix = {
-                "linux-x64": "manylinux_2_17_x86_64",
-                "linux-arm64": "manylinux_2_17_aarch64",
+                "linux-x64": (
+                    "manylinux_2_17_x86_64.manylinux_2_5_x86_64."
+                    "manylinux1_x86_64.manylinux2014_x86_64"
+                ),
+                "linux-arm64": (
+                    "manylinux_2_17_aarch64.manylinux2014_aarch64"
+                ),
                 "windows-x64": "win_amd64",
                 "macos-arm64": "macosx_12_0_arm64",
             }[platform_id]
@@ -590,7 +850,13 @@ def expected_artifact_rows(plan: Mapping[str, Any]) -> dict[str, dict[str, Any]]
                     f"wrong wheel version or distribution: {artifact['slot']}",
                 )
                 require(
-                    any(str(tag.platform) == tag_suffix and str(tag.interpreter) == f"cp{python_tag}" and str(tag.abi) == f"cp{python_tag}" for tag in tags),
+                    {str(tag.platform) for tag in tags}
+                    == set(tag_suffix.split("."))
+                    and all(
+                        str(tag.interpreter) == f"cp{python_tag}"
+                        and str(tag.abi) == f"cp{python_tag}"
+                        for tag in tags
+                    ),
                     f"wrong wheel tags: {artifact['slot']}",
                 )
             expected[basename] = artifact
@@ -628,28 +894,40 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
     artifacts = artifacts.resolve()
     members = validate_regular_tree(artifacts, "artifact directory")
     evidence_root = artifacts / "evidence"
-    require(evidence_root.is_dir() and not evidence_root.is_symlink(), "missing evidence directory")
-    evidence_members = validate_regular_tree(evidence_root, "evidence directory")
-    evidence_payloads(evidence_root)
+    by_name = expected_artifact_rows(plan)
+    generated: dict[str, bytes] = {}
+    generated_evidence: dict[str, dict[str, Any]] | None = None
+    evidence_members: list[Path] = []
+    if evidence_root.exists():
+        require(evidence_root.is_dir() and not evidence_root.is_symlink(), "invalid evidence directory")
+        evidence_members = validate_regular_tree(evidence_root, "evidence directory")
+        evidence_payloads(evidence_root)
+        evidence = validate_evidence(plan, evidence_root)
+        actual: dict[str, Path] = {}
+        for path in members:
+            relative = path.relative_to(artifacts).as_posix()
+            if relative.startswith("evidence/") or relative.startswith("smoke/"):
+                continue
+            safe_name(path.name)
+            require(path.name not in actual, f"duplicate artifact basename: {path.name}")
+            require(path.name in by_name, f"extra or unexpected artifact: {path.name}")
+            require(relative not in {"../", ".."}, "unsafe artifact path")
+            actual[path.name] = path
+        require(set(actual) == set(by_name), "missing or extra release artifacts")
+    else:
+        actual, generated_evidence, generated = collect_namespaced_workflow_inputs(
+            plan, artifacts
+        )
+        evidence = {
+            "producer": generated_evidence["producer.json"],
+            "platforms": generated_evidence["platform-results.json"],
+            "smoke": generated_evidence["smoke.json"],
+            "signing": generated_evidence["signing.json"],
+        }
 
-    evidence = validate_evidence(plan, evidence_root)
     smoke_payload = evidence["smoke"]
 
-    by_name = expected_artifact_rows(plan)
-    actual: dict[str, Path] = {}
-    for path in members:
-        relative = path.relative_to(artifacts).as_posix()
-        if relative.startswith("evidence/") or relative.startswith("smoke/"):
-            continue
-        safe_name(path.name)
-        require(path.name not in actual, f"duplicate artifact basename: {path.name}")
-        require(path.name in by_name, f"extra or unexpected artifact: {path.name}")
-        require(relative not in {"../", ".."}, "unsafe artifact path")
-        actual[path.name] = path
-
-    require(set(actual) == set(by_name), "missing or extra release artifacts")
-
-    for basename, path in actual.items():
+    for basename, path in actual.items() | generated.items():
         artifact = by_name[basename]
         if artifact["kind"] == "checksum":
             continue
@@ -662,7 +940,12 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
         digest = receipt.get("sha256") or receipt.get("digest")
         if isinstance(digest, str) and digest.startswith("sha256:"):
             digest = digest.removeprefix("sha256:")
-        require(digest == sha256(path), f"smoke digest mismatch: {artifact['slot']}")
+        actual_digest = (
+            hashlib.sha256(path).hexdigest()
+            if isinstance(path, bytes)
+            else sha256(path)
+        )
+        require(digest == actual_digest, f"smoke digest mismatch: {artifact['slot']}")
 
     output = output.resolve()
     require(not output.exists(), f"release bundle already exists: {output}")
@@ -670,13 +953,15 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
 
     files: dict[str, dict[str, Any]] = {}
     artifact_manifest: list[dict[str, Any]] = []
-    for basename in sorted(actual):
-        source = actual[basename]
+    for basename in sorted(set(actual) | set(generated)):
+        source = actual.get(basename)
         artifact = by_name[basename]
         destination = "pypi" if artifact["destination"] == "pypi" else "native"
         target = output / destination / basename
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(source.read_bytes())
+        target.write_bytes(
+            generated[basename] if source is None else source.read_bytes()
+        )
         digest = sha256(target)
         key = f"{destination}/{basename}"
         entry = {"size": target.stat().st_size, "sha256": digest}
@@ -685,13 +970,29 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
         files[key] = entry
         artifact_manifest.append({"slot": artifact["slot"], "basename": basename, "destination": artifact["destination"], "size": entry["size"], "sha256": digest})
 
-    for path in evidence_members:
-        relative = path.relative_to(evidence_root).as_posix()
-        target = output / "evidence" / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(path.read_bytes())
-        digest = sha256(target)
-        files[f"evidence/{relative}"] = {"size": target.stat().st_size, "sha256": digest}
+    if generated_evidence is None:
+        for path in evidence_members:
+            relative = path.relative_to(evidence_root).as_posix()
+            target = output / "evidence" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(path.read_bytes())
+            digest = sha256(target)
+            files[f"evidence/{relative}"] = {
+                "size": target.stat().st_size,
+                "sha256": digest,
+            }
+    else:
+        for relative, payload in sorted(generated_evidence.items()):
+            target = output / "evidence" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            files[f"evidence/{relative}"] = {
+                "size": target.stat().st_size,
+                "sha256": sha256(target),
+            }
 
     platform_ids = [platform["id"] for platform in plan["platforms"]]
     approval_summary = {
@@ -785,7 +1086,11 @@ class GitHubClient:
 
 
 def pypi_files(version: str) -> list[dict[str, Any]]:
-    url = f"https://pypi.org/pypi/actions-runtime/{version}/json"
+    return pypi_project_files("actions-runtime", version)
+
+
+def pypi_project_files(distribution: str, version: str) -> list[dict[str, Any]]:
+    url = f"https://pypi.org/pypi/{distribution}/{version}/json"
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
             payload = json.load(response)
@@ -799,6 +1104,15 @@ def pypi_files(version: str) -> list[dict[str, Any]]:
     return urls if isinstance(urls, list) else []
 
 
+def verify_companion_versions(manifest: Mapping[str, Any]) -> None:
+    for distribution, version in sorted(manifest["companions"].items()):
+        files = pypi_project_files(distribution, version)
+        require(
+            bool(files),
+            f"required companion is unavailable from PyPI: {distribution}=={version}",
+        )
+
+
 def github_api(endpoint: str, *, method: str = "GET", data: dict[str, Any] | None = None, missing: bool = False) -> Any:
     command = ["gh", "api", "--method", method, endpoint]
     if data is not None:
@@ -809,7 +1123,9 @@ def github_api(endpoint: str, *, method: str = "GET", data: dict[str, Any] | Non
         capture_output=True,
     )
     if missing and result.returncode != 0:
-        return None
+        if b"HTTP 404" in result.stderr:
+            return None
+        raise ReleaseError(f"GitHub API GET failed: {endpoint}")
     require(result.returncode == 0, f"GitHub API {method} failed: {endpoint}")
     return json.loads(result.stdout.decode("utf-8")) if result.stdout else {}
 
@@ -1015,6 +1331,8 @@ def verify_bundle(
     manifest = load_bundle(bundle)
     manifest = dict(manifest)
     manifest["_bundle_path"] = bundle
+    if pypi_client is None:
+        verify_companion_versions(manifest)
     existing_pypi = client_list_files(pypi_client, manifest["runtime_version"])
     require(isinstance(existing_pypi, list), "PyPI inventory is malformed")
 
