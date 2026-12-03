@@ -108,6 +108,7 @@ def test_exact_command_and_receipt_contract(configured):
     assert "dryrun=True" in script and "task.name == task_name" in script
     assert "suite.tests = selected" in script
     assert "log=None, report=None" in script
+    assert command[command.index(script) + 7] == package.robot.plan.platform_tag
     compile(script, "robot-dryrun-child", "exec")
     if package.robot.plan.runtime_kind == "direct":
         assert len(calls) == 1 and "--no-build" not in command
@@ -336,6 +337,6 @@ def test_oversize_diagnostic_cannot_be_retained(configured):
 
 
 pytestmark = pytest.mark.skipif(
-    sys.platform != "linux" or platform.machine().lower() != "x86_64",
-    reason="Pinned Robot Linux x86_64",
+    sys.platform != "linux" or platform.machine().lower() not in {"x86_64", "aarch64"},
+    reason="Pinned Robot Linux platform",
 )

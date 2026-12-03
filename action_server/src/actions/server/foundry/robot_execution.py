@@ -54,6 +54,7 @@ from actions.server.run_outputs.types import (
 DISCRIMINATOR = "actions.robot-dispatch/v1"
 ADAPTER_VERSION = "1"
 ROBOT_VERSION = "7.4.2"
+ROBOT_PLATFORMS = ("linux-x86_64", "linux-aarch64")
 ROBOT_INPUT_LIMIT = 65536
 _LOG_LIMIT = 256 * 1024
 _XML_LIMIT = 1024 * 1024
@@ -181,7 +182,7 @@ class RobotSelection:
             or self.robot_version != ROBOT_VERSION
         ):
             raise ValueError("unsupported Robot adapter/version")
-        if self.python_version != (3, 12) or self.platform_tag != "linux-x86_64":
+        if self.python_version != (3, 12) or self.platform_tag not in ROBOT_PLATFORMS:
             raise ValueError("unsupported Robot platform/Python contract")
         if not isinstance(self.source_digest, str) or not _DIGEST.fullmatch(
             self.source_digest
@@ -329,10 +330,10 @@ from pathlib import Path
 os.environ['HOME'] = str(Path(sys.argv[5]).parent / 'home')
 import robot
 from robot.api import TestSuiteBuilder
-source, suite_path, suite_name, task_name, inputs, output = sys.argv[1:]
+source, suite_path, suite_name, task_name, inputs, output, target = sys.argv[1:]
 if robot.__version__ != "7.4.2" or sys.version_info[:2] != (3, 12):
     raise RuntimeError("Robot/Python preparation differs from pinned plan")
-if sys.platform + "-" + platform.machine().lower() != "linux-x86_64":
+if sys.platform + "-" + platform.machine().lower() != target:
     raise RuntimeError("Robot platform differs from pinned plan")
 sys.path.insert(0, source)
 suite = TestSuiteBuilder().build(str(Path(source) / suite_path))
@@ -358,7 +359,7 @@ class RobotExecution:
         execution_root: Path,
         preparation: DirectRobotPreparation | RccRobotPreparation,
     ):
-        if sys.platform != "linux" or platform.machine().lower() != "x86_64":
+        if sys.platform + "-" + platform.machine().lower() not in ROBOT_PLATFORMS:
             raise ValueError("unsupported host supervision platform")
         if not isinstance(execution_root, Path) or not execution_root.is_absolute():
             raise ValueError("absolute owned execution root required")
@@ -481,6 +482,7 @@ class RobotExecution:
             selection.task_name,
             str(directory / "input.json"),
             str(directory / "output.xml"),
+            selection.platform_tag,
         ]
         rcc_receipt = directory / "rcc-receipt.json"
         prep = self.preparation

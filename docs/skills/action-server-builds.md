@@ -31,8 +31,7 @@ a build as signed from configuration alone: use the workflow's signing status
 receipt and native release notes. macOS signing/notarization and Windows
 Azure Key Vault signing follow their respective platform paths.
 
-The post-1.3.0 unified workflow requires complete signing inputs for macOS and Windows while extending
-the native matrix to Linux x64, Linux ARM64, Windows x64 and macOS ARM64.
+The unified workflow builds native executables for Linux x64, Linux ARM64, and Windows x64.
 It reuses the existing `inv build-executable --sign --go-wrapper` and unsigned
 `inv build-executable --go-wrapper` paths; it must not add a credential-free
 fallback on a platform whose signing inputs are partial. Native and wheel smoke
@@ -117,6 +116,13 @@ does not reconcile or mutate PyPI/GitHub, and the protected publication job is
 skipped. A future source version greater than 1.3.0 gets one real protected
 publication approval.
 
+For the 1.3.0 dry run, source and wheel producers build Core, HTTP Helper and
+Work Items wheels from the resolved checkout. The clean sdist install takes all
+three wheel paths directly. The cibuildwheel and ARM64 RCC consumers install
+the same job's candidates before installing the Runtime wheel. A publishable
+dispatch installs the declared companions from the package index. An unavailable
+companion on the index therefore blocks publishing even if a dry run passed.
+
 ```sh
 python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json
 python action_server/scripts/runtime_release.py assemble --plan release-plan.json \
@@ -132,9 +138,9 @@ Runtime `actions-runtime` version, and `actions-core`,
 `actions-http-helper`, and `actions-work-items` versions from Poetry metadata.
 It emits no operator SHA, version, run-ID, checksum, or destination fields:
 the GitHub and PyPI destinations are fixed by the repository contract. A
-resolved plan requires Linux x64/ARM64, Windows x64, and macOS ARM64; it
-contains exactly one sdist, CPython 3.12/3.13 wheels for every platform, four
-native binaries, and the native checksum asset.
+resolved plan covers Linux x64, Linux ARM64, and Windows x64. It contains one
+sdist, six wheels (CPython 3.12 and 3.13 for each platform), three native
+binaries, and their checksum file. The 1.3.0 dry run uses the same inventory.
 
 `assemble` accepts either the canonical flat bundle inputs or the exact
 per-artifact directories downloaded by the generated workflow. The latter form
@@ -149,14 +155,23 @@ platform tags, derives the native checksum file, and writes canonical
 Producer evidence binds source SHA, run and attempt, and toolchain. Platform
 evidence requires every row to report success. Smoke evidence requires a
 success and exact SHA-256 for every wheel, sdist, and native artifact; Linux
-also requires the installed Decisions receipts, while the exact wheel probe
+requires an installed Decisions receipt for each binary, with matching machine,
+digest, source, and producer attempt. Each receipt must pass default-off,
+Canvas authoring, managed queue, typed review, restart replay, and rejection
+checks. The Robot plan retains the Linux machine tag through authoring,
+validation and execution. A retained x86-64 plan can be inspected on ARM64,
+but only a matching interpreter can validate or execute it. The wheel probe
 imports the installed Work Items distribution. Signing evidence requires a
 per-native platform `signed` or `unsigned` status; `failed`, `partial`, `bad`,
-or missing status is rejected. Unified publication requires Linux to be
-unsigned and macOS/Windows to be signed. Signing variables are populated only
-for the platform row that uses them, and macOS/Windows fail if any required
-credential is absent; Linux fails if a signing credential is exposed to its
-row. These paths retain the existing platform signing implementation. The
+or missing status is rejected. Linux builds are unsigned. Windows publication requires a
+valid Authenticode signature. For the 1.3.0 dry run, five Windows signing
+credentials select a signed build. Zero select an unsigned build. A partial set
+fails before building. The Windows producer checks the final executable for
+`Valid` or `NotSigned` and records that status for assembly. Linux fails if it
+receives signing credentials. Native and distribution producers measure
+`poetry --version` using the build CLI on PATH. From `action_server/`,
+`python -m poetry` imports the local `build.py` in place of Poetry’s build
+dependency and fails to import `BuildBackendException`. The
 output is `release-bundle.json` plus exact copied artifacts and evidence. Its
 JSON is sorted and contains only stable identities, sizes, and SHA-256 digests.
 

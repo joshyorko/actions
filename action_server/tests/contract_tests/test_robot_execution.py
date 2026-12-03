@@ -80,12 +80,16 @@ class Host:
 
 @pytest.fixture
 def case(tmp_path):
-    if sys.platform != "linux" or platform.machine().lower() != "x86_64":
-        pytest.skip("Robot process supervision currently qualifies Linux x86_64 only")
+    if sys.platform != "linux" or platform.machine().lower() not in {
+        "x86_64",
+        "aarch64",
+    }:
+        pytest.skip("Robot process supervision requires Linux x86_64 or aarch64")
     archive = _archive("*** Tasks ***\nSelected\n    Log To Console    genuine robot\n")
     selected = RobotSelection(
         snapshot=snapshot(),
         plan_kind="direct",
+        platform_tag="linux-" + platform.machine().lower(),
         suite_path="tasks.robot",
         suite_name="Tasks",
         task_name="Selected",

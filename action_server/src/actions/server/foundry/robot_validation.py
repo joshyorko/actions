@@ -54,10 +54,10 @@ from pathlib import Path
 os.environ['HOME'] = str(Path(sys.argv[5]).parent / 'home')
 import robot
 from robot.api import TestSuiteBuilder
-source, suite_path, suite_name, task_name, inputs, output = sys.argv[1:]
+source, suite_path, suite_name, task_name, inputs, output, target = sys.argv[1:]
 if robot.__version__ != "7.4.2" or sys.version_info[:2] != (3, 12):
     raise RuntimeError("Robot/Python preparation differs from pinned plan")
-if sys.platform + "-" + platform.machine().lower() != "linux-x86_64":
+if sys.platform + "-" + platform.machine().lower() != target:
     raise RuntimeError("Robot platform differs from pinned plan")
 sys.path.insert(0, source)
 suite = TestSuiteBuilder().build(str(Path(source) / suite_path))
@@ -264,6 +264,7 @@ class RobotValidator:
             robot.task_name,
             str(directory / "input.json"),
             str(directory / "output.xml"),
+            robot.plan.platform_tag,
         ]
         receipt_path = directory / "rcc-receipt.json"
         if type(self.preparation) is DirectRobotPreparation:

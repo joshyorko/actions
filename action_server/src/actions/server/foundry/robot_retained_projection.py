@@ -18,7 +18,7 @@ from actions.server._rcc_runtime_adapter import RCC_METADATA_VERSIONS
 from actions.server.deployments.foundry_values import WorkItemDeclaration
 from actions.server.deployments.source_manifest import _validated_parts
 from actions.server.foundry.models import FoundryPackageRevision
-from actions.server.foundry.robot_execution import _schema
+from actions.server.foundry.robot_execution import ROBOT_PLATFORMS, _schema
 from actions.server.foundry.robot_journal import _closed_pairs
 from actions.server.foundry.robot_package_admission import (
     ADMISSION_SCHEMA,
@@ -258,8 +258,11 @@ def _project(row, manifest, snapshot):
     plan_value = _load(manifest["plan"])
     if not isinstance(plan_value, dict):
         raise ValueError("Robot plan object required")
+    platform_tag = plan_value.get("platform_tag")
+    if platform_tag not in ROBOT_PLATFORMS:
+        raise ValueError("unsupported retained Robot platform")
     if plan_value.get("runtime_kind") == "direct":
-        plan = DirectRobotPlan()
+        plan = DirectRobotPlan(platform_tag=platform_tag)
     elif plan_value.get("runtime_kind") == "rcc":
         for key in ("package_yaml_digest", "specification_digest", "artifact_digest"):
             if not isinstance(plan_value.get(key), str) or not re.fullmatch(
@@ -273,6 +276,7 @@ def _project(row, manifest, snapshot):
             plan_value["specification_digest"],
             plan_value["artifact_digest"],
             plan_value["rcc_version"],
+            platform_tag=platform_tag,
         )
     else:
         raise ValueError("unsupported Robot runtime")

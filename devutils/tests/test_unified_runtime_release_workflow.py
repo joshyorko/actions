@@ -137,13 +137,11 @@ def test_unified_workflow_preserves_full_platform_and_python_coverage():
         "linux-x64",
         "linux-arm64",
         "windows-x64",
-        "macos-arm64",
     ]
     assert native_matrix["name"] == [
         "linux-x64",
         "linux-arm64",
         "windows-x64",
-        "macos-arm64",
     ]
     assert wheel_matrix["include"] == [
         {"name": "linux-x64", "os": "ubuntu-22.04", "python": "3.12"},
@@ -153,9 +151,9 @@ def test_unified_workflow_preserves_full_platform_and_python_coverage():
             "python": "3.12.15",
         },
         {"name": "windows-x64", "os": "windows-2022", "python": "3.12"},
-        {"name": "macos-arm64", "os": "macos-26", "python": "3.12"},
     ]
     assert native_matrix["include"] == wheel_matrix["include"]
+    assert "macos" not in text.lower()
     for job_name in ("build-wheels", "build-native"):
         node = next(
             step
@@ -178,7 +176,10 @@ def test_unified_workflow_preserves_full_platform_and_python_coverage():
     assert "cp313-" in text
     assert "Build sdist" in text
     assert "poetry build -f sdist" in text
-    assert "python -m cibuildwheel --output-dir wheelhouse" in text
+    assert any(
+        "python -m cibuildwheel --output-dir wheelhouse" in step.get("run", "")
+        for step in workflow["jobs"]["build-wheels"]["steps"]
+    )
     assert "build-executable --sign --go-wrapper" in normalized
     assert "build-executable --go-wrapper" in normalized
     assert "verify_installed_decisions.py" in text
@@ -204,7 +205,6 @@ def test_unified_workflow_rejects_partial_signing_and_retries_missing_state():
     signing_text = " ".join(signing_runs)
 
     assert "linux rows must never sign" in signing_text
-    assert "require complete macOS signing credentials" in signing_text
     assert "require complete Windows signing credentials" in signing_text
     assert "--expect-unpublished" in normalized
     assert "missing" in text.lower()
@@ -233,15 +233,10 @@ def test_unified_workflow_rejects_partial_signing_and_retries_missing_state():
         if step.get("name") == "Check signing availability"
     )
     signing_env = signing_step["env"]
-    assert signing_env["MACOS_SIGNING_CERT"] == (
-        "${{ matrix.name == 'macos-arm64' && "
-        "secrets.MACOS_SIGNING_CERT_ACTIONS_RUNTIME || '' }}"
-    )
     assert signing_env["VAULT_URL"] == (
         "${{ matrix.name == 'windows-x64' && "
         "secrets.WIN_SIGN_AZURE_KEY_VAULT_URL_ACTIONS_RUNTIME || '' }}"
     )
-    assert "require complete macOS signing credentials" in signing_step["run"]
     assert "require complete Windows signing credentials" in signing_step["run"]
     assert "linux rows must never sign" in signing_step["run"]
 
@@ -250,7 +245,6 @@ def test_release_producers_use_the_package_and_prepared_interpreter():
     jobs = yaml.safe_load(UNIFIED.read_text())["jobs"]
     native = jobs["build-native"]["steps"]
     assert any("Get-AuthenticodeSignature" in step.get("run", "") for step in native)
-    assert any("codesign --verify" in step.get("run", "") for step in native)
     for step in native:
         if "inv build-executable" in step.get("run", ""):
             assert step.get("working-directory") == "action_server"

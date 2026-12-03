@@ -18,7 +18,7 @@ from actions.server.deployments.package_revision_compiler import (
     snapshot_source_entries,
 )
 from actions.server.deployments.source_manifest import SuppliedSourceEntry
-from actions.server.foundry.robot_execution import _schema
+from actions.server.foundry.robot_execution import ROBOT_PLATFORMS, _schema
 from actions.server.foundry.robot_package_builder import (
     DirectRobotPlan,
     RccRobotPlan,
@@ -140,8 +140,13 @@ def decode_robot_admission(raw: bytes, archive_bytes: bytes) -> AdmittedRobotPac
     work_items = decode_robot_work_items(manifest)
     if not isinstance(plan_value, dict):
         raise ValueError("closed Robot plan required")
+    platform_tag = plan_value.get("platform_tag")
+    if platform_tag not in ROBOT_PLATFORMS:
+        raise ValueError("unsupported retained Robot platform")
     if plan_value.get("runtime_kind") == "direct":
-        plan: DirectRobotPlan | RccRobotPlan = DirectRobotPlan()
+        plan: DirectRobotPlan | RccRobotPlan = DirectRobotPlan(
+            platform_tag=platform_tag
+        )
     elif plan_value.get("runtime_kind") == "rcc":
         keys = ("package_yaml_digest", "specification_digest", "artifact_digest")
         for key in keys:
@@ -157,6 +162,7 @@ def decode_robot_admission(raw: bytes, archive_bytes: bytes) -> AdmittedRobotPac
             plan_value["specification_digest"],
             plan_value["artifact_digest"],
             plan_value["rcc_version"],
+            platform_tag=platform_tag,
         )
     else:
         raise ValueError("unknown Robot plan")

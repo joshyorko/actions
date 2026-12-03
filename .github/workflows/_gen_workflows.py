@@ -169,8 +169,6 @@ MACOS_CI_ENABLED = False
 
 
 def scheduled_workflow(workflow, target):
-    if target == "runtime-release.yml":
-        return workflow
     if MACOS_CI_ENABLED:
         return workflow
     for job in workflow.get("jobs", {}).values():
@@ -240,6 +238,7 @@ class BaseWorkflow:
             in {
                 "actions_runtime_frozen_catalog_rollback.yml",
                 "actions_runtime_rcc_provider_rollback.yml",
+                "runtime-release.yml",
             }
             else [macos_arm64_guard()]
         )
@@ -2906,6 +2905,23 @@ PY
             ),
         ]
 
+    def dry_run_companions(self, python_version):
+        return {
+            "name": "Build dry-run companion wheels",
+            "if": "needs.resolve.outputs.publication_enabled == 'false'",
+            "shell": "bash",
+            "env": {"BUILD_PYTHON": python_version},
+            "run": """set -Eeuo pipefail
+run() { uv run --no-project --python "$BUILD_PYTHON" "$@"; }
+(cd actions && run poetry build -f wheel -o ../action_server/candidate-core-wheelhouse)
+(cd actions-http-helper && run poetry build -f wheel -o ../action_server/candidate-helper-wheelhouse)
+(cd work-items && run poetry build -f wheel -o ../action_server/candidate-sdk-wheelhouse)
+cd action_server
+run python scripts/write_candidate_sdk_producer.py candidate-core-wheelhouse --distribution actions-core
+run python scripts/write_candidate_sdk_producer.py candidate-sdk-wheelhouse
+""",
+        }
+
     def build_sdist_steps(self):
         steps = [
             self.resolved_checkout(),
@@ -2953,16 +2969,22 @@ uv run --no-project --python 3.12 poetry build -f sdist
                 "run": "uv run --no-project --python 3.12 python scripts/write_runtime_build_source.py dist",
             }
         )
+        steps.append(self.dry_run_companions("3.12"))
         steps.append(
             {
                 "name": "Install and smoke-test the exact sdist",
                 "timeout-minutes": 15,
                 "working-directory": "action_server",
+                "env": {"PUBLICATION_ENABLED": "${{ needs.resolve.outputs.publication_enabled }}"},
                 "run": """set -Eeuo pipefail
 uv venv --python 3.12 "$RUNNER_TEMP/runtime-sdist-smoke"
 sdist=$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
 test -n "$sdist"
-uv pip install --python "$RUNNER_TEMP/runtime-sdist-smoke/bin/python" "$sdist"
+companions=()
+if [[ "$PUBLICATION_ENABLED" == false ]]; then
+  companions=(candidate-core-wheelhouse/*.whl candidate-helper-wheelhouse/*.whl candidate-sdk-wheelhouse/*.whl)
+fi
+uv pip install --python "$RUNNER_TEMP/runtime-sdist-smoke/bin/python" "$sdist" "${companions[@]}"
 (
   cd "$RUNNER_TEMP"
   "$RUNNER_TEMP/runtime-sdist-smoke/bin/python" -m actions.server version
@@ -3026,13 +3048,12 @@ PY
         )
         return steps
 
-    def wheel_matrix(self):
+    def release_matrix(self):
         return {
             "name": [
                 "linux-x64",
                 "linux-arm64",
                 "windows-x64",
-                "macos-arm64",
             ],
             "include": [
                 {"name": "linux-x64", "os": "ubuntu-22.04", "python": "3.12"},
@@ -3042,27 +3063,6 @@ PY
                     "python": "3.12.15",
                 },
                 {"name": "windows-x64", "os": "windows-2022", "python": "3.12"},
-                {"name": "macos-arm64", "os": "macos-26", "python": "3.12"},
-            ],
-        }
-
-    def native_matrix(self):
-        return {
-            "name": [
-                "linux-x64",
-                "linux-arm64",
-                "windows-x64",
-                "macos-arm64",
-            ],
-            "include": [
-                {"name": "linux-x64", "os": "ubuntu-22.04", "python": "3.12"},
-                {
-                    "name": "linux-arm64",
-                    "os": "ubuntu-24.04-arm",
-                    "python": "3.12.15",
-                },
-                {"name": "windows-x64", "os": "windows-2022", "python": "3.12"},
-                {"name": "macos-arm64", "os": "macos-26", "python": "3.12"},
             ],
         }
 
@@ -3084,7 +3084,7 @@ PY
             {
                 "name": "Install Action Server wheel dependencies",
                 "working-directory": "action_server",
-                "run": "uv run --no-project --python 3.12 poetry install --no-interaction",
+                "run": "uv run --no-project --python ${{ matrix.python }} poetry install --no-interaction",
                 "env": {"ACTION_SERVER_SKIP_DOWNLOAD_IN_BUILD": "true"},
             }
         )
@@ -3093,27 +3093,22 @@ PY
         build_oauth = self.build_oauth2_config()
         build_oauth["working-directory"] = "action_server"
         steps.extend([build_frontend, build_oauth])
-        steps.append(
-            {
-                "name": "Set macOS deployment target",
-                "if": "${{ matrix.name == 'macos-arm64' }}",
-                "run": "echo 'MACOSX_DEPLOYMENT_TARGET=12.0' >> \"$GITHUB_ENV\"",
-            }
-        )
+        steps.append(self.dry_run_companions("${{ matrix.python }}"))
         steps.append(
             {
                 "name": "Build and clean-test exact wheels",
                 "timeout-minutes": 55,
                 "working-directory": "action_server",
-                "run": "uv run --no-project --python 3.12 python -m cibuildwheel --output-dir wheelhouse",
+                "run": "uv run --no-project --python ${{ matrix.python }} python -m cibuildwheel --output-dir wheelhouse",
                 "env": {
                     "CIBW_SKIP": "pp*",
-                    "CIBW_BUILD": "${{ matrix.name == 'linux-x64' && 'cp312-*manylinux*x86_64 cp313-*manylinux*x86_64' || matrix.name == 'linux-arm64' && 'cp312-*manylinux*aarch64 cp313-*manylinux*aarch64' || matrix.name == 'windows-x64' && 'cp312-*win*amd64 cp313-*win*amd64' || 'cp312-*macos*arm64 cp313-*macos*arm64' }}",
+                    "CIBW_BUILD": "${{ matrix.name == 'linux-x64' && 'cp312-*manylinux*x86_64 cp313-*manylinux*x86_64' || matrix.name == 'linux-arm64' && 'cp312-*manylinux*aarch64 cp313-*manylinux*aarch64' || 'cp312-*win*amd64 cp313-*win*amd64' }}",
                     "CIBW_BUILD_VERBOSITY": 1,
                     "CIBW_ARCHS_LINUX": "${{ matrix.name == 'linux-arm64' && 'aarch64' || 'auto' }}",
                     "CIBW_MANYLINUX_AARCH64_IMAGE": "quay.io/pypa/manylinux2014_aarch64@sha256:31b71c1b6b52aa1369d6aa632fcaad2874a93620556dfb6f99344620e6ccb37b",
                     "CIBW_ENVIRONMENT": "ACTIONS_CANDIDATE_SOURCE_SHA=${{ needs.resolve.outputs.source_sha }} ACTIONS_EXPECTED_RUNTIME_VERSION=${{ needs.resolve.outputs.runtime_version }}",
-                    "CIBW_TEST_COMMAND": "python \"{project}/scripts/verify_published_runtime_floor.py\" --installed-wheel \"{wheel}\" --checkout-root \"{project}\"",
+                    "CIBW_BEFORE_TEST": "${{ needs.resolve.outputs.publication_enabled == 'false' && 'python {project}/scripts/install_candidate_core.py {project}/candidate-core-wheelhouse {project}/candidate-helper-wheelhouse {project}/candidate-sdk-wheelhouse' || '' }}",
+                    "CIBW_TEST_COMMAND": "python \"{project}/scripts/verify_published_runtime_floor.py\" --installed-wheel \"{wheel}\" --checkout-root \"{project}\" ${{ needs.resolve.outputs.publication_enabled == 'false' && '--candidate-sdk-wheelhouse {project}/candidate-sdk-wheelhouse --candidate-core-wheelhouse {project}/candidate-core-wheelhouse' || '' }}",
                 },
             }
         )
@@ -3125,7 +3120,7 @@ PY
                 "shell": "bash",
                 "env": {"RELEASE_PLATFORM": "${{ matrix.name }}"},
                 "run": """set -Eeuo pipefail
-uv run --no-project --python 3.12 python - <<'PY'
+uv run --no-project --python ${{ matrix.python }} python - <<'PY'
 import hashlib
 import json
 import os
@@ -3167,7 +3162,7 @@ PY
                 "name": "Bind wheel bytes to producer checkout",
                 "timeout-minutes": 5,
                 "working-directory": "action_server",
-                "run": "uv run --no-project --python 3.12 python scripts/write_runtime_build_source.py wheelhouse",
+                "run": "uv run --no-project --python ${{ matrix.python }} python scripts/write_runtime_build_source.py wheelhouse",
             }
         )
         steps.append(
@@ -3185,9 +3180,9 @@ PY
                 "timeout-minutes": 35,
                 "working-directory": "action_server",
                 "run": """set -Eeuo pipefail
-uv run --no-project --python 3.12 poetry run python -c 'from actions.server._download_rcc import download_rcc; download_rcc()'
-uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_wheel.py --rcc-consumers wheelhouse . --published-dependencies
-uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_wheel.py --verify-evidence wheelhouse arm64-wheel-evidence
+uv run --no-project --python ${{ matrix.python }} poetry run python -c 'from actions.server._download_rcc import download_rcc; download_rcc()'
+uv run --no-project --python ${{ matrix.python }} poetry run python scripts/verify_linux_arm64_wheel.py --rcc-consumers wheelhouse . ${{ needs.resolve.outputs.publication_enabled == 'true' && '--published-dependencies' || '' }}
+uv run --no-project --python ${{ matrix.python }} poetry run python scripts/verify_linux_arm64_wheel.py --verify-evidence wheelhouse arm64-wheel-evidence
 """,
             }
         )
@@ -3208,12 +3203,6 @@ uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_w
             "GITHUB_REF_NAME": "${{ needs.resolve.outputs.source_sha }}",
         }
         platform_signing_env = {
-            "MACOS_SIGNING_CERT": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_ACTIONS_RUNTIME || '' }}",
-            "MACOS_SIGNING_CERT_PASSWORD": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_PASSWORD_ACTIONS_RUNTIME || '' }}",
-            "MACOS_SIGNING_CERT_NAME": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_NAME_ACTIONS_RUNTIME || '' }}",
-            "APPLEID": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME || '' }}",
-            "APPLETEAMID": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_TEAM_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME || '' }}",
-            "APPLEIDPASS": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_PASSWORD_ACTIONS_RUNTIME || '' }}",
             "VAULT_URL": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_URL_ACTIONS_RUNTIME || '' }}",
             "CLIENT_ID": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CLIENT_ID_ACTIONS_RUNTIME || '' }}",
             "TENANT_ID": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_TENANT_ID_ACTIONS_RUNTIME || '' }}",
@@ -3226,38 +3215,29 @@ uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_w
                 "name": "Check signing availability",
                 "id": "signing",
                 "shell": "bash",
-                "env": signing_env | {"SIGNING_PLATFORM": "${{ matrix.name }}"},
+                "env": signing_env | {
+                    "SIGNING_PLATFORM": "${{ matrix.name }}",
+                    "PUBLICATION_ENABLED": "${{ needs.resolve.outputs.publication_enabled }}",
+                },
                 "run": """set -Eeuo pipefail
+keys=(VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME)
 present=0
-missing=0
+for key in "${keys[@]}"; do
+  if [[ -n "${!key:-}" ]]; then present=$((present + 1)); fi
+done
 signed=false
 case "$SIGNING_PLATFORM" in
   linux-x64|linux-arm64)
-    keys=""
-    for key in MACOS_SIGNING_CERT MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID APPLEIDPASS VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME; do
-      test -z "${!key:-}" || { echo "linux rows must never sign" >&2; exit 1; }
-    done
-    ;;
-  macos-arm64)
-    keys="MACOS_SIGNING_CERT MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID APPLEIDPASS"
+    if (( present )); then echo "linux rows must never sign" >&2; exit 1; fi
     ;;
   windows-x64)
-    keys="VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME"
+    if (( present == ${#keys[@]} )); then
+      signed=true
+    elif (( present > 0 )) || [[ "$PUBLICATION_ENABLED" != false ]]; then
+      echo "require complete Windows signing credentials" >&2; exit 1
+    fi
     ;;
   *) echo "unexpected signing platform: $SIGNING_PLATFORM" >&2; exit 1 ;;
-esac
-for key in $keys; do
-  if [[ -n "${!key:-}" ]]; then present=$((present + 1)); else missing=$((missing + 1)); fi
-done
-case "$SIGNING_PLATFORM" in
-  macos-arm64)
-    if (( missing > 0 )); then echo "require complete macOS signing credentials" >&2; exit 1; fi
-    signed=true
-    ;;
-  windows-x64)
-    if (( missing > 0 )); then echo "require complete Windows signing credentials" >&2; exit 1; fi
-    signed=true
-    ;;
 esac
 echo "signed=$signed" >> "$GITHUB_OUTPUT"
 """,
@@ -3270,9 +3250,9 @@ echo "signed=$signed" >> "$GITHUB_OUTPUT"
                 "run": f"{run_in_env}poetry run inv build-executable --sign --go-wrapper",
             },
             {
-                "name": "Build binary (unsigned Linux only)",
+                "name": "Build binary (unsigned)",
                 "working-directory": "action_server",
-                "if": "${{ steps.signing.outputs.signed != 'true' && startsWith(matrix.name, 'linux-') }}",
+                "if": "${{ steps.signing.outputs.signed == 'false' }}",
                 "env": common_env,
                 "run": f"{run_in_env}poetry run inv build-executable --go-wrapper",
             },
@@ -3300,21 +3280,19 @@ echo "signed=$signed" >> "$GITHUB_OUTPUT"
         build_oauth["working-directory"] = "action_server"
         steps.extend([build_frontend, build_oauth])
         steps.extend(self.build_unified_action_server_binary())
-        steps.extend([
-            {
-                "name": "Verify final macOS signature",
-                "if": "runner.os == 'macOS'",
-                "working-directory": "action_server",
-                "run": "codesign --verify --strict --verbose=2 dist/final/action-server",
-            },
+        steps.append(
             {
                 "name": "Verify final Windows signature",
                 "if": "runner.os == 'Windows'",
                 "working-directory": "action_server",
                 "shell": "pwsh",
-                "run": "if ((Get-AuthenticodeSignature dist/final/action-server.exe).Status -ne 'Valid') { throw 'Invalid Runtime Authenticode signature' }",
-            },
-        ])
+                "env": {"SIGNED": "${{ steps.signing.outputs.signed }}"},
+                "run": """$expected = if ($env:SIGNED -eq 'true') { 'Valid' } else { 'NotSigned' }
+$status = (Get-AuthenticodeSignature -ErrorAction Stop dist/final/action-server.exe).Status
+if ($status -ne $expected) { throw "Expected Authenticode $expected, got $status" }
+""",
+            }
+        )
         steps.append(
             {
                 "name": "Smoke-test exact native artifact",
@@ -3346,7 +3324,6 @@ suffix = {
     "linux-x64": "linux64",
     "linux-arm64": "linuxarm64",
     "windows-x64": "windows64.exe",
-    "macos-arm64": "macos-arm64",
 }[platform]
 Path("output").mkdir(exist_ok=True)
 Path("output/native-smoke.json").write_text(json.dumps({
@@ -3384,7 +3361,7 @@ PY
                     "SIGNING_STATUS": "${{ steps.signing.outputs.signed == 'true' && 'signed' || 'unsigned' }}",
                 },
                 "run": """set -Eeuo pipefail
-uv run --no-project --python 3.12 python - <<'PY'
+uv run --no-project --python ${{ matrix.python }} python - <<'PY'
 import hashlib
 import json
 import os
@@ -3417,7 +3394,7 @@ receipt = {
     "platform": os.environ["RELEASE_PLATFORM"],
     "toolchain": {
         "python": platform.python_version(),
-        "poetry": measured(r"([0-9]+\\.[0-9]+\\.[0-9]+)", [sys.executable, "-m", "poetry", "--version"]),
+        "poetry": measured(r"([0-9]+\\.[0-9]+\\.[0-9]+)", ["poetry", "--version"]),
         "node": measured(r"v([0-9]+\\.[0-9]+\\.[0-9]+)", ["node", "--version"]),
         "go": measured(r"go([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)", ["go", "version"]),
         "rcc": rcc_version,
@@ -3663,7 +3640,7 @@ uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0 pyt
                     "runs-on": "${{ matrix.os }}",
                     "strategy": {
                         "fail-fast": self.fail_fast,
-                        "matrix": self.wheel_matrix(),
+                        "matrix": self.release_matrix(),
                     },
                     "steps": self.build_wheel_steps(),
                 },
@@ -3673,7 +3650,7 @@ uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0 pyt
                     "runs-on": "${{ matrix.os }}",
                     "strategy": {
                         "fail-fast": self.fail_fast,
-                        "matrix": self.native_matrix(),
+                        "matrix": self.release_matrix(),
                     },
                     "steps": self.build_native_steps(),
                 },

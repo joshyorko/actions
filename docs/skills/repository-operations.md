@@ -1935,10 +1935,10 @@ Action Server tests may launch an inner server process beneath the executable
 wrapper, so worker readiness and shutdown checks must inspect the recursive
 process tree, identify preload workers, and retain `(pid, creation_time)` pairs
 to avoid treating a reused PID as the original child.
-Runtime release authority is one generated PyPI workflow for `actions-runtime-*`
-tags. It builds one sdist and the supported cp312/cp313 macOS ARM64, manylinux
-x86-64/ARM64, and Windows x64 wheels into one retained artifact set. Poetry 2.1.1
-and the committed lock remain authoritative; cibuildwheel 2.23.4 must clean-test
+
+Historical Runtime tag inventories include macOS ARM64 wheels. Use their recorded
+manifest to recover a historical release. Poetry 2.1.1 and the committed lock
+remain authoritative for current builds. cibuildwheel 2.23.4 must clean-test
 each final repaired wheel with
 `verify_published_runtime_floor.py --installed-wheel "{wheel}" --checkout-root "{project}"`.
 
@@ -1953,7 +1953,7 @@ For a publishable version, preflight checks companion availability and existing
 registry/release state before allocating build rows. The 1.3.0 qualification
 path skips registry lookups.
 Its matrix builds CPython 3.12/3.13 wheels and native executables for Linux
-x64, Linux ARM64, Windows x64 and macOS ARM64, plus the sdist. Build jobs
+x64, Linux ARM64 and Windows x64, plus the sdist. Build jobs
 checkout the exact resolved SHA and upload per-platform artifacts; `assemble`
 binds those namespaced directories to the plan and synthesizes the one
 canonical producer/platform/smoke/signing evidence set. It must not use
@@ -1966,8 +1966,8 @@ the source, versions, verified platform/signing/smoke results, exact artifact
 sizes/checksums and destination, read from the admitted bundle rather than the
 planned matrix. Equivalent manylinux wheel tag ordering is normalized to the
 same parsed slot; it is not an exact-text filename contract. Linux rows must
-receive no signing secrets and remain unsigned, while macOS/Windows require
-their complete platform credential set and a signed result. Current 1.3.0 is
+receive no signing secrets and remain unsigned. Windows publication requires
+complete signing credentials and a verified signature. Current 1.3.0 is
 qualification-only: it can exercise the full no-publication dry run, but the
 publish job remains skipped until metadata advances beyond 1.3.0. Every
 `runtime_release.py` controller stage runs through a pinned Python 3.12

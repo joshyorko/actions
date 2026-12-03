@@ -43,7 +43,7 @@ result = {
     "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
     "toolchain": {
         "python": platform.python_version(),
-        "poetry": version([sys.executable, "-m", "poetry", "--version"]),
+        "poetry": version(["poetry", "--version"]),
         "cibuildwheel": version([sys.executable, "-m", "cibuildwheel", "--version"]),
         "node": version(["node", "--version"]),
         "rcc": None,

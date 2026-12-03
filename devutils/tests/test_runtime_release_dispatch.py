@@ -66,6 +66,24 @@ version = "1.4.0"
     return checkout
 
 
+def installed_decisions_receipt(platform, source_sha, binary_digest, run_id, attempt):
+    return {
+        "platform": platform,
+        "status": "PASS",
+        "source_sha": source_sha,
+        "binary_sha256": binary_digest,
+        "machine": "x86_64" if platform == "linux-x64" else "aarch64",
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "default_off": "PASS",
+        "canvas_authoring": "PASS",
+        "generic_managed_queue": "PASS",
+        "typed_review_only_receipt": "PASS",
+        "restart_replay": "PASS",
+        "malformed_foreign_stale_revoked": "PASS",
+    }
+
+
 def write_evidence(release, artifacts_dir, plan):
     source_sha = plan["source_sha"]
     evidence = artifacts_dir / "evidence"
@@ -90,7 +108,7 @@ def write_evidence(release, artifacts_dir, plan):
     (evidence / "producer.json").write_text(json.dumps(producer))
 
     platforms = {}
-    smoke = {"artifacts": []}
+    smoke = {"artifacts": [], "decisions": []}
     signing = {"native": {}}
     for platform in plan["platforms"]:
         platform_id = platform["id"]
@@ -111,6 +129,16 @@ def write_evidence(release, artifacts_dir, plan):
         path = artifacts_dir / artifact["basename"]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(artifact["basename"].encode())
+        if artifact["kind"] == "native" and artifact["platform"].startswith("linux-"):
+            smoke["decisions"].append(
+                installed_decisions_receipt(
+                    artifact["platform"],
+                    source_sha,
+                    sha256(path),
+                    plan["producer"]["run_id"],
+                    plan["producer"]["run_attempt"],
+                )
+            )
         smoke["artifacts"].append(
             {
                 "slot": artifact["slot"],
@@ -243,14 +271,9 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
         binary = artifacts_dir / f"runtime-native-{platform}" / "action-server"
         (decisions / "installed-decisions.json").write_text(
             json.dumps(
-                {
-                    "status": "PASS",
-                    "source_sha": source_sha,
-                    "binary_sha256": sha256(binary),
-                    "machine": "x86_64" if platform == "linux-x64" else "arm64",
-                    "run_id": run_id,
-                    "run_attempt": run_attempt,
-                }
+                installed_decisions_receipt(
+                    platform, source_sha, sha256(binary), run_id, run_attempt
+                )
             )
         )
 
@@ -296,7 +319,6 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
         "linux-x64",
         "linux-arm64",
         "windows-x64",
-        "macos-arm64",
     }
     package_slots = {
         artifact["slot"]
@@ -304,7 +326,7 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
         if artifact["destination"] == "pypi"
     }
     assert "sdist" in package_slots
-    assert len([slot for slot in package_slots if slot.startswith("wheel-cp")]) == 8
+    assert len([slot for slot in package_slots if slot.startswith("wheel-cp")]) == 6
     assert {
         artifact["python"]
         for artifact in plan["artifacts"]
@@ -420,14 +442,51 @@ def test_assemble_accepts_exact_namespaced_workflow_downloads(tmp_path, monkeypa
     release.assemble_bundle(plan_path, artifacts, bundle)
 
     manifest = json.loads((bundle / release.BUNDLE_NAME).read_text())
-    assert len([name for name in manifest["files"] if name.startswith("pypi/")]) == 9
-    assert len([name for name in manifest["files"] if name.startswith("native/")]) == 5
+    assert len([name for name in manifest["files"] if name.startswith("pypi/")]) == 7
+    assert len([name for name in manifest["files"] if name.startswith("native/")]) == 4
     assert {name for name in manifest["files"] if name.startswith("evidence/")} == {
         "evidence/producer.json",
         "evidence/platform-results.json",
         "evidence/smoke.json",
         "evidence/signing.json",
     }
+
+
+@pytest.mark.parametrize("layout", ["flat", "workflow"])
+@pytest.mark.parametrize(
+    "field,value",
+    [("machine", "x86_64"), ("canvas_authoring", "FAIL"), ("restart_replay", None)],
+)
+def test_linux_arm64_requires_complete_native_decisions_receipt(
+    tmp_path, monkeypatch, layout, field, value
+):
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    release = load_release()
+    plan_path = release.resolve_plan(create_checkout(tmp_path), tmp_path / "plan.json")
+    plan = json.loads(plan_path.read_text())
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    if layout == "workflow":
+        write_downloaded_workflow_artifacts(artifacts, plan)
+        path = (
+            artifacts / "runtime-native-decisions-linux-arm64/installed-decisions.json"
+        )
+        receipt = payload = json.loads(path.read_text())
+    else:
+        write_evidence(release, artifacts, plan)
+        path = artifacts / "evidence/smoke.json"
+        payload = json.loads(path.read_text())
+        receipt = next(
+            row for row in payload["decisions"] if row["platform"] == "linux-arm64"
+        )
+    if value is None:
+        del receipt[field]
+    else:
+        receipt[field] = value
+    path.write_text(json.dumps(payload))
+    with pytest.raises(release.ReleaseError, match="installed Decisions"):
+        release.assemble_bundle(plan_path, artifacts, tmp_path / "bad")
 
 
 def test_rerun_combines_completed_rows_with_matching_retried_producer(
@@ -773,8 +832,8 @@ def test_publish_is_missing_only_idempotent_and_never_overwrites(tmp_path, monke
 
     assert pypi_calls == first_pypi
     assert github_calls == first_github
-    assert len(pypi_calls) == 9
-    assert len(github_calls) == 5
+    assert len(pypi_calls) == 7
+    assert len(github_calls) == 4
 
 
 def test_verify_rejects_existing_mismatched_publication(tmp_path, monkeypatch):
@@ -931,6 +990,9 @@ def test_release_draft_identity_depends_on_exact_bundle(tmp_path):
     receipts = json.loads(smoke.read_text())
     next(row for row in receipts["artifacts"] if row["slot"] == binary["slot"])[
         "sha256"
+    ] = sha256(artifacts / binary["basename"])
+    next(row for row in receipts["decisions"] if row["platform"] == binary["platform"])[
+        "binary_sha256"
     ] = sha256(artifacts / binary["basename"])
     smoke.write_text(json.dumps(receipts))
     other = release.assemble_bundle(plan_path, artifacts, tmp_path / "other-bundle")
