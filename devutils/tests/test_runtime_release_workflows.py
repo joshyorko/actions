@@ -184,7 +184,7 @@ def test_runtime_release_workflows_have_one_verified_pypi_publisher():
     assert "class ActionServerManylinuxRelease" not in generator
     assert "upload_wheels_to_pypi" not in generator
     assert "actions-runtime-*" in pypi
-    assert generator.count("PYPI_TOKEN_ACTIONS_RUNTIME") == 2
+    assert generator.count("PYPI_TOKEN_ACTIONS_RUNTIME") == 4
     assert pypi.count("PYPI_TOKEN_ACTIONS_RUNTIME") == 2
     assert pypi.count("twine check --strict") == 1
     assert "git fetch origin community:refs/remotes/origin/community" in pypi

@@ -1941,6 +1941,29 @@ x86_64, and Windows amd64 wheels into one retained artifact set. Poetry 2.1.1
 and the committed lock remain authoritative; cibuildwheel 2.23.4 must clean-test
 each final repaired wheel with
 `verify_published_runtime_floor.py --installed-wheel "{wheel}" --checkout-root "{project}"`.
+
+Post-1.3.0 releases use `.github/workflows/runtime-release.yml`, generated from
+`.github/workflows/_gen_workflows.py`; `runtime-release-prepare.yml` and
+`runtime-release-publish.yml` retain the 1.3.0 manual prepare/publish behavior
+and must not be changed into the unified lane. The unified workflow dispatches
+with zero operator inputs and resolves the merged community commit, package
+versions and companion packages through
+`action_server/scripts/runtime_release.py resolve --root . --output release-plan.json`.
+Its matrix builds CPython 3.12/3.13 wheels and native executables for Linux
+x64, Linux ARM64, Windows x64 and macOS ARM64, plus the sdist. Build jobs
+checkout the exact resolved SHA and upload per-platform artifacts; `assemble`
+combines those directories with the plan, `verify --expect-unpublished` must
+reject missing platform/smoke results, mismatched digests/provenance, duplicate
+assets or partial uploads before approval, and only the protected `pypi`
+environment may run `publish` followed by `confirm`. The approval summary is
+the source, versions, platform results, checksums and destination. Concurrency
+must remain non-cancelling and retries may rerun only failed or missing stages;
+the controller, rather than manual workflow inputs or ad hoc uploads, owns
+canonical inventory, resume state and duplicate/publication rejection.
+
+For the unified lane, test structure and action contracts in
+`devutils/tests/test_unified_runtime_release_workflow.py`; preserve ordinary PR
+checks and do not make PR-versus-merged-tree qualification a release dependency.
 The shared verifier runs `pip check`, the existing public API and CLI probes,
 and an inventory of every installed Runtime Python member. It requires exact
 member-byte equality with that selected wheel, scans all members for private

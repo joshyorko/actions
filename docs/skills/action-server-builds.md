@@ -31,6 +31,14 @@ a build as signed from configuration alone: use the workflow's signing status
 receipt and native release notes. macOS signing/notarization and Windows
 Azure Key Vault signing follow their respective platform paths.
 
+The post-1.3.0 unified workflow keeps this signing boundary while extending
+the native matrix to Linux x64, Linux ARM64, Windows x64 and macOS ARM64.
+It reuses the existing `inv build-executable --sign --go-wrapper` and unsigned
+`inv build-executable --go-wrapper` paths; it must not add a credential-free
+fallback on a platform whose signing inputs are partial. Native and wheel smoke
+receipts are produced from the exact resolved community SHA and retained beside
+the assembled bundle before protected publication.
+
 ## Active vendor boundaries and legacy references
 
 - `action_server/src/actions/server/_download_rcc.py:54` builds the RCC

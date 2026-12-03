@@ -29,6 +29,8 @@ permissions:
     - .github/workflows/actions_runtime_pypi_release.yml
     - .github/workflows/actions_runtime_binary_release.yml
     - .github/workflows/actions_runtime_manylinux_release.yml
+    - .github/workflows/runtime-release.yml
+    - devutils/tests/test_unified_runtime_release_workflow.py
     - devutils/tests/test_actions_runtime_release_line.py
     - devutils/tests/test_runtime_release_workflows.py
     - docs/skills/repository-operations.md
