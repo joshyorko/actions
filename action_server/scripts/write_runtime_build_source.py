@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import platform
+import re
 import subprocess
 import sys
 import tomllib
@@ -14,6 +16,16 @@ files = sorted(path for path in source.iterdir() if path.suffix in {".whl", ".gz
 if not files or any(not path.is_file() or path.is_symlink() for path in files):
     raise ValueError("expected regular built distributions")
 event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+
+
+def version(command):
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    if result.returncode:
+        return None
+    match = re.search(r"([0-9]+\.[0-9]+\.[0-9]+)", result.stdout + result.stderr)
+    return match.group(1) if match else None
+
+
 result = {
     "source_sha": subprocess.check_output(
         ["git", "rev-parse", "HEAD"], text=True
@@ -26,6 +38,19 @@ result = {
     .get("sha", os.environ["GITHUB_SHA"]),
     "run_id": os.environ["GITHUB_RUN_ID"],
     "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+    "toolchain": {
+        "python": platform.python_version(),
+        "poetry": version(["poetry", "--version"]),
+        "cibuildwheel": version(["cibuildwheel", "--version"]),
+        "node": version(["node", "--version"]),
+        "rcc": re.search(
+            r'^RCC_VERSION = "([^"]+)"$',
+            (package / "src" / "actions" / "server" / "_download_rcc.py").read_text(
+                encoding="utf-8"
+            ),
+            re.M,
+        ).group(1),
+    },
     "version": tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))[
         "tool"
     ]["poetry"]["version"],

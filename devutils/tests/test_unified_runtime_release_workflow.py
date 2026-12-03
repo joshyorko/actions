@@ -91,6 +91,7 @@ def test_unified_workflow_calls_the_agreed_controller_contract_in_order():
     assert any("runtime_release.py confirm" in run for run in publish_steps)
 
     assert publish_job["needs"] == ["resolve", "verify"]
+    assert publish_job["if"] == ("needs.resolve.outputs.publication_enabled == 'true'")
     assert assemble_job["needs"] == [
         "resolve",
         "build-sdist",
@@ -182,8 +183,9 @@ def test_unified_workflow_rejects_partial_signing_and_retries_missing_state():
     ]
     signing_text = " ".join(signing_runs)
 
-    assert "partial signing credentials" in signing_text
-    assert "all signing credentials absent" in signing_text
+    assert "linux rows must never sign" in signing_text
+    assert "require complete macOS signing credentials" in signing_text
+    assert "require complete Windows signing credentials" in signing_text
     assert "--expect-unpublished" in normalized
     assert "missing" in text.lower()
     assert "duplicate" in text.lower()
@@ -205,6 +207,23 @@ def test_unified_workflow_rejects_partial_signing_and_retries_missing_state():
     assert publish_step["env"]["PYPI_TOKEN_ACTIONS_RUNTIME"] == (
         "${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}"
     )
+    signing_step = next(
+        step
+        for step in workflow["jobs"]["build-native"]["steps"]
+        if step.get("name") == "Check signing availability"
+    )
+    signing_env = signing_step["env"]
+    assert signing_env["MACOS_SIGNING_CERT"] == (
+        "${{ matrix.name == 'macos-arm64' && "
+        "secrets.MACOS_SIGNING_CERT_ACTIONS_RUNTIME || '' }}"
+    )
+    assert signing_env["VAULT_URL"] == (
+        "${{ matrix.name == 'windows-x64' && "
+        "secrets.WIN_SIGN_AZURE_KEY_VAULT_URL_ACTIONS_RUNTIME || '' }}"
+    )
+    assert "require complete macOS signing credentials" in signing_step["run"]
+    assert "require complete Windows signing credentials" in signing_step["run"]
+    assert "linux rows must never sign" in signing_step["run"]
 
 
 def test_unified_workflow_pins_actions_and_checkouts_and_has_clear_statuses():
@@ -243,6 +262,15 @@ def test_unified_workflow_pins_actions_and_checkouts_and_has_clear_statuses():
     assert "platform" in text.lower()
     assert "checksums" in text.lower()
     assert "destination" in text.lower()
+    summary_step = next(
+        step
+        for step in workflow["jobs"]["verify"]["steps"]
+        if step.get("name") == "Write protected approval summary"
+    )
+    assert "release-bundle.json" in summary_step["run"]
+    assert "platform-results.json" in summary_step["run"]
+    assert "signing.json" in summary_step["run"]
+    assert 'manifest["artifacts"]' in summary_step["run"]
 
 
 def test_legacy_prepare_and_publish_workflows_remain_manual_and_separate():

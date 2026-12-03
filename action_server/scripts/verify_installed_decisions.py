@@ -560,6 +560,8 @@ def main():
         "source_sha": args.source_sha,
         "binary_sha256": digest(binary),
         "machine": platform.machine(),
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
     }
     try:
         with tempfile.TemporaryDirectory(

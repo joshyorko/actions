@@ -110,6 +110,13 @@ The normal post-1.3.0 Runtime release lane is the metadata-derived
 1.3.0 prepare/publish scripts nor their tests. The existing 1.3.0 legacy
 workflows remain the historical release implementation.
 
+The controller can also qualify the current 1.3.0 source as a nonpublishing
+dry run. `resolve` marks that plan `publication.enabled=false`; local `verify
+--qualification-only` performs the complete build/bundle/evidence admission but
+does not reconcile or mutate PyPI/GitHub, and the protected publication job is
+skipped. A future source version greater than 1.3.0 gets one real protected
+publication approval.
+
 ```sh
 python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json
 python action_server/scripts/runtime_release.py assemble --plan release-plan.json \
@@ -145,8 +152,11 @@ success and exact SHA-256 for every wheel, sdist, and native artifact; Linux
 also requires the installed Decisions receipts, while the exact wheel probe
 imports the installed Work Items distribution. Signing evidence requires a
 per-native platform `signed` or `unsigned` status; `failed`, `partial`, `bad`,
-or missing status is rejected. Linux may be unsigned, but macOS/Windows
-signing paths retain their existing credential and signing protections. The
+or missing status is rejected. Unified publication requires Linux to be
+unsigned and macOS/Windows to be signed. Signing variables are populated only
+for the platform row that uses them, and macOS/Windows fail if any required
+credential is absent; Linux fails if a signing credential is exposed to its
+row. These paths retain the existing platform signing implementation. The
 output is `release-bundle.json` plus exact copied artifacts and evidence. Its
 JSON is sorted and contains only stable identities, sizes, and SHA-256 digests.
 
@@ -156,6 +166,14 @@ missing evidence or smoke results, wrong smoke digests or sources, bad
 producer/run/toolchain identities, and invalid signing states. Package wheel
 and sdist parsing reuse `publish_verified_runtime.py`; bundle inventory and
 remote reconciliation remain distinct publish-time checks.
+
+Wheel identity is its parsed distribution/version/interpreter/ABI/platform-tag
+set, not the textual order of equivalent manylinux platform tags. Producer
+receipt and downloaded filenames must map one-to-one to the plan's wheel slots
+but may retain any valid cibuildwheel tag ordering. Every distribution source
+receipt records measured tool versions, while smoke and installed native
+receipts record their producing run and attempt; the controller rejects
+invented plan-only provenance.
 
 `verify --expect-unpublished` is read-only. It verifies every local member and
 the exact companion Core, HTTP Helper and Work Items versions on PyPI, then
@@ -167,6 +185,12 @@ manifest-bound draft; reruns reuse that identity and add only missing exact
 files, then create or retain the exact source-bound tag. `confirm` readbacks all
 PyPI and GitHub files/digests and requires exact tag and native release
 provenance.
+
+The protected approval summary is rendered only after bundle verification and
+reads the retained manifest plus platform, smoke and signing evidence. It must
+show verified per-platform status/signing and the exact artifact basename,
+size, smoke status and SHA-256. Planned matrix metadata is not a substitute
+for verified results.
 
 For recovery, retain the assembled bundle and evidence; do not rebuild or
 substitute artifacts. Re-run `verify` and then `publish` only after correcting

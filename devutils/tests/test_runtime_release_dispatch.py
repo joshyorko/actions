@@ -49,7 +49,7 @@ version = "1.4.0"
         "action_server/docs/ACTIONS_RUNTIME_CHANGELOG.md": "## actions-runtime-1.4.0\n",
         "actions/pyproject.toml": '[tool.poetry]\nname = "actions-core"\nversion = "1.2.0"\n',
         "actions-http-helper/pyproject.toml": '[tool.poetry]\nname = "actions-http-helper"\nversion = "1.1.0"\n',
-        "work-items/pyproject.toml": '[tool.poetry]\nname = "actions-work-items"\nversion = "0.7.0"\n',
+        "work-items/pyproject.toml": '[project]\nname = "actions-work-items"\nversion = "0.7.0"\n',
         ".github/workflows/actions_runtime_pypi_release.yml": "cibuildwheel==2.23.4\n",
         "action_server/scripts/_download_rcc.py": 'RCC_VERSION = "18.20.0"\n',
     }
@@ -73,6 +73,17 @@ def write_evidence(release, artifacts_dir, plan):
         "run_id": plan["producer"]["run_id"],
         "run_attempt": plan["producer"]["run_attempt"],
         "toolchain": plan["toolchain"],
+        "receipts": {
+            "flat": {
+                "toolchain": {
+                    "python": "3.12.15",
+                    "poetry": plan["toolchain"]["poetry"],
+                    "cibuildwheel": plan["toolchain"]["cibuildwheel"],
+                    "node": "20.19.3",
+                    "rcc": plan["toolchain"]["rcc"],
+                }
+            }
+        },
     }
     (evidence / "producer.json").write_text(json.dumps(producer))
 
@@ -87,7 +98,9 @@ def write_evidence(release, artifacts_dir, plan):
             "run_id": plan["producer"]["run_id"],
             "run_attempt": plan["producer"]["run_attempt"],
         }
-        signing["native"][platform_id] = "unsigned"
+        signing["native"][platform_id] = (
+            "unsigned" if platform_id.startswith("linux-") else "signed"
+        )
     (evidence / "platform-results.json").write_text(
         json.dumps({"platforms": platforms, "source_sha": source_sha})
     )
@@ -103,6 +116,8 @@ def write_evidence(release, artifacts_dir, plan):
                 "status": "success",
                 "source_sha": source_sha,
                 "sha256": sha256(path),
+                "run_id": plan["producer"]["run_id"],
+                "run_attempt": plan["producer"]["run_attempt"],
             }
         )
     (evidence / "smoke.json").write_text(json.dumps(smoke))
@@ -163,6 +178,13 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
                 "run_id": run_id,
                 "run_attempt": run_attempt,
                 "version": plan["runtime_version"],
+                "toolchain": {
+                    "python": "3.12.15",
+                    "poetry": plan["toolchain"]["poetry"],
+                    "cibuildwheel": plan["toolchain"]["cibuildwheel"],
+                    "node": "20.19.3",
+                    "rcc": plan["toolchain"]["rcc"],
+                },
                 "files": {},
             },
         )["files"][original_name] = sha256(path)
@@ -170,9 +192,15 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
             source_receipts[receipt_dir].update(
                 {
                     "platform": platform,
-                    "signing": "unsigned",
+                    "signing": "unsigned"
+                    if platform.startswith("linux-")
+                    else "signed",
                     "producer_run_id": run_id,
                     "producer_run_attempt": run_attempt,
+                    "toolchain": {
+                        **source_receipts[receipt_dir]["toolchain"],
+                        "go": "1.23.6",
+                    },
                 }
             )
             receipt = {
@@ -181,6 +209,8 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
                 "status": "success",
                 "source_sha": source_sha,
                 "sha256": sha256(path),
+                "run_id": run_id,
+                "run_attempt": run_attempt,
             }
         else:
             receipt = {
@@ -189,6 +219,8 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
                 "status": "success",
                 "source_sha": source_sha,
                 "sha256": sha256(path),
+                "run_id": run_id,
+                "run_attempt": run_attempt,
             }
         smoke_receipts.setdefault(smoke_dir, {"artifacts": []})["artifacts"].append(
             receipt
@@ -214,6 +246,8 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
                     "source_sha": source_sha,
                     "binary_sha256": sha256(binary),
                     "machine": "x86_64" if platform == "linux-x64" else "arm64",
+                    "run_id": run_id,
+                    "run_attempt": run_attempt,
                 }
             )
         )
@@ -285,6 +319,29 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
     )
 
 
+def test_resolve_allows_legacy_source_only_as_qualification(tmp_path):
+    release = load_release()
+    checkout = create_checkout(tmp_path)
+    pyproject = checkout / "action_server/pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text().replace('version = "1.4.0"', 'version = "1.3.0"')
+    )
+    init = checkout / "action_server/src/actions/server/__init__.py"
+    init.write_text('__version__ = "1.3.0"\n')
+    changelog = checkout / "action_server/docs/ACTIONS_RUNTIME_CHANGELOG.md"
+    changelog.write_text("## actions-runtime-1.3.0\n")
+    subprocess.run(["git", "add", "."], cwd=checkout, check=True)
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "legacy source"], cwd=checkout, check=True
+    )
+    plan_path = tmp_path / "legacy-plan.json"
+
+    release.resolve_plan(checkout, plan_path)
+    plan = json.loads(plan_path.read_text())
+
+    assert plan["publication"] == {"enabled": False, "reason": "legacy-1.3.0"}
+
+
 def test_assemble_accepts_exact_namespaced_workflow_downloads(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
@@ -309,6 +366,75 @@ def test_assemble_accepts_exact_namespaced_workflow_downloads(tmp_path, monkeypa
         "evidence/smoke.json",
         "evidence/signing.json",
     }
+
+
+def test_assemble_accepts_reordered_manylinux_platform_tags(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    release = load_release()
+    checkout = create_checkout(tmp_path)
+    plan_path = tmp_path / "release-plan.json"
+    release.resolve_plan(checkout, plan_path)
+    plan = json.loads(plan_path.read_text())
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    write_downloaded_workflow_artifacts(artifacts, plan)
+    old = next(
+        item for item in plan["artifacts"] if item["slot"] == "wheel-cp312-linux-x64"
+    )["basename"]
+    reordered = old.replace(
+        "manylinux_2_17_x86_64.manylinux_2_5_x86_64."
+        "manylinux1_x86_64.manylinux2014_x86_64",
+        "manylinux_2_5_x86_64.manylinux1_x86_64."
+        "manylinux2014_x86_64.manylinux_2_17_x86_64",
+    )
+    wheel_dir = artifacts / "runtime-wheels-linux-x64"
+    (wheel_dir / old).rename(wheel_dir / reordered)
+    receipt = json.loads(
+        (
+            artifacts / "runtime-build-source-linux-x64/runtime-build-source.json"
+        ).read_text()
+    )
+    receipt["files"][reordered] = receipt["files"].pop(old)
+    (artifacts / "runtime-build-source-linux-x64/runtime-build-source.json").write_text(
+        json.dumps(receipt)
+    )
+    smoke_path = artifacts / "runtime-wheel-smoke-linux-x64/wheel-smoke.json"
+    smoke = json.loads(smoke_path.read_text())
+    for item in smoke["artifacts"]:
+        if item["basename"] == old:
+            item["basename"] = reordered
+    smoke_path.write_text(json.dumps(smoke))
+
+    bundle = tmp_path / "reordered-bundle"
+    release.assemble_bundle(plan_path, artifacts, bundle)
+    manifest = json.loads((bundle / release.BUNDLE_NAME).read_text())
+    assert any(Path(name).name == reordered for name in manifest["files"])
+
+
+def test_legacy_plan_verifies_locally_without_remote_publication(tmp_path, monkeypatch):
+    release, _, plan, bundle = make_bundle(tmp_path)
+    manifest_path = bundle / release.BUNDLE_NAME
+    manifest = json.loads(manifest_path.read_text())
+    manifest["runtime_version"] = plan["runtime_version"]
+    manifest["publication"] = {"enabled": False, "reason": "legacy-1.3.0"}
+    manifest_path.write_text(json.dumps(manifest))
+    monkeypatch.setattr(
+        release,
+        "pypi_project_files",
+        lambda *args: pytest.fail("qualification attempted registry access"),
+    )
+    monkeypatch.setattr(
+        release,
+        "client_list_files",
+        lambda *args: pytest.fail("qualification attempted PyPI access"),
+    )
+    monkeypatch.setattr(
+        release,
+        "client_github_state",
+        lambda *args: pytest.fail("qualification attempted GitHub access"),
+    )
+    release.verify_bundle(bundle, qualification_only=True)
 
 
 @pytest.mark.parametrize(

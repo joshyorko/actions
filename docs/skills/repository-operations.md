@@ -1959,7 +1959,14 @@ canonical producer/platform/smoke/signing evidence set. It must not use
 reject missing platform/smoke results, mismatched digests/provenance, duplicate
 assets or partial uploads before approval, and only the protected `pypi`
 environment may run `publish` followed by `confirm`. The approval summary is
-the source, versions, platform results, checksums and destination. Concurrency
+the source, versions, verified platform/signing/smoke results, exact artifact
+sizes/checksums and destination, read from the admitted bundle rather than the
+planned matrix. Equivalent manylinux wheel tag ordering is normalized to the
+same parsed slot; it is not an exact-text filename contract. Linux rows must
+receive no signing secrets and remain unsigned, while macOS/Windows require
+their complete platform credential set and a signed result. Current 1.3.0 is
+qualification-only: it can exercise the full no-publication dry run, but the
+publish job remains skipped until metadata advances beyond 1.3.0. Concurrency
 must remain non-cancelling and retries may rerun only failed or missing stages;
 the controller, rather than manual workflow inputs or ad hoc uploads, owns
 canonical inventory, resume state and duplicate/publication rejection.

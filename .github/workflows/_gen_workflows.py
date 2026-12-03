@@ -2880,9 +2880,14 @@ if os.environ["GITHUB_SHA"] != sha:
 version = plan.get("runtime_version")
 if not isinstance(version, str):
     raise SystemExit("release-plan.json does not contain the Runtime version")
+publication = plan.get("publication", {})
+enabled = publication.get("enabled") if isinstance(publication, dict) else None
+if not isinstance(enabled, bool):
+    raise SystemExit("release-plan.json publication mode is missing")
 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
     output.write(f"source_sha={sha}\\n")
     output.write(f"runtime_version={version}\\n")
+    output.write(f"publication_enabled={str(enabled).lower()}\\n")
 PY
 """,
             },
@@ -2958,6 +2963,8 @@ python - <<'PY'
 import hashlib
 import json
 import os
+import re
+import platform
 import subprocess
 import tomllib
 from pathlib import Path
@@ -2980,6 +2987,8 @@ Path("output/sdist-smoke.json").write_text(json.dumps({
         "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "sha256": hashlib.sha256(sdist.read_bytes()).hexdigest(),
         "installed_version": installed,
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
     }]
 }, indent=2) + "\\n", encoding="utf-8")
 PY
@@ -3124,6 +3133,8 @@ for wheel in sorted(Path("wheelhouse").glob("*.whl")):
         "status": "success",
         "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
     })
 if len(receipts) != 2:
     raise SystemExit(f"expected two installed wheel smoke receipts, got {len(receipts)}")
@@ -3180,6 +3191,82 @@ uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_w
         )
         return steps
 
+    def build_unified_action_server_binary(self):
+        common_env = {
+            "RC_ACTION_SERVER_FORCE_DOWNLOAD_RCC": "true",
+            "RC_ACTION_SERVER_DO_SELFTEST": "true",
+            "GITHUB_EVENT_NAME": "${{ github.event_name }}",
+            "GITHUB_REF_NAME": "${{ needs.resolve.outputs.source_sha }}",
+        }
+        platform_signing_env = {
+            "MACOS_SIGNING_CERT": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_ACTIONS_RUNTIME || '' }}",
+            "MACOS_SIGNING_CERT_PASSWORD": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_PASSWORD_ACTIONS_RUNTIME || '' }}",
+            "MACOS_SIGNING_CERT_NAME": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_NAME_ACTIONS_RUNTIME || '' }}",
+            "APPLEID": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME || '' }}",
+            "APPLETEAMID": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_TEAM_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME || '' }}",
+            "APPLEIDPASS": "${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_PASSWORD_ACTIONS_RUNTIME || '' }}",
+            "VAULT_URL": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_URL_ACTIONS_RUNTIME || '' }}",
+            "CLIENT_ID": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CLIENT_ID_ACTIONS_RUNTIME || '' }}",
+            "TENANT_ID": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_TENANT_ID_ACTIONS_RUNTIME || '' }}",
+            "CLIENT_SECRET": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CLIENT_SECRET_ACTIONS_RUNTIME || '' }}",
+            "CERTIFICATE_NAME": "${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CERTIFICATE_NAME_ACTIONS_RUNTIME || '' }}",
+        }
+        signing_env = common_env | platform_signing_env
+        return [
+            {
+                "name": "Check signing availability",
+                "id": "signing",
+                "shell": "bash",
+                "env": signing_env | {"SIGNING_PLATFORM": "${{ matrix.name }}"},
+                "run": """set -Eeuo pipefail
+present=0
+missing=0
+signed=false
+case "$SIGNING_PLATFORM" in
+  linux-x64|linux-arm64)
+    keys=""
+    for key in MACOS_SIGNING_CERT MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID APPLEIDPASS VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME; do
+      test -z "${!key:-}" || { echo "linux rows must never sign" >&2; exit 1; }
+    done
+    ;;
+  macos-arm64)
+    keys="MACOS_SIGNING_CERT MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID APPLEIDPASS"
+    ;;
+  windows-x64)
+    keys="VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME"
+    ;;
+  *) echo "unexpected signing platform: $SIGNING_PLATFORM" >&2; exit 1 ;;
+esac
+for key in $keys; do
+  if [[ -n "${!key:-}" ]]; then present=$((present + 1)); else missing=$((missing + 1)); fi
+done
+case "$SIGNING_PLATFORM" in
+  macos-arm64)
+    if (( missing > 0 )); then echo "require complete macOS signing credentials" >&2; exit 1; fi
+    signed=true
+    ;;
+  windows-x64)
+    if (( missing > 0 )); then echo "require complete Windows signing credentials" >&2; exit 1; fi
+    signed=true
+    ;;
+esac
+echo "signed=$signed" >> "$GITHUB_OUTPUT"
+""",
+            },
+            {
+                "name": "Build binary (signed)",
+                "if": "${{ steps.signing.outputs.signed == 'true' }}",
+                "env": signing_env,
+                "run": f"{run_in_env}poetry run inv build-executable --sign --go-wrapper",
+            },
+            {
+                "name": "Build binary (unsigned Linux only)",
+                "if": "${{ steps.signing.outputs.signed != 'true' && startsWith(matrix.name, 'linux-') }}",
+                "env": common_env,
+                "run": f"{run_in_env}poetry run inv build-executable --go-wrapper",
+            },
+        ]
+
     def build_native_steps(self):
         steps = [
             self.resolved_checkout(),
@@ -3202,11 +3289,7 @@ uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_w
         build_oauth = self.build_oauth2_config()
         build_oauth["working-directory"] = "action_server"
         steps.extend([build_frontend, build_oauth])
-        steps.extend(
-            self.build_action_server_binary_cross_platform(
-                ref_name="${{ needs.resolve.outputs.source_sha }}"
-            )
-        )
+        steps.extend(self.build_unified_action_server_binary())
         steps.append(
             {
                 "name": "Smoke-test exact native artifact",
@@ -3223,6 +3306,8 @@ python - <<'PY'
 import hashlib
 import json
 import os
+import platform
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -3244,6 +3329,8 @@ Path("output/native-smoke.json").write_text(json.dumps({
         "status": "success",
         "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "run_id": os.environ["GITHUB_RUN_ID"],
+        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
     }]
 }, indent=2) + "\\n", encoding="utf-8")
 PY
@@ -3274,6 +3361,8 @@ python - <<'PY'
 import hashlib
 import json
 import os
+import platform
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -3283,11 +3372,24 @@ files = sorted(path for path in root.rglob("*") if path.is_file() and not path.i
 if not files:
     raise SystemExit("native artifact directory is empty")
 package = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+def measured(pattern, command):
+    raw = subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
+    return re.search(pattern, raw).group(1)
 receipt = {
     "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     "tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),
     "platform": os.environ["RELEASE_PLATFORM"],
-    "toolchain": "Python 3.12; Node.js 20.x; Go 1.23",
+    "toolchain": {
+        "python": platform.python_version(),
+        "poetry": measured(r"([0-9]+\\.[0-9]+\\.[0-9]+)", ["poetry", "--version"]),
+        "node": measured(r"v([0-9]+\\.[0-9]+\\.[0-9]+)", ["node", "--version"]),
+        "go": measured(r"go([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)", ["go", "version"]),
+        "rcc": re.search(
+            r'^RCC_VERSION = \"([^\"]+)\"$',
+            Path("src/actions/server/_download_rcc.py").read_text(encoding="utf-8"),
+            re.M,
+        ).group(1),
+    },
     "version": package["tool"]["poetry"]["version"],
     "producer_run_id": os.environ["GITHUB_RUN_ID"],
     "producer_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
@@ -3407,7 +3509,11 @@ PY
                 "run": """set -Eeuo pipefail
 # Reject missing platform results, smoke failures, mismatched digests/provenance,
 # duplicate assets, partial uploads, and partial signing state before approval.
-python action_server/scripts/runtime_release.py verify --bundle release-bundle --expect-unpublished
+if [[ "${{ needs.resolve.outputs.publication_enabled }}" == "true" ]]; then
+  python action_server/scripts/runtime_release.py verify --bundle release-bundle --expect-unpublished
+else
+  python action_server/scripts/runtime_release.py verify --bundle release-bundle --qualification-only
+fi
 """,
             },
             {
@@ -3416,42 +3522,46 @@ python action_server/scripts/runtime_release.py verify --bundle release-bundle -
                 "shell": "bash",
                 "run": """set -Eeuo pipefail
 python - <<'PY'
-import hashlib
 import json
 import os
 from pathlib import Path
 
-plan_path = Path("release-plan.json")
-plan = json.loads(plan_path.read_text()) if plan_path.exists() else {}
-source = plan.get("source", {}) if isinstance(plan.get("source"), dict) else {}
-sha = plan.get("source_sha") or source.get("sha") or "${{ needs.resolve.outputs.source_sha }}"
-versions = {
-    "runtime": plan.get("runtime_version"),
-    "companions": plan.get("companion_versions"),
+bundle = Path("release-bundle")
+manifest = json.loads((bundle / "release-bundle.json").read_text(encoding="utf-8"))
+platforms = json.loads(
+    (bundle / "evidence/platform-results.json").read_text(encoding="utf-8")
+)["platforms"]
+smoke = json.loads(
+    (bundle / "evidence/smoke.json").read_text(encoding="utf-8")
+)
+signing = json.loads(
+    (bundle / "evidence/signing.json").read_text(encoding="utf-8")
+)["native"]
+versions = {"runtime": manifest["runtime_version"], "companions": manifest["companions"]}
+destination = ", ".join(manifest["approval_summary"]["destinations"])
+smoke_by_slot = {
+    item["slot"]: item["status"]
+    for item in smoke["artifacts"]
+    if isinstance(item, dict) and item.get("slot") and item.get("status")
 }
-platforms = plan.get("platforms", [
-    "Linux x64", "Linux ARM64", "Windows x64", "macOS ARM64"
-])
-destination = plan.get("destination", "PyPI and GitHub release")
-
-checksums = []
-for path in sorted(Path("release-bundle").rglob("*")):
-    if path.is_file():
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        checksums.append((str(path), digest))
 
 with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
     summary.write("## Actions Runtime release approval\\n\\n")
-    summary.write(f"- **Source:** `{sha}`\\n")
+    summary.write(f"- **Source:** `{manifest['source_sha']}`\\n")
     summary.write(f"- **Versions:** `{json.dumps(versions, sort_keys=True)}`\\n")
-    summary.write(f"- **Platform results:** `{json.dumps(platforms, sort_keys=True)}`\\n")
     summary.write(f"- **Destination:** `{destination}`\\n")
-    summary.write("- **Checksums:**\\n")
-    if checksums:
-        for path, digest in checksums:
-            summary.write(f"  - `{path}`: `{digest}`\\n")
-    else:
-        summary.write("  - No files; verification must reject the bundle.\\n")
+    summary.write("- **Verified platform results:**\\n")
+    for platform, receipt in sorted(platforms.items()):
+        summary.write(
+            f"  - `{platform}`: `{receipt['status']}`; signing `{signing[platform]}`\\n"
+        )
+    summary.write("- **Exact artifacts and checksums:**\\n")
+    for artifact in manifest["artifacts"]:
+        status = smoke_by_slot.get(artifact["slot"], "checksum")
+        summary.write(
+            f"  - `{artifact['basename']}` ({artifact['size']} bytes, smoke `{status}`): "
+            f"`sha256:{artifact['sha256']}`\\n"
+        )
 PY
 """,
             },
@@ -3501,6 +3611,7 @@ PY
                     "outputs": {
                         "source_sha": "${{ steps.resolve-plan.outputs.source_sha }}",
                         "runtime_version": "${{ steps.resolve-plan.outputs.runtime_version }}",
+                        "publication_enabled": "${{ steps.resolve-plan.outputs.publication_enabled }}",
                     },
                     "steps": self.resolve_steps(),
                 },
@@ -3548,6 +3659,7 @@ PY
                     "steps": self.verify_steps(),
                 },
                 "publish": {
+                    "if": "needs.resolve.outputs.publication_enabled == 'true'",
                     "timeout-minutes": 30,
                     "needs": ["resolve", "verify"],
                     "runs-on": UBUNTU_VERSION,
