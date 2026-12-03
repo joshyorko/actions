@@ -27,9 +27,17 @@ def sha256(path):
 def create_checkout(tmp_path):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    subprocess.run(["git", "init", "--quiet", "-b", "community"], cwd=checkout, check=True)
-    subprocess.run(["git", "config", "user.name", "Release Test"], cwd=checkout, check=True)
-    subprocess.run(["git", "config", "user.email", "release@example.invalid"], cwd=checkout, check=True)
+    subprocess.run(
+        ["git", "init", "--quiet", "-b", "community"], cwd=checkout, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Release Test"], cwd=checkout, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "release@example.invalid"],
+        cwd=checkout,
+        check=True,
+    )
 
     metadata = {
         "action_server/pyproject.toml": """[tool.poetry]
@@ -50,7 +58,9 @@ version = "1.4.0"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents)
     subprocess.run(["git", "add", "."], cwd=checkout, check=True)
-    subprocess.run(["git", "commit", "--quiet", "-m", "release metadata"], cwd=checkout, check=True)
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "release metadata"], cwd=checkout, check=True
+    )
     return checkout
 
 
@@ -78,19 +88,23 @@ def write_evidence(release, artifacts_dir, plan):
             "run_attempt": plan["producer"]["run_attempt"],
         }
         signing["native"][platform_id] = "unsigned"
-    (evidence / "platform-results.json").write_text(json.dumps({"platforms": platforms, "source_sha": source_sha}))
+    (evidence / "platform-results.json").write_text(
+        json.dumps({"platforms": platforms, "source_sha": source_sha})
+    )
 
     for artifact in plan["artifacts"]:
         path = artifacts_dir / artifact["basename"]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(artifact["basename"].encode())
-        smoke["artifacts"].append({
-            "slot": artifact["slot"],
-            "basename": artifact["basename"],
-            "status": "success",
-            "source_sha": source_sha,
-            "sha256": sha256(path),
-        })
+        smoke["artifacts"].append(
+            {
+                "slot": artifact["slot"],
+                "basename": artifact["basename"],
+                "status": "success",
+                "source_sha": source_sha,
+                "sha256": sha256(path),
+            }
+        )
     (evidence / "smoke.json").write_text(json.dumps(smoke))
     (evidence / "signing.json").write_text(json.dumps(signing))
     return evidence
@@ -141,21 +155,26 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
         )
         path = artifact_dir / original_name
         path.write_bytes(artifact["basename"].encode())
-        source_receipts.setdefault(receipt_dir, {
-            "source_sha": source_sha,
-            "tree": tree,
-            "run_id": run_id,
-            "run_attempt": run_attempt,
-            "version": plan["runtime_version"],
-            "files": {},
-        })["files"][original_name] = sha256(path)
+        source_receipts.setdefault(
+            receipt_dir,
+            {
+                "source_sha": source_sha,
+                "tree": tree,
+                "run_id": run_id,
+                "run_attempt": run_attempt,
+                "version": plan["runtime_version"],
+                "files": {},
+            },
+        )["files"][original_name] = sha256(path)
         if artifact["kind"] == "native":
-            source_receipts[receipt_dir].update({
-                "platform": platform,
-                "signing": "unsigned",
-                "producer_run_id": run_id,
-                "producer_run_attempt": run_attempt,
-            })
+            source_receipts[receipt_dir].update(
+                {
+                    "platform": platform,
+                    "signing": "unsigned",
+                    "producer_run_id": run_id,
+                    "producer_run_attempt": run_attempt,
+                }
+            )
             receipt = {
                 "slot": artifact["slot"],
                 "basename": artifact["basename"],
@@ -187,22 +206,17 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
     for platform in ("linux-x64", "linux-arm64"):
         decisions = artifacts_dir / f"runtime-native-decisions-{platform}"
         decisions.mkdir()
-        native = next(
-            item
-            for item in plan["artifacts"]
-            if item["slot"] == f"native-{platform}"
+        binary = artifacts_dir / f"runtime-native-{platform}" / "action-server"
+        (decisions / "installed-decisions.json").write_text(
+            json.dumps(
+                {
+                    "status": "PASS",
+                    "source_sha": source_sha,
+                    "binary_sha256": sha256(binary),
+                    "machine": "x86_64" if platform == "linux-x64" else "arm64",
+                }
+            )
         )
-        binary = (
-            artifacts_dir
-            / f"runtime-native-{platform}"
-            / "action-server"
-        )
-        (decisions / "installed-decisions.json").write_text(json.dumps({
-            "status": "PASS",
-            "source_sha": source_sha,
-            "binary_sha256": sha256(binary),
-            "machine": "x86_64" if platform == "linux-x64" else "arm64",
-        }))
 
 
 def make_bundle(tmp_path, release=None):
@@ -227,10 +241,15 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
     release.resolve_plan(checkout, plan_path)
     plan = json.loads(plan_path.read_text())
 
-    assert plan["source_sha"] == subprocess.run(
-        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
+    assert (
+        plan["source_sha"]
+        == subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    )
     assert plan["runtime_version"] == "1.4.0"
     assert plan["companion_versions"] == {
         "actions-core": "1.2.0",
@@ -238,7 +257,10 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
         "actions-work-items": "0.7.0",
     }
     assert {row["id"] for row in plan["platforms"]} == {
-        "linux-x64", "linux-arm64", "windows-x64", "macos-arm64",
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "macos-arm64",
     }
     package_slots = {
         artifact["slot"]
@@ -259,14 +281,11 @@ def test_resolve_derives_full_matrix_from_checkout_metadata(tmp_path):
     }
     assert (
         "actions_runtime-1.4.0-cp312-cp312-manylinux_2_17_x86_64."
-        "manylinux_2_5_x86_64.manylinux1_x86_64.manylinux2014_x86_64.whl"
-        in wheels
+        "manylinux_2_5_x86_64.manylinux1_x86_64.manylinux2014_x86_64.whl" in wheels
     )
 
 
-def test_assemble_accepts_exact_namespaced_workflow_downloads(
-    tmp_path, monkeypatch
-):
+def test_assemble_accepts_exact_namespaced_workflow_downloads(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     release = load_release()
@@ -282,15 +301,9 @@ def test_assemble_accepts_exact_namespaced_workflow_downloads(
     release.assemble_bundle(plan_path, artifacts, bundle)
 
     manifest = json.loads((bundle / release.BUNDLE_NAME).read_text())
-    assert len([
-        name for name in manifest["files"] if name.startswith("pypi/")
-    ]) == 9
-    assert len([
-        name for name in manifest["files"] if name.startswith("native/")
-    ]) == 5
-    assert {
-        name for name in manifest["files"] if name.startswith("evidence/")
-    } == {
+    assert len([name for name in manifest["files"] if name.startswith("pypi/")]) == 9
+    assert len([name for name in manifest["files"] if name.startswith("native/")]) == 5
+    assert {name for name in manifest["files"] if name.startswith("evidence/")} == {
         "evidence/producer.json",
         "evidence/platform-results.json",
         "evidence/smoke.json",
@@ -298,11 +311,21 @@ def test_assemble_accepts_exact_namespaced_workflow_downloads(
     }
 
 
-@pytest.mark.parametrize("mutation", [
-    "missing-artifact", "wrong-digest", "wrong-version", "smoke-failure",
-    "source-mismatch", "run-mismatch", "duplicate-artifact", "partial-state",
-    "signing-bad", "missing-platform",
-])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing-artifact",
+        "wrong-digest",
+        "wrong-version",
+        "smoke-failure",
+        "source-mismatch",
+        "run-mismatch",
+        "duplicate-artifact",
+        "partial-state",
+        "signing-bad",
+        "missing-platform",
+    ],
+)
 def test_assemble_rejects_adversarial_inventory_and_receipts(tmp_path, mutation):
     release = load_release()
     checkout = create_checkout(tmp_path)
@@ -319,7 +342,9 @@ def test_assemble_rejects_adversarial_inventory_and_receipts(tmp_path, mutation)
     elif mutation == "wrong-digest":
         (artifacts / target["basename"]).write_bytes(b"mutated")
     elif mutation == "wrong-version":
-        (artifacts / target["basename"]).rename(artifacts / "actions_runtime-9.9.9-py3-none-any.whl")
+        (artifacts / target["basename"]).rename(
+            artifacts / "actions_runtime-9.9.9-py3-none-any.whl"
+        )
     elif mutation == "smoke-failure":
         smoke = json.loads((artifacts / "evidence" / "smoke.json").read_text())
         smoke["artifacts"][0]["status"] = "failed"
@@ -346,9 +371,13 @@ def test_assemble_rejects_adversarial_inventory_and_receipts(tmp_path, mutation)
         signing["native"]["linux-x64"] = "partial"
         (artifacts / "evidence" / "signing.json").write_text(json.dumps(signing))
     elif mutation == "missing-platform":
-        platforms = json.loads((artifacts / "evidence" / "platform-results.json").read_text())
+        platforms = json.loads(
+            (artifacts / "evidence" / "platform-results.json").read_text()
+        )
         platforms["platforms"].pop("linux-x64")
-        (artifacts / "evidence" / "platform-results.json").write_text(json.dumps(platforms))
+        (artifacts / "evidence" / "platform-results.json").write_text(
+            json.dumps(platforms)
+        )
 
     with pytest.raises(release.ReleaseError):
         release.assemble_bundle(plan_path, artifacts, tmp_path / "release-bundle")
@@ -383,27 +412,37 @@ def test_verify_read_only_and_confirm_exact_published_state(tmp_path, monkeypatc
     github = release.GitHubClient()
 
     monkeypatch.setattr(release, "pypi_files", lambda version: [])
-    monkeypatch.setattr(release, "github_state", lambda version: {"release": None, "tag_sha": None, "tag_ref": None})
-    release.verify_bundle(bundle, pypi_client=pypi, github_client=github, expect_unpublished=True)
+    monkeypatch.setattr(
+        release,
+        "github_state",
+        lambda version: {"release": None, "tag_sha": None, "tag_ref": None},
+    )
+    release.verify_bundle(
+        bundle, pypi_client=pypi, github_client=github, expect_unpublished=True
+    )
 
     manifest = json.loads((bundle / "release-bundle.json").read_text())
     pypi_existing = []
     for name, item in manifest["files"].items():
         if name.startswith("pypi/"):
-            pypi_existing.append({
-                "filename": Path(name).name,
-                "size": item["size"],
-                "digests": {"sha256": item["sha256"]},
-            })
+            pypi_existing.append(
+                {
+                    "filename": Path(name).name,
+                    "size": item["size"],
+                    "digests": {"sha256": item["sha256"]},
+                }
+            )
     native_assets = []
     for name, item in manifest["files"].items():
         if name.startswith("native/"):
-            native_assets.append({
-                "name": Path(name).name,
-                "size": item["size"],
-                "digest": "sha256:" + item["sha256"],
-                "state": "uploaded",
-            })
+            native_assets.append(
+                {
+                    "name": Path(name).name,
+                    "size": item["size"],
+                    "digest": "sha256:" + item["sha256"],
+                    "state": "uploaded",
+                }
+            )
     release_obj = {
         "tag_name": "actions-runtime-" + plan["runtime_version"],
         "target_commitish": plan["source_sha"],
@@ -412,11 +451,15 @@ def test_verify_read_only_and_confirm_exact_published_state(tmp_path, monkeypatc
         "assets": native_assets,
     }
     monkeypatch.setattr(release, "pypi_files", lambda version: pypi_existing)
-    monkeypatch.setattr(release, "github_state", lambda version: {
-        "release": release_obj,
-        "tag_sha": plan["source_sha"],
-        "tag_ref": "tag",
-    })
+    monkeypatch.setattr(
+        release,
+        "github_state",
+        lambda version: {
+            "release": release_obj,
+            "tag_sha": plan["source_sha"],
+            "tag_ref": "tag",
+        },
+    )
     release.confirm_bundle(bundle, pypi_client=pypi, github_client=github)
 
 
@@ -437,14 +480,17 @@ def test_publish_is_missing_only_idempotent_and_never_overwrites(tmp_path, monke
             for path in paths:
                 name = Path(path).name
                 item = next(
-                    item for key, item in manifest["files"].items()
+                    item
+                    for key, item in manifest["files"].items()
                     if key.startswith("pypi/") and Path(key).name == name
                 )
-                self.files.append({
-                    "filename": name,
-                    "size": item["size"],
-                    "digests": {"sha256": item["sha256"]},
-                })
+                self.files.append(
+                    {
+                        "filename": name,
+                        "size": item["size"],
+                        "digests": {"sha256": item["sha256"]},
+                    }
+                )
                 pypi_calls.append(name)
 
     class MockGitHub:
@@ -473,17 +519,20 @@ def test_publish_is_missing_only_idempotent_and_never_overwrites(tmp_path, monke
 
         def upload_asset(self, release_id, name, path, digest, size):
             item = next(
-                item for key, item in manifest["files"].items()
+                item
+                for key, item in manifest["files"].items()
                 if key.startswith("native/") and Path(key).name == name
             )
             if digest != "sha256:" + item["sha256"] or size != item["size"]:
                 raise release.ReleaseError("wrong upload bytes")
-            self.release["assets"].append({
-                "name": name,
-                "size": size,
-                "digest": digest,
-                "state": "uploaded",
-            })
+            self.release["assets"].append(
+                {
+                    "name": name,
+                    "size": size,
+                    "digest": digest,
+                    "state": "uploaded",
+                }
+            )
             github_calls.append(name)
 
         def ensure_tag(self, version, source_sha):
@@ -508,12 +557,22 @@ def test_publish_is_missing_only_idempotent_and_never_overwrites(tmp_path, monke
 
 def test_verify_rejects_existing_mismatched_publication(tmp_path, monkeypatch):
     release, _, plan, bundle = make_bundle(tmp_path)
-    monkeypatch.setattr(release, "pypi_files", lambda version: [{
-        "filename": "actions_runtime-1.4.0.tar.gz",
-        "size": 1,
-        "digests": {"sha256": "0" * 64},
-    }])
-    monkeypatch.setattr(release, "github_state", lambda version: {"release": None, "tag_sha": None, "tag_ref": None})
+    monkeypatch.setattr(
+        release,
+        "pypi_files",
+        lambda version: [
+            {
+                "filename": "actions_runtime-1.4.0.tar.gz",
+                "size": 1,
+                "digests": {"sha256": "0" * 64},
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        release,
+        "github_state",
+        lambda version: {"release": None, "tag_sha": None, "tag_ref": None},
+    )
     with pytest.raises(release.ReleaseError):
         release.verify_bundle(bundle, expect_unpublished=True)
 
@@ -538,9 +597,7 @@ def test_verify_requires_every_exact_companion_version(tmp_path, monkeypatch):
         release.verify_bundle(bundle, expect_unpublished=True)
 
 
-def test_github_missing_ref_does_not_hide_transport_failures(
-    tmp_path, monkeypatch
-):
+def test_github_missing_ref_does_not_hide_transport_failures(tmp_path, monkeypatch):
     release = load_release()
 
     class Result:

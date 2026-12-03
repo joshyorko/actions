@@ -1936,8 +1936,8 @@ wrapper, so worker readiness and shutdown checks must inspect the recursive
 process tree, identify preload workers, and retain `(pid, creation_time)` pairs
 to avoid treating a reused PID as the original child.
 Runtime release authority is one generated PyPI workflow for `actions-runtime-*`
-tags. It builds one sdist and the supported cp312/cp313 macOS arm64, manylinux
-x86_64, and Windows amd64 wheels into one retained artifact set. Poetry 2.1.1
+tags. It builds one sdist and the supported cp312/cp313 macOS ARM64, manylinux
+x86-64/ARM64, and Windows x64 wheels into one retained artifact set. Poetry 2.1.1
 and the committed lock remain authoritative; cibuildwheel 2.23.4 must clean-test
 each final repaired wheel with
 `verify_published_runtime_floor.py --installed-wheel "{wheel}" --checkout-root "{project}"`.
@@ -1952,7 +1952,10 @@ versions and companion packages through
 Its matrix builds CPython 3.12/3.13 wheels and native executables for Linux
 x64, Linux ARM64, Windows x64 and macOS ARM64, plus the sdist. Build jobs
 checkout the exact resolved SHA and upload per-platform artifacts; `assemble`
-combines those directories with the plan, `verify --expect-unpublished` must
+binds those namespaced directories to the plan and synthesizes the one
+canonical producer/platform/smoke/signing evidence set. It must not use
+`merge-multiple` across same-named producer receipts. `verify
+--expect-unpublished` must
 reject missing platform/smoke results, mismatched digests/provenance, duplicate
 assets or partial uploads before approval, and only the protected `pypi`
 environment may run `publish` followed by `confirm`. The approval summary is

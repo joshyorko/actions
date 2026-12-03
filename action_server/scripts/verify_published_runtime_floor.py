@@ -981,7 +981,9 @@ def main(arguments: list[str] | None = None) -> None:
     expected_runtime = os.environ.get(
         "ACTIONS_EXPECTED_RUNTIME_VERSION", EXPECTED_RUNTIME
     )
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", expected_runtime):
+    if not re.fullmatch(
+        r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", expected_runtime
+    ):
         parser.error("ACTIONS_EXPECTED_RUNTIME_VERSION must be a stable X.Y.Z version")
     candidate_sdk = None
     candidate_core = None

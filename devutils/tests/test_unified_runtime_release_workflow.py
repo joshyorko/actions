@@ -11,7 +11,9 @@ UNIFIED = WORKFLOWS / "runtime-release.yml"
 
 
 def load_workflow_generator():
-    spec = importlib.util.spec_from_file_location("unified_workflow_generator", GENERATOR)
+    spec = importlib.util.spec_from_file_location(
+        "unified_workflow_generator", GENERATOR
+    )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -45,9 +47,7 @@ def test_unified_workflow_has_one_dispatch_and_one_protected_approval():
     assert "manifest_sha256:" not in text
 
     approval_jobs = [
-        job
-        for job in workflow["jobs"].values()
-        if job.get("environment") is not None
+        job for job in workflow["jobs"].values() if job.get("environment") is not None
     ]
     assert len(approval_jobs) == 1
     assert approval_jobs[0]["environment"] == "pypi"
@@ -64,11 +64,12 @@ def test_unified_workflow_calls_the_agreed_controller_contract_in_order():
     verify_job = workflow["jobs"]["verify"]
     publish_job = workflow["jobs"]["publish"]
 
-    assert (
-        resolve_job["steps"][0]["name"] == "Verify community dispatch"
-    )
+    assert resolve_job["steps"][0]["name"] == "Verify community dispatch"
     assert "resolve --root . --output release-plan.json" in normalized
-    assert "assemble --plan release-plan.json --artifacts artifacts --output release-bundle" in normalized
+    assert (
+        "assemble --plan release-plan.json --artifacts artifacts --output release-bundle"
+        in normalized
+    )
     assert "verify --bundle release-bundle --expect-unpublished" in normalized
     assert "publish --bundle release-bundle" in normalized
     assert "confirm --bundle release-bundle" in normalized

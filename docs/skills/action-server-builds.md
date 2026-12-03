@@ -129,17 +129,26 @@ resolved plan requires Linux x64/ARM64, Windows x64, and macOS ARM64; it
 contains exactly one sdist, CPython 3.12/3.13 wheels for every platform, four
 native binaries, and the native checksum asset.
 
-`assemble` accepts a prebuilt artifact directory plus
+`assemble` accepts either the canonical flat bundle inputs or the exact
+per-artifact directories downloaded by the generated workflow. The latter form
+is not flattened with a permissive multi-artifact merge: it retains every
+producer, source-receipt and smoke-receipt namespace so duplicate or omitted
+files cannot overwrite one another. Assembly maps raw `action-server` binaries
+to their versioned release names, preserves cibuildwheel's composite manylinux
+platform tags, derives the native checksum file, and writes canonical
 `evidence/producer.json`, `evidence/platform-results.json`,
-`evidence/smoke.json`, and `evidence/signing.json`. Producer evidence binds
-source SHA, run and attempt, and toolchain. Platform evidence requires every
-row to report success. Smoke evidence requires a success and exact SHA-256 for
-every wheel, sdist, and native artifact. Signing evidence requires a per-native
-platform `signed` or `unsigned` status; `failed`, `partial`, `bad`, or missing
-status is rejected. Linux may be unsigned, but macOS/Windows signing paths retain
-their existing credential and signing protections. The output is
-`release-bundle.json` plus exact copied artifacts and evidence. Its JSON is
-sorted and contains only stable identities, sizes, and SHA-256 digests.
+`evidence/smoke.json`, and `evidence/signing.json`.
+
+Producer evidence binds source SHA, run and attempt, and toolchain. Platform
+evidence requires every row to report success. Smoke evidence requires a
+success and exact SHA-256 for every wheel, sdist, and native artifact; Linux
+also requires the installed Decisions receipts, while the exact wheel probe
+imports the installed Work Items distribution. Signing evidence requires a
+per-native platform `signed` or `unsigned` status; `failed`, `partial`, `bad`,
+or missing status is rejected. Linux may be unsigned, but macOS/Windows
+signing paths retain their existing credential and signing protections. The
+output is `release-bundle.json` plus exact copied artifacts and evidence. Its
+JSON is sorted and contains only stable identities, sizes, and SHA-256 digests.
 
 Assembly rejects path traversal, symlinks, hardlinks, nonregular members,
 duplicate basenames or slots, missing or extra artifacts, wrong versions,
@@ -149,7 +158,8 @@ and sdist parsing reuse `publish_verified_runtime.py`; bundle inventory and
 remote reconciliation remain distinct publish-time checks.
 
 `verify --expect-unpublished` is read-only. It verifies every local member and
-then fails if PyPI or GitHub already has the version. `publish` reconciles the
+the exact companion Core, HTTP Helper and Work Items versions on PyPI, then
+fails if PyPI or GitHub already has the Runtime version. `publish` reconciles the
 actual PyPI and GitHub state and uploads only exact missing files. Unexpected,
 duplicate, mismatched, or published-partial assets fail closed and are never
 overwritten or retried as uncertain writes. The first successful state is a
@@ -162,5 +172,7 @@ For recovery, retain the assembled bundle and evidence; do not rebuild or
 substitute artifacts. Re-run `verify` and then `publish` only after correcting
 the recorded mismatch if the bundle itself fails admission. Runner-not-assigned,
 smoke-failed, and publication-failed states are separate operational outcomes:
-resume only the uncompleted stage or file set. A complete matching retry is a
+resume only the uncompleted stage or file set. Re-run the failed publication
+job with its original retained bundle after a partial external write; do not
+dispatch a fresh release or rebuild artifacts. A complete matching retry is a
 no-op.
