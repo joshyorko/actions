@@ -17,11 +17,11 @@ on:
         required: true
         type: string
       platform_profile:
-        description: Delivery scope (linux-windows explicitly omits unavailable macOS artifacts)
+        description: Delivery scope (macOS temporarily paused)
         required: true
         type: choice
-        default: all
-        options: [all, linux-windows]
+        default: linux-windows
+        options: [linux-windows]
 
 permissions:
   contents: read

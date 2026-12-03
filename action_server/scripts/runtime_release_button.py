@@ -41,6 +41,15 @@ REQUIRED = {
     "coverage-gate.yml": 1,
     "ai-audit.yml": 1,
 }
+# Exact job counts after macOS scheduling is paused on the qualification tree.
+MACOS_PAUSED_COUNTS = {
+    "actions_runtime_tests.yml": 2,
+    "actions_runtime_pypi_release.yml": 5,
+    "frontend-build-unauthenticated.yml": 3,
+    "developer_toolkit.yml": 8,
+    "actions_core_tests.yml": 3,
+    "http_helper_tests.yml": 2,
+}
 PLATFORMS = {
     "ubuntu-22.04": ("Linux", "linux64", "action-server"),
     "ubuntu-24.04-arm": ("Linux", "linuxarm64", "action-server"),
@@ -190,6 +199,28 @@ def validate_run(run, jobs, *, sha, path, count, platform_profile="all"):
             and all(job.get("conclusion") == "success" for job in jobs),
             "required qualification jobs missing, skipped, or failed",
         )
+        return
+    filename = path.rsplit("/", 1)[-1]
+    if MACOS_PAUSED_COUNTS.get(filename) == len(jobs) and len(jobs) < count:
+        require(run.get("status") == "completed" and run.get("conclusion") == "success",
+                "macOS-paused qualification must succeed")
+        require(len({job["name"] for job in jobs}) == len(jobs),
+                "duplicate qualification job")
+        for job in jobs:
+            require(
+                "macos" not in job["name"].lower()
+                and not any("macos" in label.lower() for label in job.get("labels", [])),
+                "macOS job unexpectedly scheduled during pause",
+            )
+            if filename == "actions_runtime_pypi_release.yml" and job["name"] == "publish":
+                require(job.get("status") == "completed"
+                        and job.get("conclusion") == "skipped"
+                        and "runner_id" in job and job["runner_id"] is None
+                        and job.get("steps") == [],
+                        "legacy all-platform publisher must remain disabled")
+                continue
+            require(job.get("status") == "completed" and job.get("conclusion") == "success",
+                    "required Linux/Windows qualification did not pass")
         return
     require(len(jobs) == count, "required qualification jobs missing or unexpected")
     require(len({job["name"] for job in jobs}) == count, "duplicate qualification job")

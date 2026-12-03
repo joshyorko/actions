@@ -87,7 +87,6 @@ def test_runtime_artifact_matrix_and_community_provenance_are_explicit():
     assert [row["os"] for row in wheel_matrix["include"]] == [
         "ubuntu-22.04",
         "windows-2022",
-        "macos-26",
         "ubuntu-24.04-arm",
     ]
     assert "cp312-*macos*arm64" in PYPI_WORKFLOW
@@ -172,9 +171,7 @@ def test_native_runtime_release_uses_only_community_github_release_assets():
     assert "deploy-s3" not in jobs
     assert "trigger-brew-workflow" not in jobs
     assert jobs["release"]["needs"] == ["build"]
-    assert jobs["release"]["if"] == (
-        "${{ github.event_name == 'push' && !endsWith(github.ref_name, '-beta') }}"
-    )
+    assert jobs["release"]["if"] == "${{ false }}"
     assert binary["permissions"] == {"contents": "read"}
     release_steps = jobs["release"]["steps"]
     create_release = next(

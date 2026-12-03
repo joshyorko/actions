@@ -163,6 +163,38 @@ def native_arm64_python_steps(steps):
     return steps
 
 
+# Temporarily pause macOS scheduling without dropping its build definitions.
+# Re-enable only alongside the three hand-maintained matrices and release profile.
+MACOS_CI_ENABLED = False
+
+
+def scheduled_workflow(workflow, target):
+    if MACOS_CI_ENABLED:
+        return workflow
+    for job in workflow.get("jobs", {}).values():
+        matrix = job.get("strategy", {}).get("matrix", {})
+        for axis in ("os", "name"):
+            if isinstance(matrix.get(axis), list):
+                matrix[axis] = [
+                    value for value in matrix[axis] if not value.startswith("macos")
+                ]
+        if isinstance(matrix.get("include"), list):
+            matrix["include"] = [
+                row for row in matrix["include"]
+                if not row.get("os", "").startswith("macos")
+            ]
+    # Legacy publishers expect Mac artifacts. Use the protected release button
+    # while paused; never publish a partial bundle through a legacy path.
+    disabled = {
+        "actions_runtime_pypi_release.yml": ("publish",),
+        "actions_runtime_binary_release.yml": ("release",),
+        "actions_runtime_recovery.yml": ("pypi-recovery", "binary-build", "binary-release"),
+    }
+    for name in disabled.get(target, ()):
+        workflow["jobs"][name]["if"] = "${{ false }}"
+    return workflow
+
+
 class BaseWorkflow:
     fail_fast = False
 
@@ -197,6 +229,7 @@ class BaseWorkflow:
         self.full.update(self.on_part(paths))
         self.full.update(self.defaults_part())
         self.full.update(self.jobs_part())
+        scheduled_workflow(self.full, self.target)
 
     def setup_python(self, pinned=False):
         guard = (

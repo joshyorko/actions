@@ -251,3 +251,19 @@ def test_only_unstarted_aggregate_may_be_skipped(mutation):
             count=5,
             platform_profile="linux-windows",
         )
+
+def test_pause_requires_included_jobs_and_the_unchanged_platform_matrix():
+    run, jobs = qualification()
+    jobs.pop()
+    run["conclusion"] = "success"
+    validate(run, jobs)
+    with pytest.raises(button.ReleaseError):
+        validate(run, jobs, "all")
+    for mutation in (
+        jobs[:-1],
+        [jobs[0], jobs[0]],
+        [jobs[0], dict(jobs[1], conclusion="skipped")],
+        [jobs[0], dict(jobs[1], labels=["macos-26"])],
+    ):
+        with pytest.raises(button.ReleaseError):
+            validate(run, mutation)

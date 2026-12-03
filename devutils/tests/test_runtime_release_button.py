@@ -154,8 +154,9 @@ def test_current_toolkit_jobs_are_all_required_for_release():
     jobs = []
     for name, job in workflow["jobs"].items():
         matrix = job.get("strategy", {}).get("matrix", {})
-        for _ in matrix.get("include", [{}]):
-            jobs.append({"name": name, "conclusion": "success"})
+        for row in matrix.get("include", [{}]):
+            case = f"{name} ({row['lane']}, {row['os']})" if row else name
+            jobs.append({"name": case, "status": "completed", "conclusion": "success"})
     run = {
         "head_sha": "a" * 40,
         "path": ".github/workflows/developer_toolkit.yml",
@@ -166,19 +167,22 @@ def test_current_toolkit_jobs_are_all_required_for_release():
         "head_repository": {"full_name": button.REPOSITORY},
     }
     count = button.REQUIRED["developer_toolkit.yml"]
-    button.validate_run(run, jobs, sha="a" * 40, path=run["path"], count=count)
-    for mutation in (jobs[:-1], jobs + [{"conclusion": "success"}]):
+    def validate_toolkit(cases):
+        button.validate_run(
+            run, cases, sha="a" * 40, path=run["path"], count=count,
+            platform_profile="linux-windows",
+        )
+
+    assert len(jobs) == button.MACOS_PAUSED_COUNTS["developer_toolkit.yml"]
+    validate_toolkit(jobs)
+    for mutation in (jobs[:-1], jobs + [dict(jobs[0])]):
         with pytest.raises(button.ReleaseError):
-            button.validate_run(
-                run, mutation, sha="a" * 40, path=run["path"], count=count
-            )
+            validate_toolkit(mutation)
     for index in range(len(jobs)):
         altered = [dict(value) for value in jobs]
         altered[index]["conclusion"] = "skipped"
         with pytest.raises(button.ReleaseError):
-            button.validate_run(
-                run, altered, sha="a" * 40, path=run["path"], count=count
-            )
+            validate_toolkit(altered)
 
 
 def test_successful_pr_run_requires_canonical_workflow_jobs_and_same_repo():

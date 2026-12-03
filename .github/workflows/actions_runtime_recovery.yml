@@ -144,8 +144,7 @@ jobs:
   pypi-recovery:
     needs:
     - validate
-    if: ${{ needs.validate.result == 'success' && inputs.release_ref != 'actions-runtime-1.0.1'
-      }}
+    if: ${{ false }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -455,7 +454,7 @@ jobs:
   binary-build:
     needs:
     - validate
-    if: ${{ needs.validate.result == 'success' }}
+    if: ${{ false }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -469,9 +468,6 @@ jobs:
         include:
         - os: ubuntu-22.04
           name: linux
-          python: '3.12'
-        - os: macos-26
-          name: macos
           python: '3.12'
         - os: windows-2022
           name: windows
@@ -696,7 +692,7 @@ jobs:
     needs:
     - validate
     - binary-build
-    if: ${{ needs.binary-build.result == 'success' }}
+    if: ${{ false }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write

@@ -10,6 +10,8 @@ an Actions Runtime release.
 
 ## actions-runtime-1.3.0
 
+- This release ships for Linux x86-64, Linux ARM64, and Windows x86-64. macOS binaries and wheels are paused; previous releases are unchanged.
+
 - Enable standalone claimed Decisions with explicit configuration.
 - Add durable Work Items recovery and reconciliation across queue backends.
 - Harden the Core chat attachment SDK contract.

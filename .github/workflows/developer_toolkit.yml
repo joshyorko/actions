@@ -21,11 +21,12 @@ jobs:
             os: ubuntu-24.04
             asset: rcc-linux64
             sha256: ea8dc96e66d7a81536b03a344b4eaf44bbd94122585954e70290bd466f5de4b6
-          - lane: primary
-            rcc_version: 18.19.8
-            os: macos-26
-            asset: rcc-macosarm64
-            sha256: bf11dcee5a1e009a3f5b456bc8a24eb8f3f5d064eb7962c5e90956f13d4dfcba
+          # macOS lanes intentionally paused; uncomment to restore.
+          # - lane: primary
+          #   rcc_version: 18.19.8
+          #   os: macos-26
+          #   asset: rcc-macosarm64
+          #   sha256: bf11dcee5a1e009a3f5b456bc8a24eb8f3f5d064eb7962c5e90956f13d4dfcba
           - lane: primary
             rcc_version: 18.19.8
             os: windows-2022
@@ -41,11 +42,11 @@ jobs:
             os: ubuntu-22.04
             asset: rcc-linux64
             sha256: 7e588c01751ca2ae15ba13ef67f2f4b7567697a5a8389737059a73936f509428
-          - lane: legacy
-            rcc_version: 18.19.3
-            os: macos-26
-            asset: rcc-macosarm64
-            sha256: 778402ccdb7c10e10fbdad7baa7c27b44563c1a90a9527e096101a21178e0266
+          # - lane: legacy
+          #   rcc_version: 18.19.3
+          #   os: macos-26
+          #   asset: rcc-macosarm64
+          #   sha256: 778402ccdb7c10e10fbdad7baa7c27b44563c1a90a9527e096101a21178e0266
           - lane: legacy
             rcc_version: 18.19.3
             os: windows-2022

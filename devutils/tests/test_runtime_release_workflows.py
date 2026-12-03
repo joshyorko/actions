@@ -228,7 +228,6 @@ def test_runtime_release_workflows_have_one_verified_pypi_publisher():
     assert [row["name"] for row in wheel_matrix["include"]] == [
         "ubuntu",
         "windows",
-        "macos",
         "linux-arm64",
     ]
     assert all("-devmode" not in row["name"] for row in wheel_matrix["include"])
