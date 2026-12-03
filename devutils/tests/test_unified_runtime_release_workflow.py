@@ -69,26 +69,33 @@ def test_unified_workflow_calls_the_agreed_controller_contract_in_order():
     verify_job = workflow["jobs"]["verify"]
     publish_job = workflow["jobs"]["publish"]
 
+    resolve_steps = [step.get("run", "") for step in resolve_job["steps"]]
+    assemble_steps = [step.get("run", "") for step in assemble_job["steps"]]
+    verify_steps = [step.get("run", "") for step in verify_job["steps"]]
+    publish_steps = [step.get("run", "") for step in publish_job["steps"]]
+
     assert resolve_job["steps"][0]["name"] == "Verify community dispatch"
     assert "resolve --root . --output release-plan.json" in normalized
     assert (
         "assemble --plan release-plan.json --artifacts artifacts --output release-bundle"
         in normalized
     )
-    assert "verify --bundle release-bundle --expect-unpublished" in normalized
+    assert any(
+        "verify --bundle release-bundle --expect-unpublished" in run
+        for run in verify_steps
+    )
     assert "publish --bundle release-bundle" in normalized
     assert "confirm --bundle release-bundle" in normalized
-
-    resolve_steps = [step.get("run", "") for step in resolve_job["steps"]]
-    assemble_steps = [step.get("run", "") for step in assemble_job["steps"]]
-    verify_steps = [step.get("run", "") for step in verify_job["steps"]]
-    publish_steps = [step.get("run", "") for step in publish_job["steps"]]
 
     assert any("runtime_release.py resolve" in run for run in resolve_steps)
     assert any("runtime_release.py assemble" in run for run in assemble_steps)
     assert any("runtime_release.py verify" in run for run in verify_steps)
     assert any("runtime_release.py publish" in run for run in publish_steps)
     assert any("runtime_release.py confirm" in run for run in publish_steps)
+    controller_steps = resolve_steps + assemble_steps + verify_steps + publish_steps
+    for run in controller_steps:
+        if "runtime_release.py " in run:
+            assert "--with packaging==25.0" in run
 
     assert publish_job["needs"] == ["resolve", "verify"]
     assert publish_job["if"] == ("needs.resolve.outputs.publication_enabled == 'true'")
@@ -265,12 +272,14 @@ def test_unified_workflow_pins_actions_and_checkouts_and_has_clear_statuses():
     summary_step = next(
         step
         for step in workflow["jobs"]["verify"]["steps"]
-        if step.get("name") == "Write protected approval summary"
+        if step.get("name") == "Write qualification or approval summary"
     )
     assert "release-bundle.json" in summary_step["run"]
     assert "platform-results.json" in summary_step["run"]
     assert "signing.json" in summary_step["run"]
     assert 'manifest["artifacts"]' in summary_step["run"]
+    assert "qualification-only dry run" in summary_step["run"]
+    assert "publication_enabled" in summary_step["run"]
 
 
 def test_legacy_prepare_and_publish_workflows_remain_manual_and_separate():

@@ -2855,7 +2855,7 @@ test "$GITHUB_REF" = "refs/heads/community"
             {
                 "name": "Resolve merged commit and release versions",
                 "timeout-minutes": 10,
-                "run": "python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json",
+                "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json",
             },
             {
                 "name": "Pin exact resolved source SHA",
@@ -3468,7 +3468,7 @@ PY
             {
                 "name": "Assemble canonical release bundle",
                 "timeout-minutes": 15,
-                "run": "python action_server/scripts/runtime_release.py assemble --plan release-plan.json --artifacts artifacts --output release-bundle",
+                "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py assemble --plan release-plan.json --artifacts artifacts --output release-bundle",
             },
             self.upload_artifact(
                 name="runtime-release-bundle",
@@ -3510,16 +3510,19 @@ PY
 # Reject missing platform results, smoke failures, mismatched digests/provenance,
 # duplicate assets, partial uploads, and partial signing state before approval.
 if [[ "${{ needs.resolve.outputs.publication_enabled }}" == "true" ]]; then
-  python action_server/scripts/runtime_release.py verify --bundle release-bundle --expect-unpublished
+  uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py verify --bundle release-bundle --expect-unpublished
 else
-  python action_server/scripts/runtime_release.py verify --bundle release-bundle --qualification-only
+  uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py verify --bundle release-bundle --qualification-only
 fi
 """,
             },
             {
-                "name": "Write protected approval summary",
+                "name": "Write qualification or approval summary",
                 "timeout-minutes": 5,
                 "shell": "bash",
+                "env": {
+                    "PUBLICATION_ENABLED": "${{ needs.resolve.outputs.publication_enabled }}"
+                },
                 "run": """set -Eeuo pipefail
 python - <<'PY'
 import json
@@ -3538,7 +3541,7 @@ signing = json.loads(
     (bundle / "evidence/signing.json").read_text(encoding="utf-8")
 )["native"]
 versions = {"runtime": manifest["runtime_version"], "companions": manifest["companions"]}
-destination = ", ".join(manifest["approval_summary"]["destinations"])
+publication_enabled = os.environ["PUBLICATION_ENABLED"] == "true"
 smoke_by_slot = {
     item["slot"]: item["status"]
     for item in smoke["artifacts"]
@@ -3546,10 +3549,17 @@ smoke_by_slot = {
 }
 
 with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-    summary.write("## Actions Runtime release approval\\n\\n")
+    if publication_enabled:
+        summary.write("## Actions Runtime release approval\\n\\n")
+        summary.write(
+            f"- **Destination:** "
+            f"`{', '.join(manifest['approval_summary']['destinations'])}`\\n"
+        )
+    else:
+        summary.write("## Actions Runtime qualification-only dry run\\n\\n")
+        summary.write("- **Publication:** disabled for the legacy 1.3.0 line\\n")
     summary.write(f"- **Source:** `{manifest['source_sha']}`\\n")
     summary.write(f"- **Versions:** `{json.dumps(versions, sort_keys=True)}`\\n")
-    summary.write(f"- **Destination:** `{destination}`\\n")
     summary.write("- **Verified platform results:**\\n")
     for platform, receipt in sorted(platforms.items()):
         summary.write(

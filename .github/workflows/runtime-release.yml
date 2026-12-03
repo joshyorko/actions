@@ -74,8 +74,8 @@ jobs:
       run: uv python install 3.12
     - name: Resolve merged commit and release versions
       timeout-minutes: 10
-      run: python action_server/scripts/runtime_release.py resolve --root . --output
-        release-plan.json
+      run: uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py
+        resolve --root . --output release-plan.json
     - name: Pin exact resolved source SHA
       id: resolve-plan
       timeout-minutes: 5
@@ -749,8 +749,8 @@ jobs:
       run: cp release-plan-download/release-plan.json release-plan.json
     - name: Assemble canonical release bundle
       timeout-minutes: 15
-      run: python action_server/scripts/runtime_release.py assemble --plan release-plan.json
-        --artifacts artifacts --output release-bundle
+      run: uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py
+        assemble --plan release-plan.json --artifacts artifacts --output release-bundle
     - name: 'Upload artifact: release-bundle/'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
@@ -816,12 +816,16 @@ jobs:
       run: "set -Eeuo pipefail\n# Reject missing platform results, smoke failures,\
         \ mismatched digests/provenance,\n# duplicate assets, partial uploads, and\
         \ partial signing state before approval.\nif [[ \"${{ needs.resolve.outputs.publication_enabled\
-        \ }}\" == \"true\" ]]; then\n  python action_server/scripts/runtime_release.py\
-        \ verify --bundle release-bundle --expect-unpublished\nelse\n  python action_server/scripts/runtime_release.py\
-        \ verify --bundle release-bundle --qualification-only\nfi\n"
-    - name: Write protected approval summary
+        \ }}\" == \"true\" ]]; then\n  uv run --no-project --python 3.12 --with packaging==25.0\
+        \ python action_server/scripts/runtime_release.py verify --bundle release-bundle\
+        \ --expect-unpublished\nelse\n  uv run --no-project --python 3.12 --with packaging==25.0\
+        \ python action_server/scripts/runtime_release.py verify --bundle release-bundle\
+        \ --qualification-only\nfi\n"
+    - name: Write qualification or approval summary
       timeout-minutes: 5
       shell: bash
+      env:
+        PUBLICATION_ENABLED: ${{ needs.resolve.outputs.publication_enabled }}
       run: "set -Eeuo pipefail\npython - <<'PY'\nimport json\nimport os\nfrom pathlib\
         \ import Path\n\nbundle = Path(\"release-bundle\")\nmanifest = json.loads((bundle\
         \ / \"release-bundle.json\").read_text(encoding=\"utf-8\"))\nplatforms = json.loads(\n\
@@ -830,21 +834,25 @@ jobs:
         ).read_text(encoding=\"utf-8\")\n)\nsigning = json.loads(\n    (bundle / \"\
         evidence/signing.json\").read_text(encoding=\"utf-8\")\n)[\"native\"]\nversions\
         \ = {\"runtime\": manifest[\"runtime_version\"], \"companions\": manifest[\"\
-        companions\"]}\ndestination = \", \".join(manifest[\"approval_summary\"][\"\
-        destinations\"])\nsmoke_by_slot = {\n    item[\"slot\"]: item[\"status\"]\n\
-        \    for item in smoke[\"artifacts\"]\n    if isinstance(item, dict) and item.get(\"\
+        companions\"]}\npublication_enabled = os.environ[\"PUBLICATION_ENABLED\"]\
+        \ == \"true\"\nsmoke_by_slot = {\n    item[\"slot\"]: item[\"status\"]\n \
+        \   for item in smoke[\"artifacts\"]\n    if isinstance(item, dict) and item.get(\"\
         slot\") and item.get(\"status\")\n}\n\nwith open(os.environ[\"GITHUB_STEP_SUMMARY\"\
-        ], \"a\", encoding=\"utf-8\") as summary:\n    summary.write(\"## Actions\
-        \ Runtime release approval\\n\\n\")\n    summary.write(f\"- **Source:** `{manifest['source_sha']}`\\\
+        ], \"a\", encoding=\"utf-8\") as summary:\n    if publication_enabled:\n \
+        \       summary.write(\"## Actions Runtime release approval\\n\\n\")\n   \
+        \     summary.write(\n            f\"- **Destination:** \"\n            f\"\
+        `{', '.join(manifest['approval_summary']['destinations'])}`\\n\"\n       \
+        \ )\n    else:\n        summary.write(\"## Actions Runtime qualification-only\
+        \ dry run\\n\\n\")\n        summary.write(\"- **Publication:** disabled for\
+        \ the legacy 1.3.0 line\\n\")\n    summary.write(f\"- **Source:** `{manifest['source_sha']}`\\\
         n\")\n    summary.write(f\"- **Versions:** `{json.dumps(versions, sort_keys=True)}`\\\
-        n\")\n    summary.write(f\"- **Destination:** `{destination}`\\n\")\n    summary.write(\"\
-        - **Verified platform results:**\\n\")\n    for platform, receipt in sorted(platforms.items()):\n\
-        \        summary.write(\n            f\"  - `{platform}`: `{receipt['status']}`;\
-        \ signing `{signing[platform]}`\\n\"\n        )\n    summary.write(\"- **Exact\
-        \ artifacts and checksums:**\\n\")\n    for artifact in manifest[\"artifacts\"\
-        ]:\n        status = smoke_by_slot.get(artifact[\"slot\"], \"checksum\")\n\
-        \        summary.write(\n            f\"  - `{artifact['basename']}` ({artifact['size']}\
-        \ bytes, smoke `{status}`): \"\n            f\"`sha256:{artifact['sha256']}`\\\
+        n\")\n    summary.write(\"- **Verified platform results:**\\n\")\n    for\
+        \ platform, receipt in sorted(platforms.items()):\n        summary.write(\n\
+        \            f\"  - `{platform}`: `{receipt['status']}`; signing `{signing[platform]}`\\\
+        n\"\n        )\n    summary.write(\"- **Exact artifacts and checksums:**\\\
+        n\")\n    for artifact in manifest[\"artifacts\"]:\n        status = smoke_by_slot.get(artifact[\"\
+        slot\"], \"checksum\")\n        summary.write(\n            f\"  - `{artifact['basename']}`\
+        \ ({artifact['size']} bytes, smoke `{status}`): \"\n            f\"`sha256:{artifact['sha256']}`\\\
         n\"\n        )\nPY\n"
   publish:
     if: needs.resolve.outputs.publication_enabled == 'true'

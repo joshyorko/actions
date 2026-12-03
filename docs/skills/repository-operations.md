@@ -1966,7 +1966,12 @@ same parsed slot; it is not an exact-text filename contract. Linux rows must
 receive no signing secrets and remain unsigned, while macOS/Windows require
 their complete platform credential set and a signed result. Current 1.3.0 is
 qualification-only: it can exercise the full no-publication dry run, but the
-publish job remains skipped until metadata advances beyond 1.3.0. Concurrency
+publish job remains skipped until metadata advances beyond 1.3.0. Every
+`runtime_release.py` controller stage runs through a pinned Python 3.12
+`uv run --no-project --with packaging==25.0` environment; do not rely on
+runner-image packages for wheel filename parsing. The 1.3.0 summary title is
+“qualification-only dry run,” explicitly says publication is disabled, and
+omits publication destinations. Concurrency
 must remain non-cancelling and retries may rerun only failed or missing stages;
 the controller, rather than manual workflow inputs or ad hoc uploads, owns
 canonical inventory, resume state and duplicate/publication rejection.
