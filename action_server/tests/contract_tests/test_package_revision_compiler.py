@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 
@@ -80,8 +81,7 @@ def _generated_action_entries(action_source: bytes | None = None) -> list:
 
 def test_vertical_exact_pin_passes_compiler_and_rejects_published_version():
     helper_path = (
-        REPOSITORY_ROOT
-        / "developer/tests/prepare_internal_child_real_vertical_rcc.py"
+        REPOSITORY_ROOT / "developer/tests/prepare_internal_child_real_vertical_rcc.py"
     )
     spec = importlib.util.spec_from_file_location(
         "vertical_preparation_compiler_test", helper_path
@@ -92,7 +92,11 @@ def test_vertical_exact_pin_passes_compiler_and_rejects_published_version():
     spec.loader.exec_module(helper)
 
     candidate_hash = "0123456789abcdef" + "0" * 48
-    version = helper._source_bound_test_version("1.1.1", candidate_hash)
+    core_project = tomllib.loads(
+        (REPOSITORY_ROOT / "actions/pyproject.toml").read_text()
+    )
+    core_version = core_project["tool"]["poetry"]["version"]
+    version = helper._source_bound_test_version(core_version, candidate_hash)
     manifest = (
         "name: actions340-real-vertical-action\n"
         "description: Actions 340 real child vertical Action\n"
@@ -106,7 +110,7 @@ def test_vertical_exact_pin_passes_compiler_and_rejects_published_version():
 
     helper._validate_action_manifest(manifest, version)
     with pytest.raises(ValueError, match="exactly pin"):
-        helper._validate_action_manifest(manifest, "1.1.1")
+        helper._validate_action_manifest(manifest, core_version)
 
 
 class _FakeCompilerExecutor:

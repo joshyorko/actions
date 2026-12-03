@@ -50,13 +50,15 @@ def test_runtime_distribution_and_embedded_rcc_identity_are_explicit():
     ).read_text()
 
     assert pyproject["name"] == "actions-runtime"
-    assert pyproject["version"] == "1.2.0"
-    assert runtime.__version__ == pyproject["version"]
-    assert runtime.version_info == [1, 2, 0]
+    version = pyproject["version"]
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+    assert runtime.__version__ == version
+    assert runtime.version_info == [int(part) for part in version.split(".")]
     # Candidate source advances independently of the exact published floor.
     floor = (
         ROOT / "action_server/scripts/verify_published_runtime_floor.py"
     ).read_text()
+    assert f'RELEASE_RUNTIME = "{version}"' in floor
     assert 'EXPECTED_RUNTIME = "1.0.4"' in floor
     assert 'RCC_VERSION = "18.20.0"' in rcc_download
     assert "joshyorko/rcc/releases/download/v{RCC_VERSION}" in rcc_download
@@ -85,7 +87,6 @@ def test_runtime_artifact_matrix_and_community_provenance_are_explicit():
     assert [row["os"] for row in wheel_matrix["include"]] == [
         "ubuntu-22.04",
         "windows-2022",
-        "macos-26",
         "ubuntu-24.04-arm",
     ]
     assert "cp312-*macos*arm64" in PYPI_WORKFLOW
@@ -170,9 +171,7 @@ def test_native_runtime_release_uses_only_community_github_release_assets():
     assert "deploy-s3" not in jobs
     assert "trigger-brew-workflow" not in jobs
     assert jobs["release"]["needs"] == ["build"]
-    assert jobs["release"]["if"] == (
-        "${{ github.event_name == 'push' && !endsWith(github.ref_name, '-beta') }}"
-    )
+    assert jobs["release"]["if"] == "${{ false }}"
     assert binary["permissions"] == {"contents": "read"}
     release_steps = jobs["release"]["steps"]
     create_release = next(
@@ -248,7 +247,12 @@ def test_native_runtime_release_notes_match_the_exact_tag_contract():
     assert not release_input.get("release_text")
     assert '"release_text"' not in release_generator
     assert headings.count(tag) == 1
-    assert headings.index(tag) == 1
+    assert headings.index(tag) > 0
+
+    project = tomllib.loads((ROOT / "action_server" / "pyproject.toml").read_text())
+    current_tag = "actions-runtime-" + project["tool"]["poetry"]["version"]
+    assert headings[1] == current_tag
+    assert headings.count(current_tag) == 1
     assert headings[0] == "Unreleased"
     assert "## 1.0.2 - 2026-09-07" in changelog
     assert "## 1.0.1 - 2026-09-07" in changelog

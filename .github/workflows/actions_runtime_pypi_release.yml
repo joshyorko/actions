@@ -184,7 +184,6 @@ jobs:
         os:
         - ubuntu-22.04
         - windows-2022
-        - macos-26
         - ubuntu-24.04-arm
         include:
         - os: ubuntu-22.04
@@ -193,9 +192,6 @@ jobs:
         - os: windows-2022
           python: '3.12'
           name: windows
-        - os: macos-26
-          python: '3.12'
-          name: macos
         - os: ubuntu-24.04-arm
           python: 3.12.15
           name: linux-arm64
@@ -520,6 +516,7 @@ jobs:
       env:
         TWINE_USERNAME: __token__
         TWINE_PASSWORD: ${{ secrets[format('PYPI_TOKEN_{0}', 'ACTIONS_RUNTIME')] }}
+    if: ${{ false }}
 
 
 # Important!!

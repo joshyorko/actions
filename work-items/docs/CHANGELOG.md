@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0rc1 - Unreleased
+## 0.6.0 - Unreleased
 
 - Add opt-in operation recovery, fenced replay, independent result publication and delivery acknowledgments. Reconcile large batches using bounded, resumable pages. The adapter matrix identifies the qualification status of each persistence engine. See the [candidate contract and rollback procedure](recovery.md).
 

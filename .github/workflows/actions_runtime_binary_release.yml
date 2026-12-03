@@ -34,7 +34,6 @@ jobs:
         - ubuntu-22.04
         - ubuntu-24.04-arm
         - windows-2022
-        - macos-26
         include:
         - os: ubuntu-24.04-arm
           python: 3.12.15
@@ -48,10 +47,6 @@ jobs:
           python: '3.12'
           name: windows
           asset_path: action_server/dist/final/action-server.exe
-        - os: macos-26
-          python: '3.12'
-          name: macos
-          asset_path: action_server/dist/final/action-server
     steps:
     - name: Checkout repository and submodules
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -243,7 +238,7 @@ jobs:
         name: action-server-${{ matrix.os }}
         path: action_server/dist/final/
   release:
-    if: ${{ github.event_name == 'push' && !endsWith(github.ref_name, '-beta') }}
+    if: ${{ false }}
     permissions:
       contents: write
     needs:

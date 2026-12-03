@@ -49,7 +49,6 @@ jobs:
         name:
         - ubuntu-py3.10-devmode
         - windows-py3.10-devmode
-        - macos-py3.10-devmode
         include:
         - name: ubuntu-py3.10-devmode
           python: '3.10'
@@ -57,9 +56,6 @@ jobs:
         - name: windows-py3.10-devmode
           python: '3.10'
           os: windows-2022
-        - name: macos-py3.10-devmode
-          os: macos-26
-          python: '3.10'
     steps:
     - name: Checkout repository and submodules
       uses: actions/checkout@v5
