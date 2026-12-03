@@ -143,14 +143,13 @@ def test_guard_measures_actual_architecture_and_os(
         assert version in result.stdout
 
 
-def test_native_manual_scopes_preserve_default_platform_coverage():
+def test_native_manual_scopes_exclude_paused_macos():
     workflow = yaml.safe_load(
         (WORKFLOWS / "frontend-build-unauthenticated.yml").read_text()
     )
-    assert (
-        workflow[True]["workflow_dispatch"]["inputs"]["runner_scope"]["default"]
-        == "all"
-    )
+    scope = workflow[True]["workflow_dispatch"]["inputs"]["runner_scope"]
+    assert scope["default"] == "linux-windows"
+    assert scope["options"] == ["linux-windows", "linux-arm64"]
     assert workflow["jobs"]["build-external"]["name"] == (
         "Build Action Server binary without credentials (${{ matrix.os }})"
     )
@@ -160,10 +159,9 @@ def test_native_manual_scopes_preserve_default_platform_coverage():
     ]
     assert [[row["os"] for row in choice] for choice in choices] == [
         ["ubuntu-24.04-arm"],
-        ["macos-26"],
-        ["ubuntu-22.04", "windows-2022", "macos-26", "ubuntu-24.04-arm"],
+        ["ubuntu-22.04", "windows-2022", "ubuntu-24.04-arm"],
     ]
-    assert "inputs.runner_scope == 'macos-arm64'" in expression
+    assert "macos" not in expression
     assert "inputs.runner_scope == 'linux-arm64'" in expression
 
 
