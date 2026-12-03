@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
+import sys
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
@@ -23,6 +25,7 @@ from actions.server.deployments.source_manifest import SuppliedSourceEntry
 from actions.server.foundry.robot_execution import (
     ADAPTER_VERSION,
     DISCRIMINATOR,
+    ROBOT_PLATFORMS,
     ROBOT_VERSION,
     DirectRobotPreparation,
     RccRobotPreparation,
@@ -161,10 +164,17 @@ def build_robot_package(
     files = {f.path: f.content for f in source.files}
     if request.suite_path not in files:
         raise ValueError("selected suite is absent from retained source")
+    platform_tag = "linux-x86_64"
+    if sys.platform == "linux":
+        platform_tag = "linux-" + platform.machine().lower()
+        if platform_tag not in ROBOT_PLATFORMS:
+            raise ValueError("unsupported Robot host platform")
     if request.runtime_kind == "direct":
         if type(preparation) is not DirectRobotPreparation:
             raise ValueError("direct plan requires direct host preparation")
-        plan: DirectRobotPlan | RccRobotPlan = DirectRobotPlan()
+        plan: DirectRobotPlan | RccRobotPlan = DirectRobotPlan(
+            platform_tag=platform_tag
+        )
     else:
         if type(preparation) is not RccRobotPreparation:
             raise ValueError("RCC plan requires retained host preparation")
@@ -179,6 +189,7 @@ def build_robot_package(
             env.build_identity.specification_digest,
             env.build_identity.artifact_digest,
             env.rcc_version,
+            platform_tag=platform_tag,
         )
     output_schema = _json(
         {

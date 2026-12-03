@@ -1,5 +1,6 @@
 """Pure package evidence only, not authorized registry admission."""
 import json
+import platform
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +16,11 @@ from actions.server.deployments.package_revision_compiler import (
 from actions.server.foundry.robot_execution import (
     DirectRobotPreparation,
     RccRobotPreparation,
+    RobotExecution,
+)
+from actions.server.foundry.robot_package_admission import (
+    assemble_robot_admission,
+    decode_robot_admission,
 )
 from actions.server.foundry.robot_package_builder import (
     DirectRobotPlan,
@@ -66,6 +72,23 @@ def test_deterministic_measured_direct_package():
         verify_robot_package(
             replace(value, source_archive=b"changed"), preparation=prep
         )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux supervision")
+def test_arm64_plan_retains_its_machine_across_hosts(monkeypatch, tmp_path):
+    prep = DirectRobotPreparation(Path(sys.executable))
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    RobotExecution(tmp_path / "private", prep)
+    package = build_robot_package(request(), preparation=prep)
+    assert package.plan.platform_tag == "linux-aarch64"
+    retained = assemble_robot_admission(package, "synthetic")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    assert (
+        decode_robot_admission(retained.manifest_json, retained.source_archive)
+        == retained
+    )
+    with pytest.raises(ValueError, match="differs"):
+        verify_robot_package(package, preparation=prep)
 
 
 @pytest.mark.parametrize(

@@ -53,7 +53,6 @@ PLATFORM_ROWS = (
     "linux-x64",
     "linux-arm64",
     "windows-x64",
-    "macos-arm64",
 )
 
 
@@ -270,7 +269,6 @@ def resolve_plan(root: Path, output: Path | None = None) -> Path:
         {"id": "linux-x64", "os": "Linux", "arch": "x64"},
         {"id": "linux-arm64", "os": "Linux", "arch": "arm64"},
         {"id": "windows-x64", "os": "Windows", "arch": "x64"},
-        {"id": "macos-arm64", "os": "macOS", "arch": "arm64"},
     ]
     wheel_rows: list[dict[str, Any]] = []
     wheel_tags = {
@@ -282,7 +280,6 @@ def resolve_plan(root: Path, output: Path | None = None) -> Path:
         ),
         "linux-arm64": ("manylinux_2_17_aarch64", "manylinux2014_aarch64"),
         "windows-x64": ("win_amd64",),
-        "macos-arm64": ("macosx_12_0_arm64",),
     }
     for platform in platforms:
         platform_id = platform["id"]
@@ -316,7 +313,6 @@ def resolve_plan(root: Path, output: Path | None = None) -> Path:
         "linux-x64": "linux64",
         "linux-arm64": "linuxarm64",
         "windows-x64": "windows64.exe",
-        "macos-arm64": "macos-arm64",
     }
     for platform in platforms:
         platform_id = platform["id"]
@@ -420,7 +416,8 @@ def validate_plan(plan: Mapping[str, Any]) -> None:
     require(isinstance(platforms, list), "missing platform rows")
     platform_ids = [row.get("id") for row in platforms if isinstance(row, dict)]
     require(
-        set(platform_ids) == set(PLATFORM_ROWS) and len(platform_ids) == 4,
+        set(platform_ids) == set(PLATFORM_ROWS)
+        and len(platforms) == len(PLATFORM_ROWS),
         "platform matrix is incomplete",
     )
 
@@ -565,6 +562,21 @@ def nested_source_sha(payload: Mapping[str, Any]) -> str | None:
     return None
 
 
+def validate_native_signing(
+    platform_id: str, status: Any, publication_enabled: bool
+) -> None:
+    if platform_id.startswith("linux-"):
+        require(status == "unsigned", f"Linux native must be unsigned: {platform_id}")
+        return
+    if (
+        platform_id == "windows-x64"
+        and not publication_enabled
+        and status == "unsigned"
+    ):
+        return
+    require(status == "signed", f"native signing missing: {platform_id}")
+
+
 def validate_evidence(plan: Mapping[str, Any], evidence_root: Path) -> dict[str, Any]:
     payloads = evidence_payloads(evidence_root)
     require(payloads, "missing release evidence")
@@ -706,13 +718,9 @@ def validate_evidence(plan: Mapping[str, Any], evidence_root: Path) -> dict[str,
     require(isinstance(signing_native, dict), "signing inventory is invalid")
     for platform in plan["platforms"]:
         platform_id = platform["id"]
-        status = signing_native.get(platform_id)
-        if platform_id.startswith("linux-"):
-            require(
-                status == "unsigned", f"Linux native must be unsigned: {platform_id}"
-            )
-        else:
-            require(status == "signed", f"native signing missing: {platform_id}")
+        validate_native_signing(
+            platform_id, signing_native.get(platform_id), plan["publication"]["enabled"]
+        )
 
     return {
         "producer": producer,
@@ -1028,12 +1036,7 @@ def collect_namespaced_workflow_inputs(
             f"native producer inventory mismatch: {platform_id}",
         )
         signature = native_source.get("signing")
-        if platform_id.startswith("linux-"):
-            require(
-                signature == "unsigned", f"Linux native must be unsigned: {platform_id}"
-            )
-        else:
-            require(signature == "signed", f"native signing missing: {platform_id}")
+        validate_native_signing(platform_id, signature, plan["publication"]["enabled"])
         actual[planned_native] = binary
         native_smoke = _receipt_files(
             artifacts / f"runtime-native-smoke-{platform_id}",
@@ -1074,30 +1077,6 @@ def collect_namespaced_workflow_inputs(
         receipt = _receipt_files(
             artifacts / f"runtime-native-decisions-{platform_id}",
             f"installed Decisions receipt {platform_id}",
-        )
-        native_slot = f"native-{platform_id}"
-        native_path = actual[by_slot[native_slot]["basename"]]
-        require(
-            receipt.get("status") == "PASS",
-            f"installed Decisions failed: {platform_id}",
-        )
-        require(
-            receipt.get("source_sha") == plan["source_sha"],
-            f"installed Decisions source mismatch: {platform_id}",
-        )
-        require(
-            receipt.get("binary_sha256") == sha256(native_path),
-            f"installed Decisions binary mismatch: {platform_id}",
-        )
-        require(
-            tuple(map(str, _receipt_identity(receipt)))
-            == tuple(
-                map(
-                    str,
-                    _receipt_identity(source_records[native_slot]),
-                )
-            ),
-            f"installed Decisions producer run mismatch: {platform_id}",
         )
         decisions_receipts.append(dict(receipt, platform=platform_id))
 
@@ -1198,7 +1177,6 @@ def expected_artifact_rows(plan: Mapping[str, Any]) -> dict[str, dict[str, Any]]
                 ),
                 "linux-arm64": ("manylinux_2_17_aarch64.manylinux2014_aarch64"),
                 "windows-x64": "win_amd64",
-                "macos-arm64": "macosx_12_0_arm64",
             }[platform_id]
             basename = f"actions_runtime-{runtime_version}-cp{python_tag}-cp{python_tag}-{tag_suffix}.whl"
             require(
@@ -1240,7 +1218,6 @@ def expected_artifact_rows(plan: Mapping[str, Any]) -> dict[str, dict[str, Any]]
         "linux-x64": "linux64",
         "linux-arm64": "linuxarm64",
         "windows-x64": "windows64.exe",
-        "macos-arm64": "macos-arm64",
     }
     for platform_id in PLATFORM_ROWS:
         artifact = by_slot[f"native-{platform_id}"]
@@ -1303,6 +1280,15 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
 
     smoke_payload = evidence["smoke"]
 
+    decisions = smoke_payload.get("decisions")
+    machines = {"linux-x64": "x86_64", "linux-arm64": "aarch64"}
+    require(
+        isinstance(decisions, list)
+        and len(decisions) == len(machines)
+        and all(isinstance(row, dict) for row in decisions),
+        "invalid installed Decisions receipt inventory",
+    )
+
     for basename, path in actual.items() | generated.items():
         artifact = by_name[basename]
         if artifact["kind"] == "checksum":
@@ -1341,6 +1327,36 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
             else sha256(path)
         )
         require(digest == actual_digest, f"smoke digest mismatch: {artifact['slot']}")
+
+        if artifact["kind"] == "native" and artifact["platform"] in machines:
+            platform_id = artifact["platform"]
+            rows = [row for row in decisions if row.get("platform") == platform_id]
+            require(
+                len(rows) == 1,
+                f"missing or duplicate installed Decisions receipt: {platform_id}",
+            )
+            row = rows[0]
+            require(
+                row.get("machine") == machines[platform_id]
+                and row.get("source_sha") == source_sha
+                and row.get("binary_sha256") == actual_digest
+                and tuple(map(str, _receipt_identity(row)))
+                == tuple(map(str, _receipt_identity(owner))),
+                f"installed Decisions identity mismatch: {platform_id}",
+            )
+            for phase in (
+                "status",
+                "default_off",
+                "canvas_authoring",
+                "generic_managed_queue",
+                "typed_review_only_receipt",
+                "restart_replay",
+                "malformed_foreign_stale_revoked",
+            ):
+                require(
+                    row.get(phase) == "PASS",
+                    f"installed Decisions failed: {platform_id} {phase}",
+                )
 
     output = output.resolve()
     require(not output.exists(), f"release bundle already exists: {output}")
@@ -2046,9 +2062,8 @@ def confirm_bundle(
         "legacy release line is qualification-only and cannot publish",
     )
     existing_pypi = client_list_files(pypi_client, manifest["runtime_version"])
-    reconcile_pypi(manifest, existing_pypi)
     require(
-        len({item["filename"] for item in existing_pypi}) == 9,
+        not reconcile_pypi(manifest, existing_pypi),
         "confirmed PyPI inventory is incomplete",
     )
     state = client_github_state(github_client, manifest["runtime_version"])

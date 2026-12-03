@@ -49,23 +49,6 @@ jobs:
         ref: ${{ github.sha }}
         fetch-depth: 1
         persist-credentials: false
-    - name: Verify macOS26 ARM runner
-      if: runner.os == 'macOS'
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: 'set -Eeuo pipefail
-
-        test "$RUNNER_ARCH" = ARM64
-
-        test "$(uname -m)" = arm64
-
-        version=$(sw_vers -productVersion)
-
-        [[ "$version" == 26.* ]]
-
-        printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
-
-        '
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
       with:
@@ -120,23 +103,6 @@ jobs:
         ref: ${{ needs.resolve.outputs.source_sha }}
         fetch-depth: 1
         persist-credentials: false
-    - name: Verify macOS26 ARM runner
-      if: runner.os == 'macOS'
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: 'set -Eeuo pipefail
-
-        test "$RUNNER_ARCH" = ARM64
-
-        test "$(uname -m)" = arm64
-
-        version=$(sw_vers -productVersion)
-
-        [[ "$version" == 26.* ]]
-
-        printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
-
-        '
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
       with:
@@ -183,13 +149,40 @@ jobs:
       working-directory: action_server
       run: uv run --no-project --python 3.12 python scripts/write_runtime_build_source.py
         dist
+    - name: Build dry-run companion wheels
+      if: needs.resolve.outputs.publication_enabled == 'false'
+      shell: bash
+      env:
+        BUILD_PYTHON: '3.12'
+      run: 'set -Eeuo pipefail
+
+        run() { uv run --no-project --python "$BUILD_PYTHON" "$@"; }
+
+        (cd actions && run poetry build -f wheel -o ../action_server/candidate-core-wheelhouse)
+
+        (cd actions-http-helper && run poetry build -f wheel -o ../action_server/candidate-helper-wheelhouse)
+
+        (cd work-items && run poetry build -f wheel -o ../action_server/candidate-sdk-wheelhouse)
+
+        cd action_server
+
+        run python scripts/write_candidate_sdk_producer.py candidate-core-wheelhouse
+        --distribution actions-core
+
+        run python scripts/write_candidate_sdk_producer.py candidate-sdk-wheelhouse
+
+        '
     - name: Install and smoke-test the exact sdist
       timeout-minutes: 15
       working-directory: action_server
+      env:
+        PUBLICATION_ENABLED: ${{ needs.resolve.outputs.publication_enabled }}
       run: "set -Eeuo pipefail\nuv venv --python 3.12 \"$RUNNER_TEMP/runtime-sdist-smoke\"\
         \nsdist=$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print -quit)\ntest\
-        \ -n \"$sdist\"\nuv pip install --python \"$RUNNER_TEMP/runtime-sdist-smoke/bin/python\"\
-        \ \"$sdist\"\n(\n  cd \"$RUNNER_TEMP\"\n  \"$RUNNER_TEMP/runtime-sdist-smoke/bin/python\"\
+        \ -n \"$sdist\"\ncompanions=()\nif [[ \"$PUBLICATION_ENABLED\" == false ]];\
+        \ then\n  companions=(candidate-core-wheelhouse/*.whl candidate-helper-wheelhouse/*.whl\
+        \ candidate-sdk-wheelhouse/*.whl)\nfi\nuv pip install --python \"$RUNNER_TEMP/runtime-sdist-smoke/bin/python\"\
+        \ \"$sdist\" \"${companions[@]}\"\n(\n  cd \"$RUNNER_TEMP\"\n  \"$RUNNER_TEMP/runtime-sdist-smoke/bin/python\"\
         \ -m actions.server version\n)\nuv run --no-project --python 3.12 python -\
         \ <<'PY'\nimport hashlib\nimport json\nimport os\nimport re\nimport platform\n\
         import subprocess\nimport tomllib\nfrom pathlib import Path\n\nsdist = next(Path(\"\
@@ -241,7 +234,6 @@ jobs:
         - linux-x64
         - linux-arm64
         - windows-x64
-        - macos-arm64
         include:
         - name: linux-x64
           os: ubuntu-22.04
@@ -251,9 +243,6 @@ jobs:
           python: 3.12.15
         - name: windows-x64
           os: windows-2022
-          python: '3.12'
-        - name: macos-arm64
-          os: macos-26
           python: '3.12'
     steps:
     - name: Checkout exact resolved community commit
@@ -266,23 +255,11 @@ jobs:
         ref: ${{ needs.resolve.outputs.source_sha }}
         fetch-depth: 1
         persist-credentials: false
-    - name: Verify macOS26 ARM runner
-      if: runner.os == 'macOS'
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: 'set -Eeuo pipefail
-
-        test "$RUNNER_ARCH" = ARM64
-
-        test "$(uname -m)" = arm64
-
-        version=$(sw_vers -productVersion)
-
-        [[ "$version" == 26.* ]]
-
-        printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
-
-        '
+    - name: Install the latest version of uv
+      uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
+      with:
+        enable-cache: true
+        version: ${{ matrix.os == 'ubuntu-24.04-arm' && '0.9.26' || '' }}
     - name: Verify native Linux ARM64 runner
       if: matrix.os == 'ubuntu-24.04-arm'
       shell: bash
@@ -300,11 +277,6 @@ jobs:
         test "$(df -Pk "$HOME" | awk ''NR == 2 { print $4 }'')" -ge 20971520
 
         '
-    - name: Install the latest version of uv
-      uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
-      with:
-        enable-cache: true
-        version: ${{ matrix.os == 'ubuntu-24.04-arm' && '0.9.26' || '' }}
     - name: Install Python 3.12
       run: uv python install 3.12
       if: matrix.os != 'ubuntu-24.04-arm'
@@ -326,7 +298,7 @@ jobs:
       working-directory: action_server
     - name: Install Action Server wheel dependencies
       working-directory: action_server
-      run: uv run --no-project --python 3.12 poetry install --no-interaction
+      run: uv run --no-project --python ${{ matrix.python }} poetry install --no-interaction
       env:
         ACTION_SERVER_SKIP_DOWNLOAD_IN_BUILD: 'true'
     - name: Build frontend
@@ -338,19 +310,39 @@ jobs:
       run: uv run --no-project --python ${{ matrix.python }} inv build-oauth2-config
       env: {}
       working-directory: action_server
-    - name: Set macOS deployment target
-      if: ${{ matrix.name == 'macos-arm64' }}
-      run: echo 'MACOSX_DEPLOYMENT_TARGET=12.0' >> "$GITHUB_ENV"
+    - name: Build dry-run companion wheels
+      if: needs.resolve.outputs.publication_enabled == 'false'
+      shell: bash
+      env:
+        BUILD_PYTHON: ${{ matrix.python }}
+      run: 'set -Eeuo pipefail
+
+        run() { uv run --no-project --python "$BUILD_PYTHON" "$@"; }
+
+        (cd actions && run poetry build -f wheel -o ../action_server/candidate-core-wheelhouse)
+
+        (cd actions-http-helper && run poetry build -f wheel -o ../action_server/candidate-helper-wheelhouse)
+
+        (cd work-items && run poetry build -f wheel -o ../action_server/candidate-sdk-wheelhouse)
+
+        cd action_server
+
+        run python scripts/write_candidate_sdk_producer.py candidate-core-wheelhouse
+        --distribution actions-core
+
+        run python scripts/write_candidate_sdk_producer.py candidate-sdk-wheelhouse
+
+        '
     - name: Build and clean-test exact wheels
       timeout-minutes: 55
       working-directory: action_server
-      run: uv run --no-project --python 3.12 python -m cibuildwheel --output-dir wheelhouse
+      run: uv run --no-project --python ${{ matrix.python }} python -m cibuildwheel
+        --output-dir wheelhouse
       env:
         CIBW_SKIP: pp*
         CIBW_BUILD: ${{ matrix.name == 'linux-x64' && 'cp312-*manylinux*x86_64 cp313-*manylinux*x86_64'
           || matrix.name == 'linux-arm64' && 'cp312-*manylinux*aarch64 cp313-*manylinux*aarch64'
-          || matrix.name == 'windows-x64' && 'cp312-*win*amd64 cp313-*win*amd64' ||
-          'cp312-*macos*arm64 cp313-*macos*arm64' }}
+          || 'cp312-*win*amd64 cp313-*win*amd64' }}
         CIBW_BUILD_VERBOSITY: 1
         CIBW_ARCHS_LINUX: ${{ matrix.name == 'linux-arm64' && 'aarch64' || 'auto'
           }}
@@ -358,19 +350,25 @@ jobs:
         CIBW_ENVIRONMENT: ACTIONS_CANDIDATE_SOURCE_SHA=${{ needs.resolve.outputs.source_sha
           }} ACTIONS_EXPECTED_RUNTIME_VERSION=${{ needs.resolve.outputs.runtime_version
           }}
+        CIBW_BEFORE_TEST: ${{ needs.resolve.outputs.publication_enabled == 'false'
+          && 'python {project}/scripts/install_candidate_core.py {project}/candidate-core-wheelhouse
+          {project}/candidate-helper-wheelhouse {project}/candidate-sdk-wheelhouse'
+          || '' }}
         CIBW_TEST_COMMAND: python "{project}/scripts/verify_published_runtime_floor.py"
-          --installed-wheel "{wheel}" --checkout-root "{project}"
+          --installed-wheel "{wheel}" --checkout-root "{project}" ${{ needs.resolve.outputs.publication_enabled
+          == 'false' && '--candidate-sdk-wheelhouse {project}/candidate-sdk-wheelhouse
+          --candidate-core-wheelhouse {project}/candidate-core-wheelhouse' || '' }}
     - name: Record exact wheel smoke receipts
       timeout-minutes: 5
       working-directory: action_server
       shell: bash
       env:
         RELEASE_PLATFORM: ${{ matrix.name }}
-      run: "set -Eeuo pipefail\nuv run --no-project --python 3.12 python - <<'PY'\n\
-        import hashlib\nimport json\nimport os\nimport subprocess\nfrom pathlib import\
-        \ Path\n\nreceipts = []\nfor wheel in sorted(Path(\"wheelhouse\").glob(\"\
-        *.whl\")):\n    tag = \"cp312\" if \"-cp312-cp312-\" in wheel.name else \"\
-        cp313\"\n    receipts.append({\n        \"slot\": f\"wheel-{tag}-{os.environ['RELEASE_PLATFORM']}\"\
+      run: "set -Eeuo pipefail\nuv run --no-project --python ${{ matrix.python }}\
+        \ python - <<'PY'\nimport hashlib\nimport json\nimport os\nimport subprocess\n\
+        from pathlib import Path\n\nreceipts = []\nfor wheel in sorted(Path(\"wheelhouse\"\
+        ).glob(\"*.whl\")):\n    tag = \"cp312\" if \"-cp312-cp312-\" in wheel.name\
+        \ else \"cp313\"\n    receipts.append({\n        \"slot\": f\"wheel-{tag}-{os.environ['RELEASE_PLATFORM']}\"\
         ,\n        \"basename\": wheel.name,\n        \"status\": \"success\",\n \
         \       \"source_sha\": subprocess.check_output([\"git\", \"rev-parse\", \"\
         HEAD\"], text=True).strip(),\n        \"sha256\": hashlib.sha256(wheel.read_bytes()).hexdigest(),\n\
@@ -390,7 +388,7 @@ jobs:
     - name: Bind wheel bytes to producer checkout
       timeout-minutes: 5
       working-directory: action_server
-      run: uv run --no-project --python 3.12 python scripts/write_runtime_build_source.py
+      run: uv run --no-project --python ${{ matrix.python }} python scripts/write_runtime_build_source.py
         wheelhouse
     - name: 'Upload artifact: action_server/runtime-build-source.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -408,13 +406,14 @@ jobs:
       working-directory: action_server
       run: 'set -Eeuo pipefail
 
-        uv run --no-project --python 3.12 poetry run python -c ''from actions.server._download_rcc
-        import download_rcc; download_rcc()''
+        uv run --no-project --python ${{ matrix.python }} poetry run python -c ''from
+        actions.server._download_rcc import download_rcc; download_rcc()''
 
-        uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_wheel.py
-        --rcc-consumers wheelhouse . --published-dependencies
+        uv run --no-project --python ${{ matrix.python }} poetry run python scripts/verify_linux_arm64_wheel.py
+        --rcc-consumers wheelhouse . ${{ needs.resolve.outputs.publication_enabled
+        == ''true'' && ''--published-dependencies'' || '''' }}
 
-        uv run --no-project --python 3.12 poetry run python scripts/verify_linux_arm64_wheel.py
+        uv run --no-project --python ${{ matrix.python }} poetry run python scripts/verify_linux_arm64_wheel.py
         --verify-evidence wheelhouse arm64-wheel-evidence
 
         '
@@ -437,7 +436,6 @@ jobs:
         - linux-x64
         - linux-arm64
         - windows-x64
-        - macos-arm64
         include:
         - name: linux-x64
           os: ubuntu-22.04
@@ -447,9 +445,6 @@ jobs:
           python: 3.12.15
         - name: windows-x64
           os: windows-2022
-          python: '3.12'
-        - name: macos-arm64
-          os: macos-26
           python: '3.12'
     steps:
     - name: Checkout exact resolved community commit
@@ -462,23 +457,11 @@ jobs:
         ref: ${{ needs.resolve.outputs.source_sha }}
         fetch-depth: 1
         persist-credentials: false
-    - name: Verify macOS26 ARM runner
-      if: runner.os == 'macOS'
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: 'set -Eeuo pipefail
-
-        test "$RUNNER_ARCH" = ARM64
-
-        test "$(uname -m)" = arm64
-
-        version=$(sw_vers -productVersion)
-
-        [[ "$version" == 26.* ]]
-
-        printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
-
-        '
+    - name: Install the latest version of uv
+      uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
+      with:
+        enable-cache: true
+        version: ${{ matrix.os == 'ubuntu-24.04-arm' && '0.9.26' || '' }}
     - name: Verify native Linux ARM64 runner
       if: matrix.os == 'ubuntu-24.04-arm'
       shell: bash
@@ -496,11 +479,6 @@ jobs:
         test "$(df -Pk "$HOME" | awk ''NR == 2 { print $4 }'')" -ge 20971520
 
         '
-    - name: Install the latest version of uv
-      uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
-      with:
-        enable-cache: true
-        version: ${{ matrix.os == 'ubuntu-24.04-arm' && '0.9.26' || '' }}
     - name: Install Python 3.12
       run: uv python install 3.12
       if: matrix.os != 'ubuntu-24.04-arm'
@@ -542,18 +520,6 @@ jobs:
         RC_ACTION_SERVER_DO_SELFTEST: 'true'
         GITHUB_EVENT_NAME: ${{ github.event_name }}
         GITHUB_REF_NAME: ${{ needs.resolve.outputs.source_sha }}
-        MACOS_SIGNING_CERT: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_ACTIONS_RUNTIME
-          || '' }}
-        MACOS_SIGNING_CERT_PASSWORD: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_PASSWORD_ACTIONS_RUNTIME
-          || '' }}
-        MACOS_SIGNING_CERT_NAME: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_NAME_ACTIONS_RUNTIME
-          || '' }}
-        APPLEID: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME
-          || '' }}
-        APPLETEAMID: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_TEAM_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME
-          || '' }}
-        APPLEIDPASS: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_PASSWORD_ACTIONS_RUNTIME
-          || '' }}
         VAULT_URL: ${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_URL_ACTIONS_RUNTIME
           || '' }}
         CLIENT_ID: ${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CLIENT_ID_ACTIONS_RUNTIME
@@ -565,23 +531,17 @@ jobs:
         CERTIFICATE_NAME: ${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CERTIFICATE_NAME_ACTIONS_RUNTIME
           || '' }}
         SIGNING_PLATFORM: ${{ matrix.name }}
-      run: "set -Eeuo pipefail\npresent=0\nmissing=0\nsigned=false\ncase \"$SIGNING_PLATFORM\"\
-        \ in\n  linux-x64|linux-arm64)\n    keys=\"\"\n    for key in MACOS_SIGNING_CERT\
-        \ MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID\
-        \ APPLEIDPASS VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET CERTIFICATE_NAME;\
-        \ do\n      test -z \"${!key:-}\" || { echo \"linux rows must never sign\"\
-        \ >&2; exit 1; }\n    done\n    ;;\n  macos-arm64)\n    keys=\"MACOS_SIGNING_CERT\
-        \ MACOS_SIGNING_CERT_PASSWORD MACOS_SIGNING_CERT_NAME APPLEID APPLETEAMID\
-        \ APPLEIDPASS\"\n    ;;\n  windows-x64)\n    keys=\"VAULT_URL CLIENT_ID TENANT_ID\
-        \ CLIENT_SECRET CERTIFICATE_NAME\"\n    ;;\n  *) echo \"unexpected signing\
-        \ platform: $SIGNING_PLATFORM\" >&2; exit 1 ;;\nesac\nfor key in $keys; do\n\
-        \  if [[ -n \"${!key:-}\" ]]; then present=$((present + 1)); else missing=$((missing\
-        \ + 1)); fi\ndone\ncase \"$SIGNING_PLATFORM\" in\n  macos-arm64)\n    if ((\
-        \ missing > 0 )); then echo \"require complete macOS signing credentials\"\
-        \ >&2; exit 1; fi\n    signed=true\n    ;;\n  windows-x64)\n    if (( missing\
-        \ > 0 )); then echo \"require complete Windows signing credentials\" >&2;\
-        \ exit 1; fi\n    signed=true\n    ;;\nesac\necho \"signed=$signed\" >> \"\
-        $GITHUB_OUTPUT\"\n"
+        PUBLICATION_ENABLED: ${{ needs.resolve.outputs.publication_enabled }}
+      run: "set -Eeuo pipefail\nkeys=(VAULT_URL CLIENT_ID TENANT_ID CLIENT_SECRET\
+        \ CERTIFICATE_NAME)\npresent=0\nfor key in \"${keys[@]}\"; do\n  if [[ -n\
+        \ \"${!key:-}\" ]]; then present=$((present + 1)); fi\ndone\nsigned=false\n\
+        case \"$SIGNING_PLATFORM\" in\n  linux-x64|linux-arm64)\n    if (( present\
+        \ )); then echo \"linux rows must never sign\" >&2; exit 1; fi\n    ;;\n \
+        \ windows-x64)\n    if (( present == ${#keys[@]} )); then\n      signed=true\n\
+        \    elif (( present > 0 )) || [[ \"$PUBLICATION_ENABLED\" != false ]]; then\n\
+        \      echo \"require complete Windows signing credentials\" >&2; exit 1\n\
+        \    fi\n    ;;\n  *) echo \"unexpected signing platform: $SIGNING_PLATFORM\"\
+        \ >&2; exit 1 ;;\nesac\necho \"signed=$signed\" >> \"$GITHUB_OUTPUT\"\n"
     - name: Build binary (signed)
       working-directory: action_server
       if: ${{ steps.signing.outputs.signed == 'true' }}
@@ -590,18 +550,6 @@ jobs:
         RC_ACTION_SERVER_DO_SELFTEST: 'true'
         GITHUB_EVENT_NAME: ${{ github.event_name }}
         GITHUB_REF_NAME: ${{ needs.resolve.outputs.source_sha }}
-        MACOS_SIGNING_CERT: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_ACTIONS_RUNTIME
-          || '' }}
-        MACOS_SIGNING_CERT_PASSWORD: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_PASSWORD_ACTIONS_RUNTIME
-          || '' }}
-        MACOS_SIGNING_CERT_NAME: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_SIGNING_CERT_NAME_ACTIONS_RUNTIME
-          || '' }}
-        APPLEID: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME
-          || '' }}
-        APPLETEAMID: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_TEAM_ID_FOR_NOTARIZATION_ACTIONS_RUNTIME
-          || '' }}
-        APPLEIDPASS: ${{ matrix.name == 'macos-arm64' && secrets.MACOS_APP_ID_PASSWORD_ACTIONS_RUNTIME
-          || '' }}
         VAULT_URL: ${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_URL_ACTIONS_RUNTIME
           || '' }}
         CLIENT_ID: ${{ matrix.name == 'windows-x64' && secrets.WIN_SIGN_AZURE_KEY_VAULT_CLIENT_ID_ACTIONS_RUNTIME
@@ -614,10 +562,9 @@ jobs:
           || '' }}
       run: uv run --no-project --python ${{ matrix.python }} poetry run inv build-executable
         --sign --go-wrapper
-    - name: Build binary (unsigned Linux only)
+    - name: Build binary (unsigned)
       working-directory: action_server
-      if: ${{ steps.signing.outputs.signed != 'true' && startsWith(matrix.name, 'linux-')
-        }}
+      if: ${{ steps.signing.outputs.signed == 'false' }}
       env:
         RC_ACTION_SERVER_FORCE_DOWNLOAD_RCC: 'true'
         RC_ACTION_SERVER_DO_SELFTEST: 'true'
@@ -625,16 +572,21 @@ jobs:
         GITHUB_REF_NAME: ${{ needs.resolve.outputs.source_sha }}
       run: uv run --no-project --python ${{ matrix.python }} poetry run inv build-executable
         --go-wrapper
-    - name: Verify final macOS signature
-      if: runner.os == 'macOS'
-      working-directory: action_server
-      run: codesign --verify --strict --verbose=2 dist/final/action-server
     - name: Verify final Windows signature
       if: runner.os == 'Windows'
       working-directory: action_server
       shell: pwsh
-      run: if ((Get-AuthenticodeSignature dist/final/action-server.exe).Status -ne
-        'Valid') { throw 'Invalid Runtime Authenticode signature' }
+      env:
+        SIGNED: ${{ steps.signing.outputs.signed }}
+      run: '$expected = if ($env:SIGNED -eq ''true'') { ''Valid'' } else { ''NotSigned''
+        }
+
+        $status = (Get-AuthenticodeSignature -ErrorAction Stop dist/final/action-server.exe).Status
+
+        if ($status -ne $expected) { throw "Expected Authenticode $expected, got $status"
+        }
+
+        '
     - name: Smoke-test exact native artifact
       timeout-minutes: 10
       working-directory: action_server
@@ -651,15 +603,15 @@ jobs:
         \ \"version\"], text=True).strip()\nif observed != version:\n    raise SystemExit(f\"\
         native Runtime reports {observed!r}, expected {version!r}\")\nplatform = os.environ[\"\
         RELEASE_PLATFORM\"]\nsuffix = {\n    \"linux-x64\": \"linux64\",\n    \"linux-arm64\"\
-        : \"linuxarm64\",\n    \"windows-x64\": \"windows64.exe\",\n    \"macos-arm64\"\
-        : \"macos-arm64\",\n}[platform]\nPath(\"output\").mkdir(exist_ok=True)\nPath(\"\
-        output/native-smoke.json\").write_text(json.dumps({\n    \"artifacts\": [{\n\
-        \        \"slot\": f\"native-{platform}\",\n        \"basename\": f\"actions-runtime-{version}-{suffix}\"\
-        ,\n        \"status\": \"success\",\n        \"source_sha\": subprocess.check_output([\"\
-        git\", \"rev-parse\", \"HEAD\"], text=True).strip(),\n        \"sha256\":\
-        \ hashlib.sha256(binary.read_bytes()).hexdigest(),\n        \"run_id\": os.environ[\"\
-        GITHUB_RUN_ID\"],\n        \"run_attempt\": os.environ[\"GITHUB_RUN_ATTEMPT\"\
-        ],\n    }]\n}, indent=2) + \"\\n\", encoding=\"utf-8\")\nPY\n"
+        : \"linuxarm64\",\n    \"windows-x64\": \"windows64.exe\",\n}[platform]\n\
+        Path(\"output\").mkdir(exist_ok=True)\nPath(\"output/native-smoke.json\").write_text(json.dumps({\n\
+        \    \"artifacts\": [{\n        \"slot\": f\"native-{platform}\",\n      \
+        \  \"basename\": f\"actions-runtime-{version}-{suffix}\",\n        \"status\"\
+        : \"success\",\n        \"source_sha\": subprocess.check_output([\"git\",\
+        \ \"rev-parse\", \"HEAD\"], text=True).strip(),\n        \"sha256\": hashlib.sha256(binary.read_bytes()).hexdigest(),\n\
+        \        \"run_id\": os.environ[\"GITHUB_RUN_ID\"],\n        \"run_attempt\"\
+        : os.environ[\"GITHUB_RUN_ATTEMPT\"],\n    }]\n}, indent=2) + \"\\n\", encoding=\"\
+        utf-8\")\nPY\n"
     - name: Smoke-test exact Linux native artifact
       if: ${{ runner.os == 'Linux' }}
       timeout-minutes: 20
@@ -675,11 +627,11 @@ jobs:
         RELEASE_PLATFORM: ${{ matrix.name }}
         SIGNING_STATUS: ${{ steps.signing.outputs.signed == 'true' && 'signed' ||
           'unsigned' }}
-      run: "set -Eeuo pipefail\nuv run --no-project --python 3.12 python - <<'PY'\n\
-        import hashlib\nimport json\nimport os\nimport platform\nimport re\nimport\
-        \ subprocess\nimport sys\nimport tomllib\nfrom pathlib import Path\nfrom runpy\
-        \ import run_path\n\nroot = Path(\"dist/final\")\nfiles = sorted(path for\
-        \ path in root.rglob(\"*\") if path.is_file() and not path.is_symlink())\n\
+      run: "set -Eeuo pipefail\nuv run --no-project --python ${{ matrix.python }}\
+        \ python - <<'PY'\nimport hashlib\nimport json\nimport os\nimport platform\n\
+        import re\nimport subprocess\nimport sys\nimport tomllib\nfrom pathlib import\
+        \ Path\nfrom runpy import run_path\n\nroot = Path(\"dist/final\")\nfiles =\
+        \ sorted(path for path in root.rglob(\"*\") if path.is_file() and not path.is_symlink())\n\
         if not files:\n    raise SystemExit(\"native artifact directory is empty\"\
         )\npackage = tomllib.loads(Path(\"pyproject.toml\").read_text(encoding=\"\
         utf-8\"))\ndef measured(pattern, command):\n    raw = subprocess.check_output(command,\
@@ -695,14 +647,14 @@ jobs:
         git\", \"rev-parse\", \"HEAD^{tree}\"], text=True).strip(),\n    \"platform\"\
         : os.environ[\"RELEASE_PLATFORM\"],\n    \"toolchain\": {\n        \"python\"\
         : platform.python_version(),\n        \"poetry\": measured(r\"([0-9]+\\.[0-9]+\\\
-        .[0-9]+)\", [sys.executable, \"-m\", \"poetry\", \"--version\"]),\n      \
-        \  \"node\": measured(r\"v([0-9]+\\.[0-9]+\\.[0-9]+)\", [\"node\", \"--version\"\
-        ]),\n        \"go\": measured(r\"go([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)\", [\"\
-        go\", \"version\"]),\n        \"rcc\": rcc_version,\n        \"rcc_sha256\"\
-        : rcc_digest,\n    },\n    \"version\": package[\"tool\"][\"poetry\"][\"version\"\
-        ],\n    \"producer_run_id\": os.environ[\"GITHUB_RUN_ID\"],\n    \"producer_run_attempt\"\
-        : os.environ[\"GITHUB_RUN_ATTEMPT\"],\n    \"signing\": os.environ[\"SIGNING_STATUS\"\
-        ],\n    \"files\": {\n        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()\n\
+        .[0-9]+)\", [\"poetry\", \"--version\"]),\n        \"node\": measured(r\"\
+        v([0-9]+\\.[0-9]+\\.[0-9]+)\", [\"node\", \"--version\"]),\n        \"go\"\
+        : measured(r\"go([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)\", [\"go\", \"version\"]),\n\
+        \        \"rcc\": rcc_version,\n        \"rcc_sha256\": rcc_digest,\n    },\n\
+        \    \"version\": package[\"tool\"][\"poetry\"][\"version\"],\n    \"producer_run_id\"\
+        : os.environ[\"GITHUB_RUN_ID\"],\n    \"producer_run_attempt\": os.environ[\"\
+        GITHUB_RUN_ATTEMPT\"],\n    \"signing\": os.environ[\"SIGNING_STATUS\"],\n\
+        \    \"files\": {\n        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()\n\
         \        for path in files\n    },\n}\nPath(\"output\").mkdir(exist_ok=True)\n\
         Path(\"output/native-build-source.json\").write_text(json.dumps(receipt, indent=2)\
         \ + \"\\n\", encoding=\"utf-8\")\nPY\n"
@@ -756,23 +708,6 @@ jobs:
         ref: ${{ needs.resolve.outputs.source_sha }}
         fetch-depth: 1
         persist-credentials: false
-    - name: Verify macOS26 ARM runner
-      if: runner.os == 'macOS'
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: 'set -Eeuo pipefail
-
-        test "$RUNNER_ARCH" = ARM64
-
-        test "$(uname -m)" = arm64
-
-        version=$(sw_vers -productVersion)
-
-        [[ "$version" == 26.* ]]
-
-        printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
-
-        '
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
       with:
@@ -825,23 +760,6 @@ jobs:
         ref: ${{ needs.resolve.outputs.source_sha }}
         fetch-depth: 1
         persist-credentials: false
-    - name: Verify macOS26 ARM runner
-      if: runner.os == 'macOS'
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: 'set -Eeuo pipefail
-
-        test "$RUNNER_ARCH" = ARM64
-
-        test "$(uname -m)" = arm64
-
-        version=$(sw_vers -productVersion)
-
-        [[ "$version" == 26.* ]]
-
-        printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
-
-        '
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
       with:
@@ -924,23 +842,6 @@ jobs:
         ref: ${{ needs.resolve.outputs.source_sha }}
         fetch-depth: 1
         persist-credentials: false
-    - name: Verify macOS26 ARM runner
-      if: runner.os == 'macOS'
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: 'set -Eeuo pipefail
-
-        test "$RUNNER_ARCH" = ARM64
-
-        test "$(uname -m)" = arm64
-
-        version=$(sw_vers -productVersion)
-
-        [[ "$version" == 26.* ]]
-
-        printf ''macos-26: architecture=%s os_version=%s\n'' "$(uname -m)" "$version"
-
-        '
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
       with:
