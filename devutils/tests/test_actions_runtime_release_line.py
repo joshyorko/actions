@@ -50,13 +50,15 @@ def test_runtime_distribution_and_embedded_rcc_identity_are_explicit():
     ).read_text()
 
     assert pyproject["name"] == "actions-runtime"
-    assert pyproject["version"] == "1.2.0"
-    assert runtime.__version__ == pyproject["version"]
-    assert runtime.version_info == [1, 2, 0]
+    version = pyproject["version"]
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+    assert runtime.__version__ == version
+    assert runtime.version_info == [int(part) for part in version.split(".")]
     # Candidate source advances independently of the exact published floor.
     floor = (
         ROOT / "action_server/scripts/verify_published_runtime_floor.py"
     ).read_text()
+    assert f'RELEASE_RUNTIME = "{version}"' in floor
     assert 'EXPECTED_RUNTIME = "1.0.4"' in floor
     assert 'RCC_VERSION = "18.20.0"' in rcc_download
     assert "joshyorko/rcc/releases/download/v{RCC_VERSION}" in rcc_download
