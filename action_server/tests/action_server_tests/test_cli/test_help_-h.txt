@@ -1,11 +1,11 @@
 usage: action-server [-h]
-                     {start,expose,authorize-local,providers-local,import,download-rcc,new,version,migrate,package,env,cloud,oauth2,devenv,datadir}
+                     {start,expose,authorize-local,providers-local,import,download-rcc,new,templates,version,migrate,package,env,cloud,oauth2,devenv,datadir}
                      ...
 
 Actions Runtime (<version>)
 
 positional arguments:
-  {start,expose,authorize-local,providers-local,import,download-rcc,new,version,migrate,package,env,cloud,oauth2,devenv,datadir}
+  {start,expose,authorize-local,providers-local,import,download-rcc,new,templates,version,migrate,package,env,cloud,oauth2,devenv,datadir}
     start               Starts the Actions Runtime (importing the actions in the current directory by default).
     expose              Inspect and manage an explicitly selected tunnel
     authorize-local     Explicit offline owner-only SQLite grants; never automatic startup authorization
@@ -13,6 +13,7 @@ positional arguments:
     import              Imports an Action Package and exits
     download-rcc        Downloads RCC (by default to the location required by the Actions Runtime)
     new                 Bootstrap new project from template
+    templates           Inspect and explicitly refresh the independently released template catalog
     version             Prints the version and exits
     migrate             Makes a database migration (if needed) and exits
     package             Utilities to manage the action package

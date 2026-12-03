@@ -8209,3 +8209,52 @@ template unchanged. Register copies only after two distinct successful runs
 have retained both the payload and exact original ZIP; preserve every earlier
 registry record and the original preparation/manifest identity. This registry
 update changes no release bytes or default workflow tree.
+
+## Independently released Action Server templates
+
+`action-server new` must remain usable from the Runtime's verified embedded
+starter bundle without downloading RCC or contacting a template host. The
+existing `new list-templates --json` output stays an array of `{name,
+description}` objects. Template catalog operations run before RCC initialization;
+offline project creation still needs prepared worker dependencies for later
+execution.
+
+When changing the root CLI, check `action-server --help` against
+`action_server/tests/action_server_tests/test_cli/test_help_-h.txt`. Both the
+CLI regression and the RCC toolkit's `test_root_help_snapshot_includes_explicit_offline_command`
+use that snapshot. Run the package's `invoke lint` and `invoke typecheck` as
+well, since the format check does not check import order or argparse protocols.
+
+External catalog refresh is explicit and requires both an immutable
+`joshyorko/actions-templates` GitHub Release `catalog.json` URL and a SHA-256
+obtained independently of that download. The digest verifies bytes; it is not a
+signature or publisher identity. Never fetch `latest`, follow redirects outside
+GitHub release asset hosts, or activate a catalog until its producer has a
+repository-owned trusted signature/attestation or operators supply an
+independently trusted digest. Use `action-server templates refresh --catalog-url
+<release-asset-url> --catalog-sha256 <trusted-digest>` to refresh and
+`action-server templates list --json` to inspect catalog origin, release,
+revision, digest, and compatible versions. `action-server new` uses only the
+installed catalog or embedded starters; it never discovers or downloads a
+catalog automatically. Use the verified Runtime/RCC/Core tuple from the
+catalog; exact version requests fail when the archive is absent or incompatible.
+
+The proposed fixture catalog uses schema version 1, a monotonic release
+revision, source commit, repository identity, per-template version and exact
+Runtime/RCC/Core tuple, immutable versioned ZIP URL, byte size, SHA-256, and an
+exact file inventory. It is not the current producer contract: the reviewed
+`actions-templates` PR #1 has an unsigned ID-to-entry map with source/version/
+runtime/rcc/core/files, no archive digest/size/URL or release revision, and no
+published catalog asset. Its two ZIPs are review artifacts. Until the producer
+publishes the agreed fields and trusted provenance, verify only against the
+fixture/mock producer and label live consumption unverified.
+
+Stage a complete catalog and every archive under an immutable digest-named
+generation, verify archive hashes, member inventories, paths, types, case
+collisions, nesting and expansion bounds, then atomically replace one active
+generation pointer while holding the catalog lock. Do not remove prior
+verified generations. A failed or interrupted refresh must leave the active
+generation unchanged, and a damaged active generation falls back to a retained
+verified generation. Keep historical starter IDs available while replacements
+and their compatibility path remain incomplete; do not shrink the embedded
+bundle as part of a review-only catalog handoff.

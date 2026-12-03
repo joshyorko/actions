@@ -7,13 +7,18 @@ from ._protocols import (
     ArgumentsNamespace,
     ArgumentsNamespaceNew,
     ArgumentsNamespaceNewTemplates,
+    ArgumentsNamespaceTemplatesRefresh,
 )
 
 log = logging.getLogger(__name__)
 
 
 def handle_new_project(
-    directory: str = ".", template_name: str = "", force: bool = False
+    directory: str = ".",
+    template_name: str = "",
+    force: bool = False,
+    template_version: str | None = None,
+    offline: bool = False,
 ) -> int:
     """Creates a new project under the specified directory.
 
@@ -27,7 +32,6 @@ def handle_new_project(
 
     from ._new_project_helpers import (
         _ensure_latest_templates,
-        _get_local_templates_metadata,
         _print_templates_list,
         _unpack_template,
     )
@@ -44,7 +48,7 @@ def handle_new_project(
         )
 
     try:
-        metadata = _get_local_templates_metadata()
+        metadata = _available_templates()
 
         if not metadata:
             raise RuntimeError("No verified embedded templates available.")
@@ -90,7 +94,7 @@ def handle_new_project(
                 except ValueError:
                     log.error(bold_red("Invalid input, please enter a number."))
 
-        _unpack_template(template_name, directory)
+        _unpack_template(template_name, directory, template_version, offline, force)
 
         log.info("Project created successfully")
         return 0
@@ -117,13 +121,12 @@ def handle_list_templates(output_json: bool = False) -> int:
     from ._new_project_helpers import (
         ActionTemplate,
         _ensure_latest_templates,
-        _get_local_templates_metadata,
         _print_templates_list,
     )
 
     try:
         _ensure_latest_templates()
-        metadata = _get_local_templates_metadata()
+        metadata = _available_templates()
 
         templates: list[ActionTemplate] = metadata.templates if metadata else []
 
@@ -145,6 +148,80 @@ def handle_list_templates(output_json: bool = False) -> int:
         return 1
 
 
+def _available_templates():
+    from ._new_project_helpers import (
+        ActionTemplate,
+        ActionTemplatesMetadata,
+        _get_local_templates_metadata,
+    )
+
+    metadata = _get_local_templates_metadata()
+    if metadata is None:
+        return None
+    by_name = {template.name: template for template in metadata.templates}
+    try:
+        from ._template_catalog import _read_active_catalog
+
+        active = _read_active_catalog()
+        if active:
+            _, _, entries, _ = active
+            for entry in entries:
+                name = entry["id"]
+                by_name[name] = ActionTemplate(
+                    name=name,
+                    description=f"{name} {entry['version']} (Actions Templates release)",
+                )
+    except (OSError, ValueError):
+        log.warning("Ignoring an invalid cached template catalog")
+    return ActionTemplatesMetadata(hash=metadata.hash, templates=list(by_name.values()))
+
+
+def handle_templates_command(args: ArgumentsNamespace) -> int:
+    import sys
+
+    from actions.server.vendored_deps.termcolors import bold_red
+
+    from ._template_catalog import list_catalog, refresh_catalog
+
+    try:
+        if getattr(args, "templates_command", None) == "refresh":
+            refresh_args = typing.cast(ArgumentsNamespaceTemplatesRefresh, args)
+            receipt = refresh_catalog(
+                refresh_args.catalog_url, refresh_args.catalog_sha256
+            )
+            sys.stdout.write(json.dumps(receipt, sort_keys=True) + "\n")
+            return 0
+        catalog = list_catalog()
+        if getattr(args, "json", False):
+            sys.stdout.write(
+                json.dumps(catalog or {"origin": None, "templates": []}, sort_keys=True)
+                + "\n"
+            )
+        elif not catalog:
+            log.info("No verified external template catalog is installed.")
+        else:
+            log.info(
+                "Verified catalog: %s %s revision %s (%s)",
+                catalog["origin"],
+                catalog["release"],
+                catalog["revision"],
+                catalog["sha256"],
+            )
+            for entry in catalog["templates"]:
+                log.info(
+                    "  %s %s (Runtime %s, RCC %s, Core %s)",
+                    entry["id"],
+                    entry["version"],
+                    entry["runtime"],
+                    entry["rcc"],
+                    entry["core"],
+                )
+        return 0
+    except Exception as error:
+        log.critical(bold_red(f"\nTemplate catalog operation failed: {error}"))
+        return 1
+
+
 def handle_new_command(base_args: ArgumentsNamespace) -> int:
     new_args: ArgumentsNamespaceNew = typing.cast(ArgumentsNamespaceNew, base_args)
 
@@ -156,5 +233,9 @@ def handle_new_command(base_args: ArgumentsNamespace) -> int:
         return handle_list_templates(output_json=list_templates_args.json)
 
     return handle_new_project(
-        directory=new_args.name, template_name=new_args.template, force=new_args.force
+        directory=new_args.name,
+        template_name=new_args.template,
+        force=new_args.force,
+        template_version=getattr(new_args, "template_version", None),
+        offline=getattr(new_args, "offline", False),
     )
