@@ -1948,7 +1948,10 @@ Post-1.3.0 releases use `.github/workflows/runtime-release.yml`, generated from
 and must not be changed into the unified lane. The unified workflow dispatches
 with zero operator inputs and resolves the merged community commit, package
 versions and companion packages through
-`action_server/scripts/runtime_release.py resolve --root . --output release-plan.json`.
+`action_server/scripts/runtime_release.py resolve --root . --output release-plan.json --preflight`.
+For a publishable version, preflight checks companion availability and existing
+registry/release state before allocating build rows. The 1.3.0 qualification
+path skips registry lookups.
 Its matrix builds CPython 3.12/3.13 wheels and native executables for Linux
 x64, Linux ARM64, Windows x64 and macOS ARM64, plus the sdist. Build jobs
 checkout the exact resolved SHA and upload per-platform artifacts; `assemble`

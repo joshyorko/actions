@@ -43,16 +43,10 @@ result = {
     "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
     "toolchain": {
         "python": platform.python_version(),
-        "poetry": version(["poetry", "--version"]),
-        "cibuildwheel": version(["cibuildwheel", "--version"]),
+        "poetry": version([sys.executable, "-m", "poetry", "--version"]),
+        "cibuildwheel": version([sys.executable, "-m", "cibuildwheel", "--version"]),
         "node": version(["node", "--version"]),
-        "rcc": re.search(
-            r'^RCC_VERSION = "([^"]+)"$',
-            (package / "src" / "actions" / "server" / "_download_rcc.py").read_text(
-                encoding="utf-8"
-            ),
-            re.M,
-        ).group(1),
+        "rcc": None,
     },
     "version": tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))[
         "tool"

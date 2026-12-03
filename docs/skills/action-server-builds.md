@@ -31,7 +31,7 @@ a build as signed from configuration alone: use the workflow's signing status
 receipt and native release notes. macOS signing/notarization and Windows
 Azure Key Vault signing follow their respective platform paths.
 
-The post-1.3.0 unified workflow keeps this signing boundary while extending
+The post-1.3.0 unified workflow requires complete signing inputs for macOS and Windows while extending
 the native matrix to Linux x64, Linux ARM64, Windows x64 and macOS ARM64.
 It reuses the existing `inv build-executable --sign --go-wrapper` and unsigned
 `inv build-executable --go-wrapper` paths; it must not add a credential-free
@@ -42,7 +42,7 @@ the assembled bundle before protected publication.
 ## Active vendor boundaries and legacy references
 
 - `action_server/src/actions/server/_download_rcc.py:54` builds the RCC
-  `18.19.12` URL under `joshyorko/rcc/releases`; lines 35 and 67–82 verify the
+  `18.20.0` URL under `joshyorko/rcc/releases`; lines 35 and 67–82 verify the
   pinned asset digest before use. `action_server/tasks.py:502–509` exposes the
   download task and `action-server.spec:26` consumes RCC bundle metadata. This
   is an intentional, maintained build dependency. Safe upgrades change the
@@ -173,8 +173,12 @@ receipt and downloaded filenames must map one-to-one to the plan's wheel slots
 but may retain any valid cibuildwheel tag ordering. Every distribution source
 receipt records measured tool versions; unavailable tools on non-owning rows
 are recorded as `null` rather than failing the row (for example, the sdist job
-does not install cibuildwheel). The wheel admission still requires the actual
-cibuildwheel identity. Smoke and installed native receipts record their
+does not install cibuildwheel). Wheel admission requires cibuildwheel from the build interpreter.
+Distribution receipts leave RCC unset. Every native producer hashes the RCC
+inside its frozen distribution and checks it against the platform's release
+checksum. The native build runs from `action_server/`; the wrapper must report
+the resolved Runtime version, and signed wrappers pass the native platform's
+signature verifier before the receipt is written. Smoke and installed native receipts record their
 producing run and attempt; the controller rejects invented plan-only
 provenance.
 
@@ -201,5 +205,14 @@ the recorded mismatch if the bundle itself fails admission. Runner-not-assigned,
 smoke-failed, and publication-failed states are separate operational outcomes:
 resume only the uncompleted stage or file set. Re-run the failed publication
 job with its original retained bundle after a partial external write; do not
-dispatch a fresh release or rebuild artifacts. A complete matching retry is a
-no-op.
+dispatch a fresh release or rebuild artifacts. The protected job checks the approved manifest SHA-256 before its first
+registry operation. The private draft body binds the inventory of artifact
+and evidence digests, including on a retry from the same source commit.
+The tag and public release require complete readback from both destinations.
+A complete matching retry performs no writes.
+
+A failed producer can rerun in the original workflow run. Keep successful
+rows and replace only the failed job's partial uploads. Each artifact's smoke
+and producer receipts must agree on the actual producing attempt. A later
+assembly attempt can include completed rows from earlier attempts in the same
+run. The plan and assembled bundle keep their original artifact identities.

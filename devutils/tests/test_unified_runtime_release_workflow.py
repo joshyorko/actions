@@ -57,7 +57,7 @@ def test_unified_workflow_has_one_dispatch_and_one_protected_approval():
         "actions": "read",
     }
     assert workflow["concurrency"]["cancel-in-progress"] is False
-    assert "runtime-release-" in workflow["concurrency"]["group"]
+    assert workflow["concurrency"]["group"] == "runtime-release-community"
 
 
 def test_unified_workflow_calls_the_agreed_controller_contract_in_order():
@@ -106,6 +106,19 @@ def test_unified_workflow_calls_the_agreed_controller_contract_in_order():
         "build-native",
     ]
     assert verify_job["needs"] == ["resolve", "assemble"]
+    assert "--preflight" in next(
+        run for run in resolve_steps if "runtime_release.py resolve" in run
+    )
+    assert (
+        verify_job["outputs"]["bundle_digest"]
+        == "${{ steps.verified.outputs.manifest_sha256 }}"
+    )
+    for job, source in ((verify_job, "assemble"), (publish_job, "verify")):
+        expected = "${{ needs." + source + ".outputs.bundle_digest }}"
+        step = next(
+            step for step in job["steps"] if expected in step.get("env", {}).values()
+        )
+        assert "sha256sum --check --strict" in step["run"]
 
 
 def test_unified_workflow_preserves_full_platform_and_python_coverage():
@@ -231,6 +244,32 @@ def test_unified_workflow_rejects_partial_signing_and_retries_missing_state():
     assert "require complete macOS signing credentials" in signing_step["run"]
     assert "require complete Windows signing credentials" in signing_step["run"]
     assert "linux rows must never sign" in signing_step["run"]
+
+
+def test_release_producers_use_the_package_and_prepared_interpreter():
+    jobs = yaml.safe_load(UNIFIED.read_text())["jobs"]
+    native = jobs["build-native"]["steps"]
+    assert any("Get-AuthenticodeSignature" in step.get("run", "") for step in native)
+    assert any("codesign --verify" in step.get("run", "") for step in native)
+    for step in native:
+        if "inv build-executable" in step.get("run", ""):
+            assert step.get("working-directory") == "action_server"
+    for name in (
+        "Smoke-test exact native artifact",
+        "Record exact native producer evidence",
+    ):
+        run = next(step["run"] for step in native if step.get("name") == name)
+        assert "uv run --no-project --python" in run
+    wheels = jobs["build-wheels"]["steps"]
+    arm = next(
+        step
+        for step in wheels
+        if step.get("name") == "Qualify exact ARM64 wheels in an RCC environment"
+    )
+    assert (
+        arm["env"]["ACTIONS_EXPECTED_RUNTIME_VERSION"]
+        == "${{ needs.resolve.outputs.runtime_version }}"
+    )
 
 
 def test_unified_workflow_pins_actions_and_checkouts_and_has_clear_statuses():

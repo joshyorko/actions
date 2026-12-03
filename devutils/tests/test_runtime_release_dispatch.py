@@ -2,7 +2,9 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,7 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def create_checkout(tmp_path):
+def create_checkout(tmp_path, runtime_version="1.4.0"):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     subprocess.run(
@@ -56,7 +58,7 @@ version = "1.4.0"
     for relative, contents in metadata.items():
         path = checkout / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(contents)
+        path.write_text(contents.replace("1.4.0", runtime_version))
     subprocess.run(["git", "add", "."], cwd=checkout, check=True)
     subprocess.run(
         ["git", "commit", "--quiet", "-m", "release metadata"], cwd=checkout, check=True
@@ -253,9 +255,9 @@ def write_downloaded_workflow_artifacts(artifacts_dir, plan):
         )
 
 
-def make_bundle(tmp_path, release=None):
+def make_bundle(tmp_path, release=None, runtime_version="1.4.0"):
     release = release or load_release()
-    checkout = create_checkout(tmp_path)
+    checkout = create_checkout(tmp_path, runtime_version)
     plan_path = tmp_path / "release-plan.json"
     assert release.resolve_plan(checkout, plan_path) == plan_path
     plan = json.loads(plan_path.read_text())
@@ -365,19 +367,18 @@ def test_build_source_receipt_tolerates_unavailable_sdist_tools(tmp_path):
         GITHUB_RUN_ATTEMPT="1",
         PATH=str(Path(os.environ["PATH"].split(os.pathsep)[0])),
     )
-    git = subprocess.run(
-        ["which", "git"], check=True, capture_output=True, text=True
-    ).stdout.strip()
-    env["PATH"] += os.pathsep + str(Path(git).parent)
+    git = shutil.which("git")
+    assert git
+    env["PATH"] = str(Path(git).parent)
     subprocess.run(
-        [os.environ.get("PYTHON", "python"), str(scripts / script.name), "dist"],
+        [sys.executable, str(scripts / script.name), "dist"],
         cwd=package,
         env=env,
         check=True,
     )
     receipt = json.loads((package / "runtime-build-source.json").read_text())
     assert receipt["toolchain"]["cibuildwheel"] is None
-    assert receipt["toolchain"]["rcc"] == "18.20.0"
+    assert receipt["toolchain"]["rcc"] is None
 
 
 def test_resolve_allows_legacy_source_only_as_qualification(tmp_path):
@@ -429,6 +430,31 @@ def test_assemble_accepts_exact_namespaced_workflow_downloads(tmp_path, monkeypa
     }
 
 
+def test_rerun_combines_completed_rows_with_matching_retried_producer(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    release = load_release()
+    plan_path = release.resolve_plan(create_checkout(tmp_path), tmp_path / "plan.json")
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    write_downloaded_workflow_artifacts(artifacts, json.loads(plan_path.read_text()))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    source = artifacts / "runtime-build-source-sdist/runtime-build-source.json"
+    source.write_text(json.dumps(dict(json.loads(source.read_text()), run_attempt="2")))
+    with pytest.raises(release.ReleaseError, match="run"):
+        release.assemble_bundle(plan_path, artifacts, tmp_path / "mixed")
+    smoke = artifacts / "runtime-sdist-smoke/sdist-smoke.json"
+    payload = json.loads(smoke.read_text())
+    payload["artifacts"][0]["run_attempt"] = "2"
+    smoke.write_text(json.dumps(payload))
+    bundle = release.assemble_bundle(plan_path, artifacts, tmp_path / "retry")
+    evidence = json.loads((bundle / "evidence/producer.json").read_text())
+    assert str(evidence["receipts"]["sdist"]["run_attempt"]) == "2"
+    assert str(evidence["receipts"]["wheels-linux-x64"]["run_attempt"]) == "1"
+
+
 def test_assemble_accepts_reordered_manylinux_platform_tags(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
@@ -474,12 +500,7 @@ def test_assemble_accepts_reordered_manylinux_platform_tags(tmp_path, monkeypatc
 
 
 def test_legacy_plan_verifies_locally_without_remote_publication(tmp_path, monkeypatch):
-    release, _, plan, bundle = make_bundle(tmp_path)
-    manifest_path = bundle / release.BUNDLE_NAME
-    manifest = json.loads(manifest_path.read_text())
-    manifest["runtime_version"] = plan["runtime_version"]
-    manifest["publication"] = {"enabled": False, "reason": "legacy-1.3.0"}
-    manifest_path.write_text(json.dumps(manifest))
+    release, _, _, bundle = make_bundle(tmp_path, runtime_version="1.3.0")
     monkeypatch.setattr(
         release,
         "pypi_project_files",
@@ -496,6 +517,12 @@ def test_legacy_plan_verifies_locally_without_remote_publication(tmp_path, monke
         lambda *args: pytest.fail("qualification attempted GitHub access"),
     )
     release.verify_bundle(bundle, qualification_only=True)
+    manifest_path = bundle / release.BUNDLE_NAME
+    manifest = json.loads(manifest_path.read_text())
+    manifest["publication"] = {"enabled": True, "reason": "post-1.3.0"}
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(release.ReleaseError, match="publication mode"):
+        release.publish_bundle(bundle)
 
 
 @pytest.mark.parametrize(
@@ -723,14 +750,22 @@ def test_publish_is_missing_only_idempotent_and_never_overwrites(tmp_path, monke
             github_calls.append(name)
 
         def ensure_tag(self, version, source_sha):
+            assert self.tag_sha is None, "completed retry tried to write the tag"
             self.tag_sha = source_sha
             return source_sha
 
         def publish_release(self, release_id):
+            assert self.release["draft"], "completed retry tried to republish"
             self.release["draft"] = False
 
     pypi = MockPyPI()
     github = MockGitHub()
+    original_upload = pypi.upload
+    pypi.upload = lambda version, paths: original_upload(version, paths[:2])
+    with pytest.raises(release.ReleaseError, match="PyPI inventory is incomplete"):
+        release.publish_bundle(bundle, pypi_client=pypi, github_client=github)
+    assert github.release["draft"] and github.tag_sha is None
+    pypi.upload = original_upload
     release.publish_bundle(bundle, pypi_client=pypi, github_client=github)
     first_pypi = list(pypi_calls)
     first_github = list(github_calls)
@@ -761,7 +796,9 @@ def test_verify_rejects_existing_mismatched_publication(tmp_path, monkeypatch):
         lambda version: {"release": None, "tag_sha": None, "tag_ref": None},
     )
     with pytest.raises(release.ReleaseError):
-        release.verify_bundle(bundle, expect_unpublished=True)
+        release.verify_bundle(
+            bundle, pypi_client=release.PyPIClient(), expect_unpublished=True
+        )
 
 
 def test_verify_requires_every_exact_companion_version(tmp_path, monkeypatch):
@@ -797,6 +834,27 @@ def test_github_missing_ref_does_not_hide_transport_failures(tmp_path, monkeypat
         release.github_api("repos/joshyorko/actions/git/ref/tags/missing", missing=True)
 
 
+def test_preflight_stops_builds_for_missing_companions_or_existing_release(
+    tmp_path, monkeypatch
+):
+    release = load_release()
+    path = release.resolve_plan(create_checkout(tmp_path), tmp_path / "plan.json")
+    plan = json.loads(path.read_text())
+    monkeypatch.setattr(release, "pypi_project_files", lambda project, version: [])
+    with pytest.raises(release.ReleaseError, match="companion"):
+        release.preflight(plan)
+    monkeypatch.setattr(
+        release, "pypi_project_files", lambda project, version: ["file"]
+    )
+    monkeypatch.setattr(
+        release, "github_state", lambda version: {"release": None, "tag_ref": None}
+    )
+    with pytest.raises(release.ReleaseError, match="resume its original release run"):
+        release.preflight(plan)
+    monkeypatch.setattr(release, "pypi_files", lambda version: [])
+    release.preflight(plan)
+
+
 def test_github_state_resolves_annotated_tag_objects(monkeypatch):
     release = load_release()
 
@@ -811,3 +869,22 @@ def test_github_state_resolves_annotated_tag_objects(monkeypatch):
 
     monkeypatch.setattr(release, "github_api", api)
     assert release.github_state("1.4.0")["tag_sha"] == "a" * 40
+
+
+def test_release_draft_identity_depends_on_exact_bundle(tmp_path):
+    release, _, plan, bundle = make_bundle(tmp_path)
+    plan_path = tmp_path / "release-plan.json"
+    artifacts = tmp_path / "artifacts"
+    binary = next(row for row in plan["artifacts"] if row["slot"] == "native-linux-x64")
+    (artifacts / binary["basename"]).write_bytes(b"second build")
+    smoke = artifacts / "evidence/smoke.json"
+    receipts = json.loads(smoke.read_text())
+    next(row for row in receipts["artifacts"] if row["slot"] == binary["slot"])[
+        "sha256"
+    ] = sha256(artifacts / binary["basename"])
+    smoke.write_text(json.dumps(receipts))
+    other = release.assemble_bundle(plan_path, artifacts, tmp_path / "other-bundle")
+    assert (
+        release.load_bundle(bundle)["approval_summary"]["body"]
+        != release.load_bundle(other)["approval_summary"]["body"]
+    )

@@ -2779,14 +2779,21 @@ class ActionServerUnifiedRuntimeRelease(BaseWorkflow):
     name = "Actions Runtime Release"
     target = "runtime-release.yml"
     project_name = "action_server"
-    fail_fast = True
+    fail_fast = False
+
+    def upload_artifact(self, name, path, if_clause=None, pinned=False):
+        step = super().upload_artifact(name, path, if_clause, pinned)
+        step["with"]["if-no-files-found"] = "error"
+        if name not in {"runtime-release-plan", "runtime-release-bundle"}:
+            step["with"]["overwrite"] = "${{ github.run_attempt > 1 }}"
+        return step
 
     def __init__(self):
         super().__init__()
         self.full["permissions"] = {"contents": "read", "actions": "read"}
         self.full["run-name"] = "Release Actions Runtime @ ${{ github.sha }}"
         self.full["concurrency"] = {
-            "group": "runtime-release-${{ github.sha }}",
+            "group": "runtime-release-community",
             "cancel-in-progress": False,
         }
 
@@ -2855,7 +2862,8 @@ test "$GITHUB_REF" = "refs/heads/community"
             {
                 "name": "Resolve merged commit and release versions",
                 "timeout-minutes": 10,
-                "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json",
+                "env": {"GH_TOKEN": "${{ github.token }}"},
+                "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json --preflight",
             },
             {
                 "name": "Pin exact resolved source SHA",
@@ -2863,7 +2871,7 @@ test "$GITHUB_REF" = "refs/heads/community"
                 "timeout-minutes": 5,
                 "shell": "bash",
                 "run": """set -Eeuo pipefail
-python - <<'PY'
+uv run --no-project --python 3.12 python - <<'PY'
 import json
 import os
 import re
@@ -2929,7 +2937,7 @@ PY
             "working-directory": "action_server",
             "run": """set -Eeuo pipefail
 rm -f src/actions/server/bin/rcc*
-poetry build -f sdist
+uv run --no-project --python 3.12 poetry build -f sdist
 """,
             "env": {
                 "CI": True,
@@ -2959,7 +2967,7 @@ uv pip install --python "$RUNNER_TEMP/runtime-sdist-smoke/bin/python" "$sdist"
   cd "$RUNNER_TEMP"
   "$RUNNER_TEMP/runtime-sdist-smoke/bin/python" -m actions.server version
 )
-python - <<'PY'
+uv run --no-project --python 3.12 python - <<'PY'
 import hashlib
 import json
 import os
@@ -3117,7 +3125,7 @@ PY
                 "shell": "bash",
                 "env": {"RELEASE_PLATFORM": "${{ matrix.name }}"},
                 "run": """set -Eeuo pipefail
-python - <<'PY'
+uv run --no-project --python 3.12 python - <<'PY'
 import hashlib
 import json
 import os
@@ -3172,6 +3180,7 @@ PY
         steps.append(
             {
                 "name": "Qualify exact ARM64 wheels in an RCC environment",
+                "env": {"ACTIONS_EXPECTED_RUNTIME_VERSION": "${{ needs.resolve.outputs.runtime_version }}"},
                 "if": "${{ matrix.name == 'linux-arm64' }}",
                 "timeout-minutes": 35,
                 "working-directory": "action_server",
@@ -3255,12 +3264,14 @@ echo "signed=$signed" >> "$GITHUB_OUTPUT"
             },
             {
                 "name": "Build binary (signed)",
+                "working-directory": "action_server",
                 "if": "${{ steps.signing.outputs.signed == 'true' }}",
                 "env": signing_env,
                 "run": f"{run_in_env}poetry run inv build-executable --sign --go-wrapper",
             },
             {
                 "name": "Build binary (unsigned Linux only)",
+                "working-directory": "action_server",
                 "if": "${{ steps.signing.outputs.signed != 'true' && startsWith(matrix.name, 'linux-') }}",
                 "env": common_env,
                 "run": f"{run_in_env}poetry run inv build-executable --go-wrapper",
@@ -3281,7 +3292,6 @@ echo "signed=$signed" >> "$GITHUB_OUTPUT"
                 "name": "Install Action Server native dependencies",
                 "working-directory": "action_server",
                 "run": "uv run --no-project --python 3.12 poetry install --no-interaction",
-                "env": {"ACTION_SERVER_SKIP_DOWNLOAD_IN_BUILD": "true"},
             },
         ]
         build_frontend = self.build_frontend()
@@ -3290,6 +3300,21 @@ echo "signed=$signed" >> "$GITHUB_OUTPUT"
         build_oauth["working-directory"] = "action_server"
         steps.extend([build_frontend, build_oauth])
         steps.extend(self.build_unified_action_server_binary())
+        steps.extend([
+            {
+                "name": "Verify final macOS signature",
+                "if": "runner.os == 'macOS'",
+                "working-directory": "action_server",
+                "run": "codesign --verify --strict --verbose=2 dist/final/action-server",
+            },
+            {
+                "name": "Verify final Windows signature",
+                "if": "runner.os == 'Windows'",
+                "working-directory": "action_server",
+                "shell": "pwsh",
+                "run": "if ((Get-AuthenticodeSignature dist/final/action-server.exe).Status -ne 'Valid') { throw 'Invalid Runtime Authenticode signature' }",
+            },
+        ])
         steps.append(
             {
                 "name": "Smoke-test exact native artifact",
@@ -3301,8 +3326,7 @@ echo "signed=$signed" >> "$GITHUB_OUTPUT"
                     "RELEASE_BINARY": "${{ matrix.name == 'windows-x64' && 'dist/final/action-server.exe' || 'dist/final/action-server' }}",
                 },
                 "run": """set -Eeuo pipefail
-"$RELEASE_BINARY" version
-python - <<'PY'
+uv run --no-project --python 3.12 python - <<'PY'
 import hashlib
 import json
 import os
@@ -3314,6 +3338,9 @@ from pathlib import Path
 
 binary = Path(os.environ["RELEASE_BINARY"])
 version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["tool"]["poetry"]["version"]
+observed = subprocess.check_output([str(binary.resolve()), "version"], text=True).strip()
+if observed != version:
+    raise SystemExit(f"native Runtime reports {observed!r}, expected {version!r}")
 platform = os.environ["RELEASE_PLATFORM"]
 suffix = {
     "linux-x64": "linux64",
@@ -3357,15 +3384,17 @@ PY
                     "SIGNING_STATUS": "${{ steps.signing.outputs.signed == 'true' && 'signed' || 'unsigned' }}",
                 },
                 "run": """set -Eeuo pipefail
-python - <<'PY'
+uv run --no-project --python 3.12 python - <<'PY'
 import hashlib
 import json
 import os
 import platform
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
+from runpy import run_path
 
 root = Path("dist/final")
 files = sorted(path for path in root.rglob("*") if path.is_file() and not path.is_symlink())
@@ -3375,20 +3404,24 @@ package = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
 def measured(pattern, command):
     raw = subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
     return re.search(pattern, raw).group(1)
+rcc_version = run_path("src/actions/server/_download_rcc.py")["RCC_VERSION"]
+rcc_name = "rcc-" + rcc_version + (".exe" if sys.platform == "win32" else "")
+rcc, = Path("dist/action-server").rglob(rcc_name)
+contract = run_path("src/actions/server/_rcc_platform.py")
+contract["verify_rcc"](rcc, rcc_version, contract["rcc_asset_name"](sys.platform, platform.machine()))
+with rcc.open("rb") as stream:
+    rcc_digest = hashlib.file_digest(stream, "sha256").hexdigest()
 receipt = {
     "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     "tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),
     "platform": os.environ["RELEASE_PLATFORM"],
     "toolchain": {
         "python": platform.python_version(),
-        "poetry": measured(r"([0-9]+\\.[0-9]+\\.[0-9]+)", ["poetry", "--version"]),
+        "poetry": measured(r"([0-9]+\\.[0-9]+\\.[0-9]+)", [sys.executable, "-m", "poetry", "--version"]),
         "node": measured(r"v([0-9]+\\.[0-9]+\\.[0-9]+)", ["node", "--version"]),
         "go": measured(r"go([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)", ["go", "version"]),
-        "rcc": re.search(
-            r'^RCC_VERSION = \"([^\"]+)\"$',
-            Path("src/actions/server/_download_rcc.py").read_text(encoding="utf-8"),
-            re.M,
-        ).group(1),
+        "rcc": rcc_version,
+        "rcc_sha256": rcc_digest,
     },
     "version": package["tool"]["poetry"]["version"],
     "producer_run_id": os.environ["GITHUB_RUN_ID"],
@@ -3444,14 +3477,6 @@ PY
             self.resolved_checkout("Checkout release workflow control"),
             *self.setup_python(pinned=True),
             {
-                "name": "Download resolved release plan",
-                "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
-                "with": {
-                    "name": "runtime-release-plan",
-                    "path": "release-plan-download",
-                },
-            },
-            {
                 "name": "Download all producer artifacts",
                 "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
                 "with": {
@@ -3463,12 +3488,16 @@ PY
             {
                 "name": "Stage canonical release plan",
                 "shell": "bash",
-                "run": "cp release-plan-download/release-plan.json release-plan.json",
+                "run": "cp artifacts/runtime-release-plan/release-plan.json release-plan.json",
             },
             {
                 "name": "Assemble canonical release bundle",
+                "id": "assembled",
                 "timeout-minutes": 15,
-                "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py assemble --plan release-plan.json --artifacts artifacts --output release-bundle",
+                "run": """set -Eeuo pipefail
+uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py assemble --plan release-plan.json --artifacts artifacts --output release-bundle
+echo "bundle_digest=$(sha256sum release-bundle/release-bundle.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+""",
             },
             self.upload_artifact(
                 name="runtime-release-bundle",
@@ -3482,14 +3511,6 @@ PY
             self.resolved_checkout("Checkout release workflow control"),
             *self.setup_python(pinned=True),
             {
-                "name": "Download resolved release plan",
-                "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
-                "with": {
-                    "name": "runtime-release-plan",
-                    "path": "release-plan-download",
-                },
-            },
-            {
                 "name": "Download canonical release bundle",
                 "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
                 "with": {
@@ -3498,15 +3519,14 @@ PY
                 },
             },
             {
-                "name": "Stage resolved release plan",
-                "shell": "bash",
-                "run": "cp release-plan-download/release-plan.json release-plan.json",
-            },
-            {
                 "name": "Verify exact unpublished release bundle",
                 "timeout-minutes": 20,
-                "env": {"GH_TOKEN": "${{ github.token }}"},
+                "env": {
+                    "GH_TOKEN": "${{ github.token }}",
+                    "ASSEMBLED_DIGEST": "${{ needs.assemble.outputs.bundle_digest }}",
+                },
                 "run": """set -Eeuo pipefail
+echo "$ASSEMBLED_DIGEST  release-bundle/release-bundle.json" | sha256sum --check --strict
 # Reject missing platform results, smoke failures, mismatched digests/provenance,
 # duplicate assets, partial uploads, and partial signing state before approval.
 if [[ "${{ needs.resolve.outputs.publication_enabled }}" == "true" ]]; then
@@ -3518,13 +3538,14 @@ fi
             },
             {
                 "name": "Write qualification or approval summary",
+                "id": "verified",
                 "timeout-minutes": 5,
                 "shell": "bash",
                 "env": {
                     "PUBLICATION_ENABLED": "${{ needs.resolve.outputs.publication_enabled }}"
                 },
                 "run": """set -Eeuo pipefail
-python - <<'PY'
+uv run --no-project --python 3.12 python - <<'PY'
 import json
 import os
 from pathlib import Path
@@ -3573,6 +3594,7 @@ with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             f"`sha256:{artifact['sha256']}`\\n"
         )
 PY
+echo "manifest_sha256=$(sha256sum release-bundle/release-bundle.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 """,
             },
         ]
@@ -3592,8 +3614,12 @@ PY
             {
                 "name": "Publish exact canonical bundle",
                 "timeout-minutes": 20,
-                "run": "uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0 python action_server/scripts/runtime_release.py publish --bundle release-bundle",
+                "run": """set -Eeuo pipefail
+echo "$APPROVED_MANIFEST_SHA256  release-bundle/release-bundle.json" | sha256sum --check --strict
+uv run --no-project --python 3.12 --with packaging==25.0 --with twine==6.2.0 python action_server/scripts/runtime_release.py publish --bundle release-bundle
+""",
                 "env": {
+                    "APPROVED_MANIFEST_SHA256": "${{ needs.verify.outputs.bundle_digest }}",
                     "PYPI_TOKEN_ACTIONS_RUNTIME": "${{ secrets.PYPI_TOKEN_ACTIONS_RUNTIME }}",
                     "GH_TOKEN": "${{ github.token }}",
                     "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
@@ -3653,6 +3679,7 @@ PY
                 },
                 "assemble": {
                     "timeout-minutes": 30,
+                    "outputs": {"bundle_digest": "${{ steps.assembled.outputs.bundle_digest }}"},
                     "needs": [
                         "resolve",
                         "build-sdist",
@@ -3664,6 +3691,7 @@ PY
                 },
                 "verify": {
                     "timeout-minutes": 30,
+                    "outputs": {"bundle_digest": "${{ steps.verified.outputs.manifest_sha256 }}"},
                     "needs": ["resolve", "assemble"],
                     "runs-on": UBUNTU_VERSION,
                     "steps": self.verify_steps(),
