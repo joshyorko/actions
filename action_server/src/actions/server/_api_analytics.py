@@ -9,8 +9,10 @@ Provides aggregated run statistics including:
 
 import logging
 from dataclasses import dataclass
-from typing import List
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, List
 
+from fastapi import Query
 from fastapi.routing import APIRouter
 
 from actions.server._models import RunStatus, get_db
@@ -27,6 +29,8 @@ class AnalyticsSummary:
     success_rate: float  # Percentage 0-100
     avg_duration_ms: float
     runs_today: int
+    completed_runs: int = 0
+    duration_samples: int = 0
 
 
 @dataclass
@@ -37,6 +41,10 @@ class RunsByDay:
     total: int
     passed: int
     failed: int
+    not_run: int = 0
+    running: int = 0
+    cancelled: int = 0
+    other: int = 0
 
 
 @dataclass
@@ -49,6 +57,7 @@ class RunsByAction:
     passed: int
     failed: int
     avg_duration_ms: float
+    duration_samples: int = 0
 
 
 def _empty_summary() -> AnalyticsSummary:
@@ -63,7 +72,14 @@ def _empty_summary() -> AnalyticsSummary:
 
 def _calculate_summary_metrics(row: tuple) -> AnalyticsSummary:
     """Calculates summary metrics from database row."""
-    total_runs, passed_runs, failed_runs, avg_duration, runs_today = row
+    (
+        total_runs,
+        passed_runs,
+        failed_runs,
+        avg_duration,
+        runs_today,
+        duration_samples,
+    ) = row
 
     # Calculate success rate from completed runs only
     passed_runs = passed_runs or 0
@@ -82,6 +98,8 @@ def _calculate_summary_metrics(row: tuple) -> AnalyticsSummary:
         success_rate=round(success_rate, 1),
         avg_duration_ms=round(avg_duration_ms, 1),
         runs_today=runs_today or 0,
+        completed_runs=completed_runs,
+        duration_samples=duration_samples,
     )
 
 
@@ -101,10 +119,10 @@ def get_analytics_summary() -> AnalyticsSummary:
     db = get_db()
     with db.connect():
         with db.cursor() as cursor:
-            today_expression = (
-                "start_time::timestamp >= CURRENT_DATE"
+            date_expression = (
+                "(start_time::timestamptz AT TIME ZONE 'UTC')::date"
                 if db.backend_name == "postgresql"
-                else "start_time >= date('now', 'start of day')"
+                else "date(start_time)"
             )
             # Get all statistics in a single query for better performance
             db.execute_query(
@@ -120,16 +138,20 @@ def get_analytics_summary() -> AnalyticsSummary:
                         ELSE NULL
                     END) as avg_duration,
                     SUM(CASE
-                        WHEN {today_expression}
+                        WHEN {date_expression} = ?
                         THEN 1
                         ELSE 0
-                    END) as runs_today
+                    END) as runs_today,
+                    COUNT(CASE WHEN run_time IS NOT NULL AND status IN (?, ?) THEN 1 END) as duration_samples
                 FROM run
                 WHERE NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)
-                """.format(today_expression=today_expression),
+                """.format(date_expression=date_expression),
                 [
                     RunStatus.PASSED,
                     RunStatus.FAILED,
+                    RunStatus.PASSED,
+                    RunStatus.FAILED,
+                    datetime.now(timezone.utc).date().isoformat(),
                     RunStatus.PASSED,
                     RunStatus.FAILED,
                 ],
@@ -143,30 +165,27 @@ def get_analytics_summary() -> AnalyticsSummary:
 
 
 @analytics_api_router.get("/runs-by-day", response_model=List[RunsByDay])
-def get_runs_by_day(days: int = 30) -> List[RunsByDay]:
+def get_runs_by_day(days: Annotated[int, Query(ge=1, le=366)] = 30) -> List[RunsByDay]:
     """
     Returns run counts grouped by day.
 
     Args:
-        days: Number of days to look back (default 30)
+        days: Number of UTC calendar days including today (1 through 366).
 
     Returns:
         List of RunsByDay objects sorted by date ascending
     """
+    if not 1 <= days <= 366:
+        raise ValueError("days must be between 1 and 366")
+    today = datetime.now(timezone.utc).date()
+    first_day = today - timedelta(days=days - 1)
     db = get_db()
     with db.connect():
         with db.cursor() as cursor:
             if db.backend_name == "postgresql":
-                date_expression = "start_time::timestamp::date"
-                start_time_expression = "start_time::timestamp"
-                cutoff_expression = "CURRENT_DATE - (? * INTERVAL '1 day')"
-                cutoff_values = [days]
+                date_expression = "(start_time::timestamptz AT TIME ZONE 'UTC')::date"
             else:
                 date_expression = "date(start_time)"
-                start_time_expression = "start_time"
-                cutoff_expression = "date('now', ? || ' days')"
-                cutoff_values = [-days]
-            # Use SQLite date functions for cleaner date handling
             db.execute_query(
                 cursor,
                 """
@@ -174,29 +193,37 @@ def get_runs_by_day(days: int = 30) -> List[RunsByDay]:
                     {date_expression} as run_date,
                     COUNT(*) as total,
                     SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as passed,
-                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as failed
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as failed,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as not_run,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as running,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as cancelled,
+                    SUM(CASE WHEN status NOT IN (0, 1, 2, 3, 4) THEN 1 ELSE 0 END) as other
                 FROM run
-                WHERE {start_time_expression} >= {cutoff_expression}
+                WHERE {date_expression} >= ? AND {date_expression} <= ?
                 AND NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)
                 GROUP BY {date_expression}
                 ORDER BY run_date ASC
                 """.format(
                     date_expression=date_expression,
-                    start_time_expression=start_time_expression,
-                    cutoff_expression=cutoff_expression,
                 ),
-                [RunStatus.PASSED, RunStatus.FAILED, *cutoff_values],
+                [
+                    RunStatus.PASSED,
+                    RunStatus.FAILED,
+                    RunStatus.NOT_RUN,
+                    RunStatus.RUNNING,
+                    RunStatus.CANCELLED,
+                    first_day.isoformat(),
+                    today.isoformat(),
+                ],
             )
 
-            return [
-                RunsByDay(
-                    date=row[0].isoformat() if hasattr(row[0], "isoformat") else row[0],
-                    total=row[1],
-                    passed=row[2] or 0,
-                    failed=row[3] or 0,
-                )
-                for row in cursor.fetchall()
-            ]
+            rows = {str(row[0]): row for row in cursor.fetchall()}
+            result = []
+            for offset in range(days):
+                day = (first_day + timedelta(days=offset)).isoformat()
+                row = rows.get(day)
+                result.append(RunsByDay(day, *(row[1:] if row else (0,) * 7)))
+            return result
 
 
 @analytics_api_router.get("/runs-by-action", response_model=List[RunsByAction])
@@ -224,7 +251,8 @@ def get_runs_by_action() -> List[RunsByAction]:
                         WHEN r.run_time IS NOT NULL AND r.status IN (?, ?)
                         THEN r.run_time
                         ELSE NULL
-                    END) as avg_duration
+                    END) as avg_duration,
+                    COUNT(CASE WHEN r.run_time IS NOT NULL AND r.status IN (?, ?) THEN 1 END) as duration_samples
                 FROM run r
                 JOIN action a ON r.action_id = a.id
                 JOIN action_package ap ON a.action_package_id = ap.id
@@ -233,6 +261,8 @@ def get_runs_by_action() -> List[RunsByAction]:
                 ORDER BY total DESC
                 """,
                 [
+                    RunStatus.PASSED,
+                    RunStatus.FAILED,
                     RunStatus.PASSED,
                     RunStatus.FAILED,
                     RunStatus.PASSED,
@@ -248,6 +278,7 @@ def get_runs_by_action() -> List[RunsByAction]:
                     passed=row[3] or 0,
                     failed=row[4] or 0,
                     avg_duration_ms=round(_seconds_to_milliseconds(row[5]), 1),
+                    duration_samples=row[6],
                 )
                 for row in cursor.fetchall()
             ]

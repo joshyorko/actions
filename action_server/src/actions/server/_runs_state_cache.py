@@ -10,6 +10,7 @@ import typing
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Dict, Literal, Optional
 
 if typing.TYPE_CHECKING:
@@ -95,7 +96,16 @@ class RunsState:
             return db.select(Run, query, values)
 
     def get_current_run_summaries(
-        self, offset: int = 0, limit: int = 200, run_type: Optional[str] = None
+        self,
+        offset: int = 0,
+        limit: int = 200,
+        run_type: Optional[str] = None,
+        *,
+        search: Optional[str] = None,
+        day: Optional[date] = None,
+        status: Optional[str] = None,
+        action: Optional[str] = None,
+        package: Optional[str] = None,
     ) -> list["RunSummaryRecord"]:
         from ._database import Database
         from ._models import RunSummaryRecord
@@ -106,16 +116,81 @@ class RunsState:
         db: Database = self._db
 
         with db.connect():
+            if not any((search, day, status)) and action is None and package is None:
+                query = (
+                    "SELECT id, status, action_id, start_time, run_time, numbered_id, "
+                    "run_type, robot_package_path, robot_task_name FROM run "
+                    "WHERE NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)"
+                )
+                values: list[Any] = []
+                if run_type:
+                    query += " AND run_type = ?"
+                    values.append(run_type)
+                query += " ORDER BY numbered_id DESC LIMIT ? OFFSET ?"
+                values.extend((limit, offset))
+                return db.select(RunSummaryRecord, query, values)
             query = (
-                "SELECT id, status, action_id, start_time, run_time, numbered_id, "
-                "run_type, robot_package_path, robot_task_name FROM run "
-                "WHERE NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)"
+                "SELECT r.id, r.status, r.action_id, r.start_time, r.run_time, "
+                "r.numbered_id, r.run_type, r.robot_package_path, r.robot_task_name FROM run r "
+                "LEFT JOIN action a ON a.id=r.action_id "
+                "LEFT JOIN action_package p ON p.id=a.action_package_id "
+                "WHERE NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=r.id)"
             )
-            values: list[Any] = []
+            values = []
             if run_type:
-                query += " AND run_type = ?"
+                query += " AND r.run_type = ?"
                 values.append(run_type)
-            query += " ORDER BY numbered_id DESC LIMIT ? OFFSET ?"
+            if search and search.strip():
+                term = (
+                    search.strip()
+                    .lower()
+                    .replace("!", "!!")
+                    .replace("%", "!%")
+                    .replace("_", "!_")
+                )
+                columns = (
+                    "r.id",
+                    "r.action_id",
+                    "r.robot_task_name",
+                    "r.robot_package_path",
+                    "a.name",
+                    "p.name",
+                )
+                query += (
+                    " AND ("
+                    + " OR ".join(
+                        f"LOWER(COALESCE({column}, '')) LIKE ? ESCAPE '!'"
+                        for column in columns
+                    )
+                    + ")"
+                )
+                values.extend([f"%{term}%"] * 6)
+            if day:
+                expression = (
+                    "(r.start_time::timestamptz AT TIME ZONE 'UTC')::date"
+                    if db.backend_name == "postgresql"
+                    else "date(r.start_time)"
+                )
+                query += f" AND {expression} = ?"
+                values.append(day.isoformat())
+            if status:
+                query += " AND r.status = ?"
+                values.append(
+                    {
+                        "not_run": 0,
+                        "running": 1,
+                        "passed": 2,
+                        "failed": 3,
+                        "cancelled": 4,
+                    }[status]
+                )
+            if action is not None:
+                query += " AND a.name = ?"
+                values.append(action)
+            if package is not None:
+                query += " AND p.name = ?"
+                values.append(package)
+            query += " ORDER BY r.numbered_id DESC LIMIT ? OFFSET ?"
             values.extend((limit, offset))
             return db.select(RunSummaryRecord, query, values)
 

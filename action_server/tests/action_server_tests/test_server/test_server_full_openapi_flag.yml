@@ -84,6 +84,14 @@ components:
         avg_duration_ms:
           title: Avg Duration Ms
           type: number
+        completed_runs:
+          default: 0
+          title: Completed Runs
+          type: integer
+        duration_samples:
+          default: 0
+          title: Duration Samples
+          type: integer
         runs_today:
           title: Runs Today
           type: integer
@@ -887,6 +895,10 @@ components:
         avg_duration_ms:
           title: Avg Duration Ms
           type: number
+        duration_samples:
+          default: 0
+          title: Duration Samples
+          type: integer
         failed:
           title: Failed
           type: integer
@@ -911,14 +923,30 @@ components:
     RunsByDay:
       description: Run counts grouped by date.
       properties:
+        cancelled:
+          default: 0
+          title: Cancelled
+          type: integer
         date:
           title: Date
           type: string
         failed:
           title: Failed
           type: integer
+        not_run:
+          default: 0
+          title: Not Run
+          type: integer
+        other:
+          default: 0
+          title: Other
+          type: integer
         passed:
           title: Passed
+          type: integer
+        running:
+          default: 0
+          title: Running
           type: integer
         total:
           title: Total
@@ -2017,8 +2045,8 @@ paths:
   /api/analytics/runs-by-day:
     get:
       description: "Returns run counts grouped by day.\n\nArgs:\n    days: Number\
-        \ of days to look back (default 30)\n\nReturns:\n    List of RunsByDay objects\
-        \ sorted by date ascending"
+        \ of UTC calendar days including today (1 through 366).\n\nReturns:\n    List\
+        \ of RunsByDay objects sorted by date ascending"
       operationId: get_runs_by_day_api_analytics_runs_by_day_get
       parameters:
       - in: query
@@ -2026,6 +2054,8 @@ paths:
         required: false
         schema:
           default: 30
+          maximum: 366
+          minimum: 1
           title: Days
           type: integer
       responses:
@@ -2369,6 +2399,56 @@ paths:
           minimum: 0
           title: Offset
           type: integer
+      - in: query
+        name: search
+        required: false
+        schema:
+          anyOf:
+          - maxLength: 200
+            type: string
+          - type: 'null'
+          title: Search
+      - in: query
+        name: day
+        required: false
+        schema:
+          anyOf:
+          - format: date
+            type: string
+          - type: 'null'
+          title: Day
+      - in: query
+        name: status
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - not_run
+            - running
+            - passed
+            - failed
+            - cancelled
+            type: string
+          - type: 'null'
+          title: Status
+      - in: query
+        name: action
+        required: false
+        schema:
+          anyOf:
+          - maxLength: 200
+            type: string
+          - type: 'null'
+          title: Action
+      - in: query
+        name: package
+        required: false
+        schema:
+          anyOf:
+          - maxLength: 200
+            type: string
+          - type: 'null'
+          title: Package
       responses:
         '200':
           content:
@@ -2545,6 +2625,30 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
       summary: Cancel Run
+  /api/runs/{run_id}/console:
+    get:
+      description: Return a bounded tail snapshot of the Runtime console artifact.
+      operationId: get_run_console_api_runs__run_id__console_get
+      parameters:
+      - in: path
+        name: run_id
+        required: true
+        schema:
+          title: ID for run
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Get Run Console
   /api/runs/{run_id}/fields:
     get:
       operationId: show_run_fields_api_runs__run_id__fields_get

@@ -48,6 +48,14 @@ behavior on Windows.
   Assert that terminal notifications carry a changes mapping before checking
   its elapsed time. Use a real waiting task and probe unrelated HTTP traffic
   during execution for responsiveness evidence.
+- Analytics daily buckets include today and zero-fill 1–366 UTC calendar
+  dates. Apply search and UTC day/status filters before the page limit.
+  Offset pagination can shift while Runs change. Unknown statuses cannot
+  drill down through the bounded model. Success rate counts passed and failed Runs. Duration averages exclude
+  missing durations. Verify with `test_api_analytics.py` on each backend.
+- `/api/runs/{run_id}/console` returns a UTF-8 snapshot of the last 256 KiB
+  of source bytes with a truncation flag. Refresh to see later output.
+  Unstructured text does not establish severity.
 
 ## Pinned RCC on a newer workstation
 

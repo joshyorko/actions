@@ -1,6 +1,7 @@
 import logging
 import os
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Dict, List, Literal, Optional, Sequence
 
@@ -33,11 +34,19 @@ def list_runs(
 
 @run_api_router.get("/summary", response_model=List[RunListItemModel])
 def list_run_summaries(
-    run_type: Optional[str] = fastapi.Query(
-        default=None, description="Filter by run type (e.g., 'action', 'robot')"
-    ),
-    limit: int = fastapi.Query(default=200, ge=1, le=200),
-    offset: int = fastapi.Query(default=0, ge=0),
+    run_type: Annotated[
+        Optional[str],
+        fastapi.Query(description="Filter by run type (e.g., 'action', 'robot')"),
+    ] = None,
+    limit: Annotated[int, fastapi.Query(ge=1, le=200)] = 200,
+    offset: Annotated[int, fastapi.Query(ge=0)] = 0,
+    search: Annotated[Optional[str], fastapi.Query(max_length=200)] = None,
+    day: Optional[date] = None,
+    status: Optional[
+        Literal["not_run", "running", "passed", "failed", "cancelled"]
+    ] = None,
+    action: Annotated[Optional[str], fastapi.Query(max_length=200)] = None,
+    package: Annotated[Optional[str], fastapi.Query(max_length=200)] = None,
 ):
     from ._models import RUN_LIST_MAX_ITEMS, RUN_SUMMARY_UNAVAILABLE_MESSAGE
     from ._runs_state_cache import get_global_runs_state
@@ -46,7 +55,14 @@ def list_run_summaries(
     with global_runs_state.semaphore:
         try:
             runs = global_runs_state.get_current_run_summaries(
-                offset=offset, limit=min(limit, RUN_LIST_MAX_ITEMS), run_type=run_type
+                offset,
+                min(limit, RUN_LIST_MAX_ITEMS),
+                run_type,
+                search=search,
+                day=day,
+                status=status,
+                action=action,
+                package=package,
             )
             return [RunListItemModel.from_run(run) for run in runs]
         except (TypeError, ValueError):
@@ -451,6 +467,31 @@ def get_run_artifact_text(
             continue
 
     return ret
+
+
+@run_api_router.get("/{run_id}/console")
+def get_run_console(run_id: str = fastapi.Path(title="ID for run")):
+    """Return a bounded tail snapshot of the Runtime console artifact."""
+    from fastapi import HTTPException
+
+    from ._artifact_storage import ArtifactStorageNotFoundError, get_artifact_storage
+
+    run = get_run_by_id(run_id)
+    try:
+        path = get_artifact_storage().read_path(
+            run.relative_artifacts_dir, "__action_server_output.txt"
+        )
+        with path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            limit = 256 * 1024
+            stream.seek(max(0, size - limit))
+            content = stream.read(limit)
+    except (ArtifactStorageNotFoundError, FileNotFoundError):
+        raise HTTPException(
+            status_code=404, detail="Console output unavailable"
+        ) from None
+    return {"text": content.decode("utf-8", "replace"), "truncated": size > limit}
 
 
 @run_api_router.get("/{run_id}/artifacts/binary-content", response_class=FileResponse)
