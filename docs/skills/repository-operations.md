@@ -51,6 +51,8 @@ behavior on Windows.
   during execution for responsiveness evidence.
 - Analytics daily buckets include today and zero-fill 1–366 UTC calendar
   dates. Apply search and UTC day/status filters before the page limit.
+  A scope containing only pinned Runs must still return the full calendar
+  with zero counts in every status bucket and no action identities.
   Offset pagination can shift while Runs change. Unknown statuses cannot
   drill down through the bounded model. Success rate counts passed and failed Runs. Duration averages exclude
   missing durations. Verify with `test_api_analytics.py` on each backend.
