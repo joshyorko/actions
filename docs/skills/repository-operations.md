@@ -8463,3 +8463,12 @@ Test Core and Work Items independently with a same-version public wheel
 substituted for the local candidate and with a mismatched digest at the
 correct local URI. Version equality cannot prove build identity. Retain
 the resolver report and verify each URL and digest before installed probes.
+
+### Overview and inspection acceptance
+
+Overview counts cover the loaded summaries. A status link opens filtered
+history over accessible Runs. Exercise each link through the product fixture,
+including the summary filter allowlist and pagination. Logs and Artifacts
+should request the four-field header on entry. Only explicit inspection
+on Logs should request complete inputs and results. Check the metadata,
+console and detail requests independently in Chromium.

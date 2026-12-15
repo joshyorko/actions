@@ -108,6 +108,24 @@ export const listRuntimeRuns = (
   return requestJson<RunSummary[]>(`/api/runs/summary?${query}`, { signal });
 };
 
+type RunMetadata = { id: string; numbered_id: number; status: RunSummary["status"]; start_time: string };
+
+export const getRunMetadata = async (runId: string, signal?: AbortSignal): Promise<RunMetadata> => {
+  const query = new URLSearchParams();
+  for (const field of ['id', 'numbered_id', 'status', 'start_time']) query.append('fields', field);
+  const data = await requestJson<unknown>(
+    `/api/runs/${encodeURIComponent(runId)}/fields?${query}`,
+    { signal },
+  );
+  if (!data || typeof data !== 'object' || !('id' in data) || data.id !== runId ||
+      !('numbered_id' in data) || typeof data.numbered_id !== 'number' ||
+      !('status' in data) || typeof data.status !== 'number' ||
+      !('start_time' in data) || typeof data.start_time !== 'string') {
+    throw new RuntimeApiError(0, 'Runtime returned invalid or incomplete run metadata.');
+  }
+  return data as RunMetadata;
+};
+
 export const getRuntimeRun = (runId: string, signal?: AbortSignal) =>
   requestJson<Run>(`/api/runs/${encodeURIComponent(runId)}`, { signal });
 

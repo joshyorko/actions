@@ -2,6 +2,14 @@ import { Link } from "react-router-dom";
 import { useActionServerContext } from "@/shared/context/actionServerContext";
 import { RunStatus } from "@/shared/types";
 
+const statusLabels: Record<RunStatus, string> = {
+  [RunStatus.NOT_RUN]: "Not run",
+  [RunStatus.RUNNING]: "Running",
+  [RunStatus.PASSED]: "Passed",
+  [RunStatus.FAILED]: "Failed",
+  [RunStatus.CANCELLED]: "Cancelled",
+};
+
 export const OverviewPage = () => {
   const { loadedActions, loadedRuns, loadedServerConfig } =
     useActionServerContext();
@@ -14,8 +22,10 @@ export const OverviewPage = () => {
     loadedRuns.isPending ||
     loadedServerConfig.isPending;
   const runs = loadedRuns.data ?? [];
-  const running = runs.filter((run) => run.status === RunStatus.RUNNING).length;
-  const failed = runs.filter((run) => run.status === RunStatus.FAILED).length;
+  const counts = new Map<RunStatus, number>();
+  for (const run of runs) {
+    counts.set(run.status, (counts.get(run.status) ?? 0) + 1);
+  }
 
   if (unavailable) {
     return (
@@ -73,8 +83,8 @@ export const OverviewPage = () => {
           Overview
         </h1>
         <p className="mt-3 max-w-2xl text-muted-foreground">
-          See what is available in this Runtime and get to the work that
-          matters.
+          Check recent activity and open Run History to inspect an individual
+          run.
         </p>
       </header>
       {loading ? (
@@ -82,10 +92,88 @@ export const OverviewPage = () => {
           Loading Runtime data…
         </p>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-6">
+          {runs.length > 0 && (
+            <section aria-labelledby="status-heading">
+              <h2 id="status-heading" className="text-xl font-semibold">
+                Run status
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Counts cover the {runs.length} loaded runs. Open a status to
+                search all accessible history.
+              </p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                {(
+                  [
+                    RunStatus.RUNNING,
+                    RunStatus.FAILED,
+                    RunStatus.NOT_RUN,
+                  ] as const
+                ).map((status) => (
+                  <Link
+                    key={status}
+                    to={`/runs?status=${RunStatus[status].toLowerCase()}`}
+                    className="flex items-center justify-between rounded-xl border border-border px-4 py-3 focus-ring hover:bg-muted/50"
+                  >
+                    <span>{statusLabels[status]}</span>
+                    <span className="text-2xl font-semibold tabular-nums">
+                      {counts.get(status) ?? 0}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
+          <section aria-labelledby="activity-heading">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="activity-heading" className="text-xl font-semibold">
+                Recent activity
+              </h2>
+              <Link className="text-sm underline focus-ring" to="/runs">
+                Run History
+              </Link>
+            </div>
+            {!runs.length ? (
+              <p className="mt-2 text-muted-foreground">
+                No runs in the loaded history
+              </p>
+            ) : (
+              <ol className="mt-2 divide-y divide-border">
+                {runs.slice(0, 5).map((run) => {
+                  const date = new Date(run.start_time);
+                  return (
+                    <li key={run.id}>
+                      <Link
+                        className="grid gap-1 rounded-md py-3 focus-ring hover:bg-muted/50 sm:grid-cols-[1fr_auto] sm:gap-x-4"
+                        to={`/logs/${encodeURIComponent(run.id)}`}
+                      >
+                        <span className="break-words font-medium">
+                          Run #{run.numbered_id} ·{" "}
+                          {run.run_type === "robot"
+                            ? run.robot_task_name || "Robot"
+                            : run.action_name || "Action"}
+                        </span>
+                        <span>{statusLabels[run.status] ?? "Unknown"}</span>
+                        <span className="text-sm text-muted-foreground">
+                          Created{" "}
+                          {Number.isNaN(date.valueOf()) ? (
+                            "time unavailable"
+                          ) : (
+                            <time dateTime={date.toISOString()}>
+                              {date.toLocaleString()}
+                            </time>
+                          )}
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </section>
           <Link
             to="/actions"
-            className="rounded-xl border border-border p-5 transition-colors hover:bg-muted/50 focus-ring"
+            className="block rounded-xl border border-border p-5 transition-colors hover:bg-muted/50 focus-ring"
           >
             <h2 className="font-medium">Actions</h2>
             <p className="mt-2 text-2xl font-semibold">
@@ -95,18 +183,6 @@ export const OverviewPage = () => {
               {loadedActions.data?.length
                 ? "Available action packages"
                 : "No actions available"}
-            </p>
-          </Link>
-          <Link
-            to="/runs"
-            className="rounded-xl border border-border p-5 transition-colors hover:bg-muted/50 focus-ring"
-          >
-            <h2 className="font-medium">Runs</h2>
-            <p className="mt-2 text-2xl font-semibold">
-              {runs.length}
-            </p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {runs.length ? `Recent runs loaded. ${running} running and ${failed} failed in this sample.` : "No runs in the loaded history"}
             </p>
           </Link>
         </div>

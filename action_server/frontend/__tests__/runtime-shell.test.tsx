@@ -60,7 +60,7 @@ beforeEach(() => {
     }
     if (path.startsWith("/api/runs/")) {
       return new Response(
-        JSON.stringify({ detail: `Unknown run id: ${path.split("/").at(-1)}` }),
+        JSON.stringify({ detail: `Unknown run id: ${path.split("/api/runs/")[1].split("/")[0]}` }),
         { status: 404 },
       );
     }
@@ -210,7 +210,7 @@ describe("Actions Runtime shell", () => {
     ["/actions", /No actions available yet/],
     ["/runs", /No runs recorded yet/],
     ["/logs/run-1", /Unknown run id: run-1/],
-    ["/artifacts/run-1", /could not be found/],
+    ["/artifacts/run-1", /Unknown run id: run-1/],
   ])("preserves supported deep link %s", async (path, content) => {
     renderRuntimeAt(path);
 
@@ -234,6 +234,13 @@ describe("Actions Runtime shell", () => {
     };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
+      if (path.includes("/api/runs/run-detail/fields?")) {
+        const { id, numbered_id, status, start_time } = detail;
+        return Response.json({ id, numbered_id, status, start_time });
+      }
+      if (path.endsWith("/api/runs/run-detail/console")) {
+        return Response.json({ text: "", truncated: false });
+      }
       if (path.endsWith("/api/runs/run-detail")) {
         return new Response(JSON.stringify(detail), { status: 200 });
       }
@@ -253,8 +260,8 @@ describe("Actions Runtime shell", () => {
 
     await waitFor(() => expect(screen.getByText("Run #7")).toBeInTheDocument());
     await user.click(screen.getByText("Show run inputs and result"));
-    expect(screen.getByText(/input-detail-secret/)).toBeInTheDocument();
-    expect(screen.getByText(/result-detail-secret/)).toBeInTheDocument();
+    expect(await screen.findByText(/input-detail-secret/)).toBeInTheDocument();
+    expect(await screen.findByText(/result-detail-secret/)).toBeInTheDocument();
   });
 
   it("loads run history from the bounded summary endpoint", async () => {

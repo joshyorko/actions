@@ -286,37 +286,31 @@ const dispatchRequest = (req, res) => {
       version: "fixture-v1",
       mtime_uuid: "fixture-v1",
     });
-  if (
-    req.method === "GET" &&
-    url.pathname === "/api/runs/summary" &&
-    [...url.searchParams.keys()].every(
-      (key) => key === "limit" || key === "offset" || key === "run_type",
-    ) &&
-    url.searchParams.getAll("limit").length === 1 &&
-    Number(url.searchParams.get("limit")) >= 1 &&
-    Number(url.searchParams.get("limit")) <= 200 &&
-    url.searchParams.getAll("offset").length <= 1 &&
-    Number(url.searchParams.get("offset") ?? "0") >= 0 &&
-    url.searchParams.getAll("run_type").length <= 1 &&
-    state === "loading"
-  )
-    return delayed(req, res, runSummaries);
-  if (
-    req.method === "GET" &&
-    url.pathname === "/api/runs/summary" &&
-    [...url.searchParams.keys()].every(
-      (key) => key === "limit" || key === "offset" || key === "run_type",
-    ) &&
-    url.searchParams.getAll("limit").length === 1 &&
-    Number(url.searchParams.get("limit")) >= 1 &&
-    Number(url.searchParams.get("limit")) <= 200 &&
-    url.searchParams.getAll("offset").length <= 1 &&
-    Number(url.searchParams.get("offset") ?? "0") >= 0 &&
-    url.searchParams.getAll("run_type").length <= 1
-  )
+  if (req.method === "GET" && url.pathname === "/api/runs/summary") {
+    const params = url.searchParams;
+    const limit = Number(params.get("limit"));
+    const offset = Number(params.get("offset") ?? "0");
+    const type = params.get("run_type");
+    const status = params.get("status");
+    const statuses = ["not_run", "running", "passed", "failed", "cancelled"];
+    if (
+      [...params.keys()].some(key =>
+        !["limit", "offset", "run_type", "status"].includes(key) ||
+        params.getAll(key).length !== 1
+      ) ||
+      !Number.isInteger(limit) || limit < 1 || limit > 200 ||
+      !Number.isInteger(offset) || offset < 0 ||
+      (status !== null && !statuses.includes(status))
+    ) return reject(res, 404, "Unsupported summary filter");
+    const page = runSummaries.filter(run =>
+      (!type || run.run_type === type) &&
+      (status === null || run.status === statuses.indexOf(status))
+    ).slice(offset, offset + limit);
+    if (state === "loading") return delayed(req, res, page);
     return state === "error"
       ? send(res, 500, { detail: "Fixture API error: runs unavailable." })
-      : send(res, 200, state === "empty" ? [] : runSummaries);
+      : send(res, 200, state === "empty" ? [] : page);
+  }
   if (
     req.method === "GET" &&
     url.pathname === "/api/actionPackages" &&
@@ -358,6 +352,17 @@ const dispatchRequest = (req, res) => {
       404,
       `Unsupported fixture request: ${req.method} ${url.pathname}${url.search}`,
     );
+  if (
+    req.method === "GET" &&
+    runId &&
+    knownRunIds.has(runId) &&
+    url.pathname === `/api/runs/${runId}/fields` &&
+    url.searchParams.toString() ===
+      "fields=id&fields=numbered_id&fields=status&fields=start_time"
+  ) {
+    const { id, numbered_id, status, start_time } = runs.find((run) => run.id === runId);
+    return send(res, 200, { id, numbered_id, status, start_time });
+  }
   if (
     req.method === "GET" &&
     runId &&

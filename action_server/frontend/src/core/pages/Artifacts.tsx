@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { useRuntimeRun } from "@/queries/runtime";
+import { useRunMetadata } from "@/queries/runMetadata";
 
 import { Button } from "@/core/components/ui/Button";
 import { ErrorBanner } from "@/core/components/ui/ErrorBanner";
@@ -31,7 +31,7 @@ const formatBytes = (size: number) => {
 export const ArtifactsPage = () => {
   const navigate = useNavigate();
   const { runId } = useParams<{ runId: string }>();
-  const runQuery = useRuntimeRun(runId ?? "");
+  const runQuery = useRunMetadata(runId ?? "");
   const [artifactState, setArtifactState] = useState<
     AsyncLoaded<ArtifactInfo[]>
   >({
@@ -68,8 +68,7 @@ export const ArtifactsPage = () => {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="max-w-md rounded-md border border-destructive/20 bg-destructive/5 p-6 text-center text-sm text-destructive">
-          Run <span className="font-mono font-semibold">{runId}</span> could not
-          be found.
+          {runQuery.error?.message ?? `Run ${runId} could not be found.`}
           <div className="mt-4">
             <Button variant="secondary" onClick={() => navigate("/runs")}>
               Back to run history

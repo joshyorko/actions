@@ -6,12 +6,13 @@ import { Button } from '@/core/components/ui/Button';
 import { Loading } from '@/core/components/ui/Loading';
 import { ErrorBanner } from '@/core/components/ui/ErrorBanner';
 import { baseUrl } from '@/shared/api-client';
-import { getRuntimeConsole } from '@/shared/runtime-api';
-import { Run, RunStatus } from '@/shared/types';
+import { getRuntimeConsole, getRuntimeRun } from '@/shared/runtime-api';
+import { runtimeQueryKeys } from '@/shared/runtime-query-keys';
+import { RunStatus } from '@/shared/types';
 import { Badge } from '@/core/components/ui/Badge';
 import { cn } from '@/shared/utils/cn';
 import { copyToClipboard } from '@/shared/utils/helpers';
-import { useRuntimeRun } from '@/queries/runtime';
+import { useRunMetadata } from '@/queries/runMetadata';
 
 // Copy button component
 const CopyButton = ({ value }: { value: string }) => {
@@ -76,11 +77,17 @@ const renderStatusBadge = (status: RunStatus) => {
 export const LogsPage = () => {
   const navigate = useNavigate();
   const { runId } = useParams<{ runId: string }>();
-  const runQuery = useRuntimeRun(runId ?? '');
+  const runQuery = useRunMetadata(runId ?? '');
+  const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
+  const detailQuery = useQuery({
+    queryKey: runtimeQueryKeys.run(runId ?? ''),
+    queryFn: ({ signal }) => getRuntimeRun(runId!, signal),
+    enabled: Boolean(runId && inspectedRunId === runId),
+  });
   const [activeTab, setActiveTab] = useState<'console' | 'fullLog'>('console');
   const [wrap, setWrap] = useState(true);
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const run: Run | undefined = runQuery.data;
+  const run = runQuery.data;
   const consoleQuery = useQuery({
     queryKey: ['run-console', runId],
     queryFn: ({ signal }) => getRuntimeConsole(runId!, signal),
@@ -165,17 +172,17 @@ export const LogsPage = () => {
         </div>
       </div>
 
-      <details className="rounded-xl border border-border bg-card p-5 shadow-sm">
+      <details open={Boolean(runId && inspectedRunId === runId)} onToggle={(event) => setInspectedRunId(event.currentTarget.open ? runId : null)} className="rounded-xl border border-border bg-card p-5 shadow-sm">
         <summary className="cursor-pointer font-medium text-card-foreground">
           Show run inputs and result
         </summary>
-        <div className="mt-4 grid gap-5 lg:grid-cols-2">
+        {detailQuery.isFetching ? <p>Loading run inputs and result...</p> : detailQuery.error ? <div><ErrorBanner message={`Unable to load run details: ${detailQuery.error.message}`} /><Button variant="ghost" onClick={() => void detailQuery.refetch()}>Retry</Button></div> : detailQuery.data ? <div className="mt-4 grid gap-5 lg:grid-cols-2">
           <section className="min-w-0">
             <h3 className="mb-2 text-sm font-semibold text-muted-foreground">
               Inputs
             </h3>
             <pre className="max-h-96 overflow-auto rounded-md bg-muted/40 p-3 text-xs text-foreground">
-              {run.inputs || 'No inputs recorded.'}
+              {detailQuery.data.inputs || 'No inputs recorded.'}
             </pre>
           </section>
           <section className="min-w-0">
@@ -183,10 +190,10 @@ export const LogsPage = () => {
               Result
             </h3>
             <pre className="max-h-96 overflow-auto rounded-md bg-muted/40 p-3 text-xs text-foreground">
-              {run.result ?? run.error_message ?? 'No result recorded.'}
+              {detailQuery.data.result ?? detailQuery.data.error_message ?? 'No result recorded.'}
             </pre>
           </section>
-        </div>
+        </div> : null}
       </details>
 
       {/* Tabs */}
