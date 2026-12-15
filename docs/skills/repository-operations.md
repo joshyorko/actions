@@ -8436,3 +8436,14 @@ On Linux with Python 3.12, ZIP traversal omits an external directory link
 and a native snapshot rejects it. Run `test_package_build_boundary.py`
 for actual output checks. Windows junctions and explicit generated
 staging have separate acceptance requirements.
+
+### Worker reader retirement
+
+Keep the original stdout, stderr and protocol reader threads through
+retirement retries. Join them within one shared deadline. A live reader or
+an unconfirmed join keeps capacity unavailable. A reader error is diagnostic.
+A crash without a pre-exit descendant snapshot remains unverified even after
+reader exit. Run `test_worker_reader_retirement.py` with
+`test_actions_process_pool.py` in a fresh pytest temp directory. The first
+holds a real pipe reader open across child reap. The second covers actual
+pool construction, reuse, crash and disposal.
