@@ -360,6 +360,16 @@ const dispatchRequest = (req, res) => {
     );
   if (
     req.method === "GET" &&
+    runId &&
+    url.pathname === `/api/runs/${runId}/console` &&
+    !url.search
+  )
+    return send(res, 200, {
+      text: state === "empty" ? "" : artifactText["__action_server_output.txt"],
+      truncated: false,
+    });
+  if (
+    req.method === "GET" &&
     /^\/api\/runs\/[^/]+\/artifacts$/.test(url.pathname) &&
     !url.search
   )

@@ -12,9 +12,11 @@ import {
   listRuntimeRuns,
   runRuntimeAction,
   type RuntimeActionRunRequest,
+  type RuntimeRunListOptions,
 } from "@/shared/runtime-api";
 import { runtimeQueryKeys } from "@/shared/runtime-query-keys";
 import type { WebsocketStatus } from "@/shared/utils/websocketConn";
+import { RunStatus } from "@/shared/types";
 
 export const RUNTIME_RUN_PAGE_SIZE = 200;
 
@@ -36,12 +38,13 @@ export const useRuntimeRuns = (runType = "all") =>
     queryFn: ({ signal }) => listRuntimeRuns(runType, signal),
   });
 
-export const useRuntimeRunPages = (runType = "all") =>
+export const useRuntimeRunPages = (runType = "all", filters: RuntimeRunListOptions = {}) =>
   useInfiniteQuery({
-    queryKey: runtimeQueryKeys.runPages(runType),
+    queryKey: [...runtimeQueryKeys.runPages(runType), filters],
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) =>
       listRuntimeRuns(runType, signal, {
+        ...filters,
         limit: RUNTIME_RUN_PAGE_SIZE,
         offset: pageParam,
       }),
@@ -64,6 +67,8 @@ export const useRuntimeRun = (runId: string) =>
     queryKey: runtimeQueryKeys.run(runId),
     queryFn: ({ signal }) => getRuntimeRun(runId, signal),
     enabled: Boolean(runId),
+    refetchInterval: (query) =>
+      query.state.data?.status === RunStatus.RUNNING ? 5000 : false,
   });
 
 export const useRuntimeConfig = () =>

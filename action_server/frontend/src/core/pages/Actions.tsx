@@ -11,13 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/core/components/ui/Dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/core/components/ui/DropdownMenu';
 import { ErrorBanner } from '@/core/components/ui/ErrorBanner';
 import { Input } from '@/core/components/ui/Input';
 import { Loading } from '@/core/components/ui/Loading';
@@ -127,7 +120,7 @@ export const renderStatusBadge = (status: RunStatus) => {
   };
   const variant = map[status] ?? 'neutral';
 
-  return <Badge variant={variant}>{statusLabel[status]}</Badge>;
+  return <Badge variant={variant}>{statusLabel[status] ?? 'Unknown'}</Badge>;
 };
 
 const renderPackageBadge = (pkg: ActionPackage | undefined) => {
@@ -221,8 +214,8 @@ const CodeBlock = ({
           {value}
         </pre>
         {(showCopy || showExport) && (
-          <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-            {showCopy && <CopyButton value={value} label="" size="sm" variant="secondary" />}
+          <div className="absolute top-2 right-2 flex gap-1 transition-opacity duration-150">
+            {showCopy && <CopyButton value={value} label={`Copy ${title || 'text'}`} size="sm" variant="secondary" />}
             {showExport && exportFilename && (
               <Button
                 type="button"
@@ -299,9 +292,8 @@ export const ActionsPage = () => {
   const navigate = useNavigate();
   const { loadedActions, loadedRuns, loadedServerConfig } = useActionServerContext();
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   const [isRunDialogOpen, setRunDialogOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [actionToDelete, setActionToDelete] = useState<Action | null>(null);
   const [runPayload, setRunPayload] = useState<string>('{}');
   const [runResult, setRunResult] = useState<RunResult | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
@@ -332,8 +324,13 @@ export const ActionsPage = () => {
     if (!loadedActions.data) {
       return [];
     }
-    return loadedActions.data.flatMap((pkg) => pkg.actions).filter((action) => action.enabled);
+    return loadedActions.data.flatMap((pkg) => pkg.actions);
   }, [loadedActions.data]);
+
+  const visibleActions = actions.filter((action) => {
+    const pkg = findPackageForAction(loadedActions.data, action.id);
+    return `${pkg?.name ?? ''} ${action.name} ${action.file}`.toLowerCase().includes(search.toLowerCase());
+  });
 
   const selectedPackage = useMemo(() => {
     return findPackageForAction(loadedActions.data, selectedActionId);
@@ -389,26 +386,6 @@ export const ActionsPage = () => {
       setRunDialogOpen(true);
     },
     [setRunDialogOpen],
-  );
-
-  const openDeleteDialog = useCallback(
-    (action: Action) => {
-      setActionToDelete(action);
-      setDeleteDialogOpen(true);
-    },
-    [],
-  );
-
-  const handleDelete = useCallback(
-    async () => {
-      if (!actionToDelete) {
-        return;
-      }
-      console.log('Delete action:', actionToDelete.name);
-      setDeleteDialogOpen(false);
-      setActionToDelete(null);
-    },
-    [actionToDelete],
   );
 
   const handleRunSubmit = useCallback(
@@ -517,14 +494,15 @@ export const ActionsPage = () => {
           <div className="space-y-1">
             <h1 className="text-2xl font-semibold text-card-foreground">Action Packages</h1>
             <p className="text-base text-muted-foreground">
-              Click an action to run it, or select to view details.
+              Select an action to inspect its contract and recorded runs.
             </p>
           </div>
           <div className="text-base text-muted-foreground whitespace-nowrap">
-            {loadedActions.data?.length || 0} packages &bull; {actions.length} enabled actions
+            {loadedActions.data?.length || 0} packages &bull; {actions.length} actions
           </div>
         </div>
 
+        <div className="px-6 pt-4"><Input aria-label="Search actions" placeholder="Search actions, packages or files" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
         <div className="grid gap-8 p-6 lg:grid-cols-[3fr,2fr]">
           {/* Actions Table - Left Side */}
           <div className="rounded-lg border border-border overflow-hidden">
@@ -534,12 +512,12 @@ export const ActionsPage = () => {
                   <TableHead className="text-sm">Action</TableHead>
                   <TableHead className="text-sm">Package</TableHead>
                   <TableHead className="text-sm">Location</TableHead>
-                  <TableHead className="text-sm w-[100px]">Runs</TableHead>
-                  <TableHead className="w-[80px]"></TableHead>
+                  <TableHead className="text-sm w-[100px]">Loaded runs</TableHead>
+                  <TableHead className="text-sm">Availability</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {actions.map((action, index) => {
+                {visibleActions.map((action, index) => {
                   const pkg = findPackageForAction(loadedActions.data, action.id);
                   const runs = getRunsForAction(loadedRuns.data, action.id);
                   const isSelected = selectedActionId === action.id;
@@ -554,18 +532,8 @@ export const ActionsPage = () => {
                         !hasMounted.current && 'animate-fadeInUp motion-reduce:animate-none',
                       )}
                       style={!hasMounted.current ? getStaggerDelay(index) : undefined}
-                      onClick={() => setSelectedActionId(action.id)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedActionId(action.id);
-                        }
-                      }}
-                      aria-selected={isSelected}
                     >
-                      <TableCell className="font-medium text-card-foreground text-base">{action.name}</TableCell>
+                      <TableCell className="font-medium text-card-foreground text-base"><button type="button" className="text-left underline" onClick={() => setSelectedActionId(action.id)}>{action.name}</button></TableCell>
                       <TableCell>{renderPackageBadge(pkg)}</TableCell>
                       <TableCell className="text-sm text-muted-foreground font-mono">
                         {action.file}:{action.lineno}
@@ -576,21 +544,7 @@ export const ActionsPage = () => {
                         </span>
                       </TableCell>
                       <TableCell>
-                        {/* Inline Run Button - Modal First UX */}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openRunDialog(action);
-                          }}
-                          className="h-9 w-9 p-0"
-                          title="Run action"
-                        >
-                          <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
-                            <path d="M6.3 2.841A1.5 1.5 0 004 4.11v11.78a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" />
-                          </svg>
-                        </Button>
+                        {action.enabled ? 'Enabled' : 'Disabled'}
                       </TableCell>
                     </TableRow>
                   );
@@ -617,32 +571,16 @@ export const ActionsPage = () => {
                       : 'No description available.'}
                   </p>
                   <div className="flex flex-wrap items-center gap-3">
-                    <Button size="lg" onClick={() => openRunDialog(selectedAction)} disabled={!selectedAction.enabled}>
+                    <Button variant="outline" size="sm" onClick={() => openRunDialog(selectedAction)} disabled={!selectedAction.enabled}>
                       <svg className="h-5 w-5 mr-2" fill="currentColor" viewBox="0 0 20 20">
                         <path d="M6.3 2.841A1.5 1.5 0 004 4.11v11.78a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" />
                       </svg>
                       Run action
                     </Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="sm" className="h-10 w-10 p-0" aria-label="More options">
-                          <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 16 16">
-                            <circle cx="8" cy="2" r="1.5" />
-                            <circle cx="8" cy="8" r="1.5" />
-                            <circle cx="8" cy="14" r="1.5" />
-                          </svg>
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onClick={() => navigate(`/runs?search=${selectedAction.name}`)}>
-                          View all runs
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem destructive onClick={() => openDeleteDialog(selectedAction)}>
-                          Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    <Button variant="ghost" size="sm" onClick={() => navigate(`/runs?search=${encodeURIComponent(selectedAction.name)}`)}>
+                      View all runs
+                    </Button>
+
                   </div>
                 </div>
 
@@ -651,8 +589,14 @@ export const ActionsPage = () => {
                   <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground mb-4">
                     Recent runs
                   </h3>
-                  {recentRuns.length === 0 ? (
-                    <p className="text-base text-muted-foreground">No runs yet.</p>
+                  {loadedRuns.errorMessage ? (
+                    <p>Run history unavailable: {loadedRuns.errorMessage}</p>
+                  ) : loadedRuns.isPending ? (
+                    <p>Loading run history...</p>
+                  ) : !loadedRuns.data ? (
+                    <p>Run history unavailable.</p>
+                  ) : recentRuns.length === 0 ? (
+                    <p className="text-base text-muted-foreground">No matching runs in loaded history.</p>
                   ) : (
                     <ul className="space-y-2">
                       {recentRuns.map((run) => (
@@ -683,7 +627,7 @@ export const ActionsPage = () => {
                 </div>
 
                 {/* Documentation - Collapsible */}
-                <details className="rounded-lg border border-border bg-card group">
+                <details open className="rounded-lg border border-border bg-card group">
                   <summary className="p-5 cursor-pointer hover:bg-muted/50 transition-colors duration-150 list-none flex items-center justify-between">
                     <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                       Documentation
@@ -693,6 +637,7 @@ export const ActionsPage = () => {
                     </svg>
                   </summary>
                   <div className="p-5 pt-0 space-y-4 border-t border-border">
+                    {(() => { try { JSON.parse(selectedAction.input_schema); return null; } catch { return <p role="alert">Invalid input schema</p>; } })()}
                     <CodeBlock
                       title="Description"
                       value={selectedAction.docs || 'No documentation available.'}
@@ -1067,25 +1012,7 @@ export const ActionsPage = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete Action</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to delete "{actionToDelete?.name}"? This cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="destructive" onClick={handleDelete}>
-              Delete
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+
     </div>
   );
 };

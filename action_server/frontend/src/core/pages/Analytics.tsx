@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   BarChart,
   Bar,
@@ -182,6 +183,8 @@ function getBadgeVariant(successRate: number): 'success' | 'warning' | 'error' {
 }
 
 export function AnalyticsPage(): JSX.Element {
+  const [days, setDays] = useState(30);
+  const [status, setStatus] = useState('all');
   const {
     data: summary,
     isLoading: summaryLoading,
@@ -191,7 +194,7 @@ export function AnalyticsPage(): JSX.Element {
     data: runsByDay,
     isLoading: runsByDayLoading,
     error: runsByDayError,
-  } = useRunsByDay(30);
+  } = useRunsByDay(days);
   const {
     data: runsByAction,
     isLoading: runsByActionLoading,
@@ -206,11 +209,7 @@ export function AnalyticsPage(): JSX.Element {
     if (!runsByDay) return [];
     return runsByDay.map((item) => ({
       ...item,
-      // Format date for display
-      displayDate: new Date(item.date).toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-      }),
+      displayDate: item.date,
     }));
   }, [runsByDay]);
 
@@ -280,26 +279,38 @@ export function AnalyticsPage(): JSX.Element {
         />
         <SummaryCard
           title="Success Rate"
-          value={`${summary.success_rate}%`}
-          subtitle="Passed / Completed"
+          value={summary.completed_runs ? `${summary.success_rate}%` : 'N/A'}
+          subtitle={`Passed / (passed + failed), ${summary.completed_runs} runs`}
           icon={CheckCircleIcon}
-          trend={getTrend(summary.success_rate)}
+          trend={summary.completed_runs ? getTrend(summary.success_rate) : undefined}
         />
         <SummaryCard
           title="Avg Duration"
-          value={formatDuration(summary.avg_duration_ms)}
-          subtitle="Per completed run"
+          value={summary.duration_samples ? formatDuration(summary.avg_duration_ms) : 'N/A'}
+          subtitle={`${summary.duration_samples} passed or failed runs with duration`}
           icon={ClockIcon}
         />
         <SummaryCard
           title="Runs Today"
           value={summary.runs_today.toLocaleString()}
-          subtitle="Since midnight"
+          subtitle="UTC calendar day"
           icon={TrendUpIcon}
         />
       </div>
 
       {/* Charts Section */}
+      <div className="flex flex-wrap gap-4">
+        <label>UTC calendar days{' '}
+          <select value={days} onChange={(event) => setDays(Number(event.target.value))}>
+            <option value={1}>Today</option><option value={7}>7 days</option><option value={30}>30 days</option>
+          </select>
+        </label>
+        <label>Daily status{' '}
+          <select value={status} onChange={(event) => setStatus(event.target.value)}>
+            <option value="all">All statuses</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="not_run">Not run</option><option value="running">Running</option><option value="cancelled">Cancelled</option><option value="other">Other</option>
+          </select>
+        </label>
+      </div>
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Runs Over Time Chart */}
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
@@ -307,7 +318,7 @@ export function AnalyticsPage(): JSX.Element {
             Runs Over Time
           </h2>
           <p className="mb-4 text-sm text-muted-foreground">
-            Daily run counts for the last 30 days
+            Daily run counts for the last {days} UTC calendar {days === 1 ? 'day' : 'days'}, including today. Summary and action metrics are all time.
           </p>
           {chartData.length > 0 ? (
             <div className="h-[300px]">
@@ -331,22 +342,9 @@ export function AnalyticsPage(): JSX.Element {
                     }}
                   />
                   <Legend />
-                  <Line
-                    type="monotone"
-                    dataKey="passed"
-                    name="Passed"
-                    stroke="hsl(142, 76%, 36%)"
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="failed"
-                    name="Failed"
-                    stroke="hsl(0, 84%, 60%)"
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                  />
+                  {(status === 'all' ? ['total', 'passed', 'failed', 'not_run', 'running', 'cancelled', 'other'] : [status]).map((key, index) => (
+                    <Line key={key} type="monotone" dataKey={key} name={key.replace('_', ' ')} stroke={['#2563eb', '#15803d', '#b91c1c', '#7e22ce', '#a16207', '#475569', '#be185d'][index]} strokeWidth={2} dot={{ r: 3 }} />
+                  ))}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -355,6 +353,13 @@ export function AnalyticsPage(): JSX.Element {
               No data available
             </div>
           )}
+          <details className="mt-4">
+            <summary>Daily counts table (UTC)</summary>
+            <div className="overflow-x-auto"><table className="w-full text-sm">
+              <thead><tr>{['Date', 'Total', 'Passed', 'Failed', 'Not run', 'Running', 'Cancelled', 'Other'].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
+              <tbody>{chartData.map((day) => <tr key={day.date}><th scope="row">{day.date}</th>{(['total', 'passed', 'failed', 'not_run', 'running', 'cancelled', 'other'] as const).map((key) => <td key={key}>{key === 'other' ? day[key] : <Link to={`/runs?${new URLSearchParams({ day: day.date, ...(key === 'total' ? {} : { status: key }) })}`}>{day[key]}</Link>}</td>)}</tr>)}</tbody>
+            </table></div>
+          </details>
         </div>
 
         {/* Runs by Action Chart */}
@@ -363,7 +368,7 @@ export function AnalyticsPage(): JSX.Element {
             Runs by Action
           </h2>
           <p className="mb-4 text-sm text-muted-foreground">
-            Top actions by execution count
+            Passed and failed runs for the top actions by total execution count; other statuses are excluded from these bars. Robot runs are not included in action breakdowns.
           </p>
           {runsByAction && runsByAction.length > 0 ? (
             <div className="h-[300px]">
@@ -392,10 +397,6 @@ export function AnalyticsPage(): JSX.Element {
                       border: '1px solid hsl(var(--border))',
                       borderRadius: '8px',
                     }}
-                    formatter={(value: number, name: string) => [
-                      value,
-                      name === 'passed' ? 'Passed' : 'Failed',
-                    ]}
                   />
                   <Legend />
                   <Bar
@@ -469,7 +470,7 @@ export function AnalyticsPage(): JSX.Element {
                       style={{ animationDelay: `${index * 30}ms` }}
                     >
                       <td className="py-3 font-medium text-card-foreground">
-                        {action.action_name}
+                        <Link to={`/runs?${new URLSearchParams({ action: action.action_name, package: action.package_name })}`}>{action.action_name}</Link>
                       </td>
                       <td className="py-3 text-muted-foreground">
                         {action.package_name}
@@ -478,12 +479,12 @@ export function AnalyticsPage(): JSX.Element {
                         {action.total.toLocaleString()}
                       </td>
                       <td className="py-3 text-right">
-                        <Badge variant={badgeVariant}>
-                          {successRate}%
-                        </Badge>
+                        {action.passed + action.failed ? <Badge variant={badgeVariant}>
+                          {successRate}% ({action.passed + action.failed} completed)
+                        </Badge> : 'N/A'}
                       </td>
                       <td className="py-3 text-right font-mono text-sm text-muted-foreground">
-                        {formatDuration(action.avg_duration_ms)}
+                        {action.duration_samples ? `${formatDuration(action.avg_duration_ms)} (${action.duration_samples} samples)` : 'N/A'}
                       </td>
                     </tr>
                   );

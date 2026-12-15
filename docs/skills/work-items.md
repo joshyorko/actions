@@ -2161,3 +2161,8 @@ re-reservation and refusal of enrolled queues on the repository-owned replica se
 Floci's DocumentDB lane
 uses a standalone MongoDB engine; neither that emulator nor the replica-set test
 establishes AWS DocumentDB compatibility or production failover behavior.
+
+Managed HTTP capability discovery requires a Workspace ID and a managed
+caller. Each operation rechecks advertised capabilities and permissions.
+Legacy Work Item navigation supplies neither authority. A denied managed
+operation must never fall back to legacy CRUD.

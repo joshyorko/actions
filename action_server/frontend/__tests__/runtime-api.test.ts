@@ -4,6 +4,7 @@ import {
   getRuntimeRun,
   listRuntimeActions,
   listRuntimeRuns,
+  getRuntimeConsole,
   runRuntimeAction,
   RuntimeApiError,
 } from "../src/shared/runtime-api";
@@ -11,6 +12,13 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Runtime API", () => {
+  it("requests the bounded console snapshot with an encoded run id", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ text: "output", truncated: true }), { status: 200 }),
+    );
+    await expect(getRuntimeConsole("a/b")).resolves.toEqual({ text: "output", truncated: true });
+    expect(String(fetchMock.mock.calls[0][0])).toBe("/api/runs/a%2Fb/console");
+  });
   it("uses typed list and detail calls with the expected endpoints", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

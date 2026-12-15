@@ -84,6 +84,11 @@ export const listRuntimeActions = (signal?: AbortSignal) =>
 export type RuntimeRunListOptions = {
   limit?: number;
   offset?: number;
+  search?: string;
+  day?: string;
+  status?: string;
+  action?: string;
+  package?: string;
 };
 
 export const listRuntimeRuns = (
@@ -96,11 +101,21 @@ export const listRuntimeRuns = (
   });
   if (options.offset) query.set("offset", String(options.offset));
   if (runType !== "all") query.set("run_type", runType);
+  for (const key of ["search", "day", "status", "action", "package"] as const) {
+    const value = options[key];
+    if (value && value !== "all") query.set(key, value);
+  }
   return requestJson<RunSummary[]>(`/api/runs/summary?${query}`, { signal });
 };
 
 export const getRuntimeRun = (runId: string, signal?: AbortSignal) =>
   requestJson<Run>(`/api/runs/${encodeURIComponent(runId)}`, { signal });
+
+export const getRuntimeConsole = (runId: string, signal?: AbortSignal) =>
+  requestJson<{ text: string; truncated: boolean }>(
+    `/api/runs/${encodeURIComponent(runId)}/console`,
+    { signal },
+  );
 
 export const getRuntimeConfig = (signal?: AbortSignal) =>
   requestJson<ServerConfig>("/config", { signal });

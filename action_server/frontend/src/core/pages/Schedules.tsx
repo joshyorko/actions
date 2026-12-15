@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Button } from '@/core/components/ui/Button';
 import { Input } from '@/core/components/ui/Input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/core/components/ui/Table';
@@ -11,7 +11,7 @@ import { Select, SelectItem } from '@/core/components/ui/Select';
 import { ScheduleForm } from '@/core/components/schedules/ScheduleForm';
 import {
   useSchedules,
-  useScheduleStats,
+  useScheduleExecutions,
   useToggleSchedule,
   useTriggerSchedule,
   useDeleteSchedule,
@@ -62,48 +62,27 @@ const formatSchedule = (schedule: Schedule): string => {
   return schedule.schedule_type;
 };
 
-function SummaryCard({
-  title,
-  value,
-  icon: Icon,
-  variant = 'neutral',
-}: {
-  title: string;
-  value: string | number;
-  icon: React.ComponentType<{ className?: string }>;
-  variant?: 'success' | 'error' | 'warning' | 'info' | 'neutral';
-}) {
+function LastExecution({ scheduleId }: { scheduleId: string }) {
+  const { data, isLoading, isFetching, dataUpdatedAt, error } = useScheduleExecutions(scheduleId, { limit: 1 });
+  if (isLoading) return <span>Loading execution history…</span>;
+  if (error || !data) return <span>Execution history unavailable</span>;
+  const execution = data[0];
+  if (!execution) return <span>No recorded execution</span>;
   return (
-    <div className="rounded-lg border border-border bg-card p-6 shadow-sm transition-all duration-200 hover:shadow-md">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-medium text-muted-foreground">{title}</span>
-        <div className={cn(
-          "rounded-full p-2",
-          variant === 'success' && 'bg-success/10',
-          variant === 'error' && 'bg-destructive/10',
-          variant === 'info' && 'bg-info/10',
-          variant === 'neutral' && 'bg-primary/10',
-        )}>
-          <Icon className={cn(
-            "h-4 w-4",
-            variant === 'success' && 'text-success',
-            variant === 'error' && 'text-destructive',
-            variant === 'info' && 'text-info',
-            variant === 'neutral' && 'text-primary',
-          )} />
-        </div>
-      </div>
-      <div className="mt-3">
-        <span className="text-3xl font-bold text-card-foreground">{value}</span>
-      </div>
+    <div>
+      <span>{execution.status}</span>{' · '}
+      <time>{new Date(execution.actual_start_time).toLocaleString()}</time>
+      {execution.run_id && (
+        <> · <Link className="underline" to={`/logs/${encodeURIComponent(execution.run_id)}`}>View Run logs</Link></>
+      )}
+      {isFetching && <div className="text-xs text-muted-foreground">Refreshing…</div>}
+      {dataUpdatedAt > 0 && <div className="text-xs text-muted-foreground">Fetched {new Date(dataUpdatedAt).toLocaleString()}</div>}
     </div>
   );
 }
 
 export function SchedulesPage() {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [statusFilter, setStatusFilter] = useState<string>('all');
   const [formOpen, setFormOpen] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<Schedule | undefined>();
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -115,18 +94,18 @@ export function SchedulesPage() {
   }, []);
 
   const currentSearch = searchParams.get('search') || '';
+  const status = searchParams.get('status');
+  const statusFilter = status === 'enabled' || status === 'disabled' ? status : 'all';
+  const [feedback, setFeedback] = useState<string | null>(null);
 
-  const { data: schedules, isLoading, error } = useSchedules({
-    enabled: statusFilter === 'all' ? undefined : statusFilter === 'enabled',
-  });
-  const { data: stats } = useScheduleStats();
+  const { data: schedules, isLoading, error } = useSchedules();
   const toggleSchedule = useToggleSchedule();
   const triggerSchedule = useTriggerSchedule();
   const deleteSchedule = useDeleteSchedule();
 
   const filteredSchedules = useMemo(() => {
     if (!schedules) return [];
-    let filtered = [...schedules];
+    let filtered = schedules.filter((s) => statusFilter === 'all' || s.enabled === (statusFilter === 'enabled'));
 
     if (currentSearch.trim()) {
       const lowered = currentSearch.toLowerCase();
@@ -139,7 +118,7 @@ export function SchedulesPage() {
     filtered.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
     return filtered;
-  }, [schedules, currentSearch]);
+  }, [schedules, currentSearch, statusFilter]);
 
   const handleEdit = (schedule: Schedule) => {
     setEditingSchedule(schedule);
@@ -151,26 +130,30 @@ export function SchedulesPage() {
     try {
       await deleteSchedule.mutateAsync(scheduleId);
     } catch (error) {
-      console.error('Failed to delete schedule:', error);
+      setFeedback(`Delete failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
   };
 
   const handleToggle = async (schedule: Schedule) => {
+    if (!confirm(`${schedule.enabled ? 'Disable' : 'Enable'} schedule "${schedule.name}"?`)) return;
     try {
       await toggleSchedule.mutateAsync({
         scheduleId: schedule.id,
         enabled: !schedule.enabled,
       });
+      setFeedback(`Schedule ${schedule.enabled ? 'disabled' : 'enabled'}; refreshing schedule state.`);
     } catch (error) {
-      console.error('Failed to toggle schedule:', error);
+      setFeedback(`Update failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
   };
 
   const handleTrigger = async (scheduleId: string) => {
+    if (!confirm('Trigger this schedule now?')) return;
     try {
-      await triggerSchedule.mutateAsync(scheduleId);
+      const execution = await triggerSchedule.mutateAsync(scheduleId);
+      setFeedback(`Trigger acknowledged. Execution status: ${execution.status}.`);
     } catch (error) {
-      console.error('Failed to trigger schedule:', error);
+      setFeedback(`Trigger failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
   };
 
@@ -249,17 +232,7 @@ export function SchedulesPage() {
 
   return (
     <div className="h-full space-y-6 p-6 animate-fadeInUp">
-      {/* Stats Cards */}
-      {stats && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <SummaryCard title="Total" value={stats.total} icon={ClockIcon} variant="neutral" />
-          <SummaryCard title="Enabled" value={stats.enabled} icon={PlayIcon} variant="success" />
-          <SummaryCard title="Disabled" value={stats.disabled} icon={PauseIcon} variant="neutral" />
-          <SummaryCard title="Running" value={stats.running} icon={ClockIcon} variant="info" />
-          <SummaryCard title="Failed (24h)" value={stats.failed_24h} icon={ClockIcon} variant="error" />
-        </div>
-      )}
-
+      {feedback && <p role="status" className="text-sm">{feedback}</p>}
       {/* Main Card */}
       <div className="rounded-lg border border-border bg-card shadow-sm">
         <div className="flex flex-col gap-4 border-b border-border p-6 sm:flex-row sm:items-center sm:justify-between">
@@ -287,7 +260,13 @@ export function SchedulesPage() {
             />
             <Select
               value={statusFilter}
-              onValueChange={setStatusFilter}
+              aria-label="Filter schedules by status"
+              onValueChange={(value) => {
+                const next = new URLSearchParams(searchParams);
+                if (value === 'all') next.delete('status');
+                else next.set('status', value);
+                setSearchParams(next, { replace: true });
+              }}
               className={cn(
                 "w-[140px]",
                 statusFilter === 'enabled' && "border-success/50 ring-1 ring-success/20",
@@ -300,7 +279,6 @@ export function SchedulesPage() {
             </Select>
             <Button variant="ghost" onClick={() => {
               setSearchParams({});
-              setStatusFilter('all');
             }}>
               Reset
             </Button>
@@ -314,14 +292,17 @@ export function SchedulesPage() {
         </div>
 
         <div className="p-6">
-          <div className="rounded-md border border-border">
+          {filteredSchedules.length === 0 && (
+            <p className="mb-4 text-sm text-muted-foreground">No schedules match these filters.</p>
+          )}
+          <div className="overflow-x-auto rounded-md border border-border">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
                   <TableHead>Schedule</TableHead>
-                  <TableHead>Next Run</TableHead>
-                  <TableHead>Last Run</TableHead>
+                  <TableHead>Next planned (local time)</TableHead>
+                  <TableHead>Latest execution (local time)</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="w-20 text-right">Actions</TableHead>
                 </TableRow>
@@ -339,6 +320,7 @@ export function SchedulesPage() {
                     <TableCell>
                       <div className="flex flex-col gap-0.5">
                         <span className="font-medium text-card-foreground">{schedule.name}</span>
+                        {schedule.action_name && <span className="text-xs text-muted-foreground">{schedule.action_name}</span>}
                         {schedule.description && (
                           <span className="text-xs text-muted-foreground truncate max-w-[300px]">
                             {schedule.description}
@@ -350,6 +332,7 @@ export function SchedulesPage() {
                       <code className="rounded bg-muted px-2 py-1 text-xs font-mono">
                         {formatSchedule(schedule)}
                       </code>
+                      <div className="text-xs text-muted-foreground">Timezone: {schedule.timezone}</div>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {schedule.next_run_at
@@ -357,9 +340,7 @@ export function SchedulesPage() {
                         : '—'}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
-                      {schedule.last_run_at
-                        ? new Date(schedule.last_run_at).toLocaleString()
-                        : '—'}
+                      <LastExecution scheduleId={schedule.id} />
                     </TableCell>
                     <TableCell>
                       <Badge variant={schedule.enabled ? 'success' : 'neutral'}>
@@ -372,7 +353,9 @@ export function SchedulesPage() {
                           variant="ghost"
                           size="icon"
                           onClick={() => handleToggle(schedule)}
+                          disabled={toggleSchedule.isPending}
                           title={schedule.enabled ? 'Disable' : 'Enable'}
+                          aria-label={`${schedule.enabled ? 'Disable' : 'Enable'} ${schedule.name}`}
                         >
                           {schedule.enabled ? (
                             <PauseIcon className="h-4 w-4" />

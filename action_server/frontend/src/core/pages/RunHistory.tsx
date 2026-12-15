@@ -59,9 +59,26 @@ export const RunHistoryPage = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { loadedActions } = useActionServerContext();
   const queryClient = useQueryClient();
-  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const typeFilter = searchParams.get('type') || 'all';
+  const setTypeFilter = (value: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (value === 'all') next.delete('type');
+    else next.set('type', value);
+    setSearchParams(next, { replace: true });
+  };
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const runsQuery = useRuntimeRunPages(typeFilter);
+  const currentSearch = searchParams.get('search') || '';
+  const day = searchParams.get('day') || '';
+  const status = searchParams.get('status') || 'all';
+  const action = searchParams.get('action') || '';
+  const packageName = searchParams.get('package') || '';
+  const setFilter = (key: string, value: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (!value || value === 'all') next.delete(key);
+    else next.set(key, value);
+    setSearchParams(next, { replace: true });
+  };
+  const runsQuery = useRuntimeRunPages(typeFilter, { search: currentSearch, day, status, action, package: packageName });
   const websocketStatus = useRuntimeWebsocketStatus();
   const allRuns = runsQuery.data?.pages.flat() ?? [];
 
@@ -84,29 +101,6 @@ export const RunHistoryPage = () => {
     });
     return map;
   }, [loadedActions.data]);
-
-  const currentSearch = searchParams.get('search') || '';
-  const filteredRuns = useMemo(() => {
-    let runs = [...allRuns];
-    runs.sort((a, b) => b.numbered_id - a.numbered_id);
-
-    if (!currentSearch.trim()) {
-      return runs;
-    }
-    const lowered = currentSearch.toLowerCase();
-    return runs.filter((run) => {
-      const runType = run.run_type || 'action';
-      if (runType === 'robot') {
-        return (
-          run.robot_task_name?.toLowerCase().includes(lowered) ||
-          run.robot_package_path?.toLowerCase().includes(lowered) ||
-          run.id.toLowerCase().includes(lowered)
-        );
-      }
-      const label = actionLookup.get(run.action_id) || '';
-      return label.toLowerCase().includes(lowered) || run.id.toLowerCase().includes(lowered);
-    });
-  }, [actionLookup, allRuns, currentSearch]);
 
   // Get run name/label based on type
   const getRunLabel = (run: RunSummary) => {
@@ -141,24 +135,7 @@ export const RunHistoryPage = () => {
     document.body.removeChild(link);
   };
 
-  if (runsQuery.isPending) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <Loading text="Loading run history…" />
-      </div>
-    );
-  }
-
-  if (runsQuery.error) {
-    return (
-      <div className="p-6">
-        <ErrorBanner message={`Unable to load run history: ${runsQuery.error.message}`} />
-      </div>
-    );
-  }
-
-  if (filteredRuns.length === 0) {
-    const noRunsExist = allRuns.length === 0;
+  if (!runsQuery.isPending && !runsQuery.error && allRuns.length === 0 && !currentSearch && !day && status === 'all' && !action && !packageName && typeFilter === 'all') {
     return (
       <div className="h-full space-y-4 p-6 animate-fadeInUp">
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-12 text-center min-h-[400px]">
@@ -173,26 +150,14 @@ export const RunHistoryPage = () => {
             </svg>
           </div>
           <h2 className="text-lg font-semibold text-foreground">
-            {noRunsExist ? 'No runs recorded yet' : 'No runs match this search'}
+            No runs recorded yet
           </h2>
           <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-            {noRunsExist
-              ? 'Trigger an Action or Robot run to populate the history. Use the Actions page to test your automation flows.'
-              : 'Search only includes pages loaded so far. Load older runs to search more of your history.'}
+            Trigger an Action or Robot run to populate the history. Use the Actions page to test your automation flows.
           </p>
-          {runsQuery.hasNextPage ? (
-            <Button
-              className="mt-6"
-              disabled={runsQuery.isFetchingNextPage}
-              onClick={() => void runsQuery.fetchNextPage()}
-            >
-              {runsQuery.isFetchingNextPage ? 'Loading older runs…' : 'Load older runs'}
-            </Button>
-          ) : noRunsExist ? (
-            <Button className="mt-6" onClick={() => navigate('/actions')}>
-              Go to actions
-            </Button>
-          ) : null}
+          <Button className="mt-6" onClick={() => navigate('/actions')}>
+            Go to actions
+          </Button>
         </div>
       </div>
     );
@@ -220,18 +185,10 @@ export const RunHistoryPage = () => {
           <div className="flex w-full gap-2 sm:w-auto">
             <Input
               value={currentSearch}
+              maxLength={200}
               placeholder="Filter by name or run id"
               className="transition-all duration-200 focus:scale-[1.02] motion-reduce:focus:scale-100"
-              onChange={(event) => {
-                const value = event.target.value;
-                if (!value) {
-                  searchParams.delete('search');
-                  setSearchParams(searchParams, { replace: true });
-                } else {
-                  searchParams.set('search', value);
-                  setSearchParams(searchParams, { replace: true });
-                }
-              }}
+              onChange={(event) => setFilter('search', event.target.value)}
             />
             <Select 
               value={typeFilter} 
@@ -246,9 +203,13 @@ export const RunHistoryPage = () => {
               <SelectItem value="action">Actions Only</SelectItem>
               <SelectItem value="robot">Robots Only</SelectItem>
             </Select>
+            <Input aria-label="UTC day" type="date" value={day} onChange={(event) => setFilter('day', event.target.value)} />
+            <select aria-label="Status" value={status} onChange={(event) => setFilter('status', event.target.value)}>
+              <option value="all">All statuses</option><option value="not_run">Not run</option><option value="running">Running</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option>
+            </select>
+            {(action || packageName) && <span>Action: {packageName} / {action}</span>}
             <Button variant="ghost" onClick={() => {
               setSearchParams({});
-              setTypeFilter('all');
             }}>
               Reset
             </Button>
@@ -272,6 +233,9 @@ export const RunHistoryPage = () => {
         </div>
 
         <div className="p-6">
+          {runsQuery.isPending && <Loading text="Loading run history…" />}
+          {runsQuery.error && <ErrorBanner message={`Unable to load run history: ${runsQuery.error.message}`} />}
+          {!runsQuery.isPending && !runsQuery.error && allRuns.length === 0 && <p role="status" className="mb-4">No runs match these filters.</p>}
           <div className="rounded-md border border-border">
             <Table>
               <TableHeader>
@@ -286,7 +250,7 @@ export const RunHistoryPage = () => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredRuns.map((run, index) => {
+                {allRuns.map((run, index) => {
                   const runType = run.run_type || 'action';
                   const label = getRunLabel(run);
                   const subtitle = getRunSubtitle(run);
@@ -356,17 +320,18 @@ export const RunHistoryPage = () => {
                           run.status === RunStatus.RUNNING ? 'info' :
                           run.status === RunStatus.CANCELLED ? 'warning' : 'neutral'
                         }>
-                          {statusLabel[run.status]}
+                          {statusLabel[run.status] ?? 'Unknown'}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end">
+                          <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); handleViewDetails(run); }} aria-label={`Inspect run ${run.numbered_id}`}>Inspect</Button>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                aria-label="More actions"
+                                aria-label={`More actions for run ${run.numbered_id}`}
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -403,7 +368,7 @@ export const RunHistoryPage = () => {
             <span>
               {runsQuery.hasNextPage
                 ? `Loaded ${allRuns.length} runs, newest first.`
-                : `Showing all ${allRuns.length} runs.`}
+                : `Loaded ${allRuns.length} runs.`}
             </span>
             {runsQuery.hasNextPage ? (
               <Button

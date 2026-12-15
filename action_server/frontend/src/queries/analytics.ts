@@ -6,6 +6,8 @@ export interface AnalyticsSummary {
   success_rate: number;
   avg_duration_ms: number;
   runs_today: number;
+  completed_runs: number;
+  duration_samples: number;
 }
 
 export interface RunsByDay {
@@ -13,6 +15,10 @@ export interface RunsByDay {
   total: number;
   passed: number;
   failed: number;
+  not_run: number;
+  running: number;
+  cancelled: number;
+  other: number;
 }
 
 export interface RunsByAction {
@@ -22,6 +28,7 @@ export interface RunsByAction {
   passed: number;
   failed: number;
   avg_duration_ms: number;
+  duration_samples: number;
 }
 
 // Fetch analytics data from the specified endpoint

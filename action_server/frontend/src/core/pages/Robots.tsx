@@ -17,6 +17,8 @@ import {
 } from "@/core/components/ui/Dialog";
 import { cn } from "@/shared/utils/cn";
 import { useRobotCatalog } from "@/queries/robots";
+import { useActionServerContext } from "@/shared/context/actionServerContext";
+import { Link } from "react-router-dom";
 import {
   useWorkItems,
   useWorkItemStats,
@@ -658,6 +660,8 @@ interface RobotPackageCardProps {
 }
 
 function RobotPackageCard({ robot }: RobotPackageCardProps): JSX.Element {
+  const { loadedRuns } = useActionServerContext();
+  const latest = loadedRuns.data?.filter((run) => run.run_type === "robot" && run.robot_package_path === robot.path).sort((a, b) => b.start_time.localeCompare(a.start_time))[0];
   const [runDialogOpen, setRunDialogOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<RobotTaskInfoAPI | null>(
     null,
@@ -702,6 +706,11 @@ function RobotPackageCard({ robot }: RobotPackageCardProps): JSX.Element {
           </div>
         </div>
 
+        <div className="px-4 py-2 text-sm space-y-1">
+          <p>Environment hash: <code>{robot.environment_hash || "Unknown"}</code></p>
+          {loadedRuns.errorMessage ? <p>Run history unavailable: {loadedRuns.errorMessage}</p> : loadedRuns.isPending ? <p>Loading run history...</p> : !loadedRuns.data ? <p>Run history unavailable.</p> : latest ? <p>Latest Run in loaded history: <Link className="underline" to={`/logs/${encodeURIComponent(latest.id)}`}>#{latest.numbered_id}</Link> — {(["Not run", "Running", "Passed", "Failed", "Cancelled"] as const)[latest.status] ?? "Unknown"} ({latest.robot_task_name || "Unknown task"})</p> : <p>No matching Run in loaded history</p>}
+          <p>Catalog presence does not establish execution readiness or delegation lineage.</p>
+        </div>
         {/* Tasks */}
         <div className="p-4">
           {robot.tasks && robot.tasks.length > 0 ? (
@@ -1048,6 +1057,7 @@ function ImportRobotDialog({
 export function RobotsPage(): JSX.Element {
   const { data, isLoading, error } = useRobotCatalog();
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [search, setSearch] = useState("");
 
   if (isLoading) {
     return (
@@ -1078,7 +1088,7 @@ export function RobotsPage(): JSX.Element {
             No robots found
           </h2>
           <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-            Import a robot package to get started with automation workflows.
+            No packages were discovered. Packages that cannot be parsed may be omitted from the catalog.
           </p>
           <Button className="mt-6" onClick={() => setImportDialogOpen(true)}>
             <PlusIcon className="h-4 w-4 mr-2" />
@@ -1108,7 +1118,7 @@ export function RobotsPage(): JSX.Element {
                 Robots
               </h1>
               <p className="text-sm text-muted-foreground">
-                Manage and run robot automation packages
+                Inspect discovered packages and their recent execution history. Catalog discovery may omit packages that could not be parsed.
               </p>
             </div>
           </div>
@@ -1119,9 +1129,10 @@ export function RobotsPage(): JSX.Element {
         </div>
       </div>
 
-      {/* Robot Cards Grid */}
-      <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-        {data.robots.map((robot: RobotPackageDetailAPI, index: number) => (
+      <Input aria-label="Search robots" placeholder="Search robots or tasks" value={search} onChange={(event) => setSearch(event.target.value)} />
+      {/* Robot inventory */}
+      <div className="space-y-4">
+        {data.robots.filter((robot) => `${robot.name} ${robot.path} ${robot.tasks.map((task) => task.name).join(" ")}`.toLowerCase().includes(search.toLowerCase())).map((robot: RobotPackageDetailAPI, index: number) => (
           <div
             key={robot.name + robot.path}
             className="animate-fadeInUp"

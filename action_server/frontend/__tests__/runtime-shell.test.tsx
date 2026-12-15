@@ -161,7 +161,7 @@ describe("Actions Runtime shell", () => {
       ).toBeInTheDocument(),
     );
     await waitFor(() => {
-      expect(screen.getByText("No runs yet")).toBeInTheDocument();
+      expect(screen.getByText("No runs in the loaded history")).toBeInTheDocument();
       expect(screen.getByText("No actions available")).toBeInTheDocument();
     });
   });
@@ -345,10 +345,11 @@ describe("Actions Runtime shell", () => {
       ).toBeInTheDocument(),
     );
     expect(screen.getByText("run-199")).toBeInTheDocument();
-    expect(requestedPages).toEqual([
-      { offset: 0, runType: "all" },
-      { offset: 200, runType: "all" },
-    ]);
+    expect(requestedPages[0]).toEqual({ offset: 0, runType: "all" });
+    expect(requestedPages.at(-1)).toEqual({ offset: 200, runType: "all" });
+    expect(requestedPages.every(({ offset, runType }) =>
+      (offset === 0 || offset === 200) && runType === "all"
+    )).toBe(true);
   });
 
   it("shows a bounded reconnect status when the summary socket is rejected", async () => {

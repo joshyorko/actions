@@ -13,7 +13,7 @@ import {
   TableRow,
 } from "@/core/components/ui/Table";
 import { baseUrl, fetchRunArtifactsList } from "@/shared/api-client";
-import { ArtifactInfo, AsyncLoaded } from "@/shared/types";
+import { ArtifactInfo, AsyncLoaded, RunStatus } from "@/shared/types";
 
 const formatBytes = (size: number) => {
   if (!size) {
@@ -102,6 +102,15 @@ export const ArtifactsPage = () => {
           </span>
           <span className="mx-2 text-muted-foreground/50">•</span>
           {new Date(run.start_time).toLocaleString()}
+          <span className="mx-2">•</span>
+          {run.status === RunStatus.RUNNING
+            ? "Snapshot: artifacts may still change"
+            : "Artifact snapshot"}
+          <Button variant="ghost" size="sm" onClick={() => {
+            void fetchRunArtifactsList(runId, setArtifactState);
+            void runQuery.refetch();
+          }}>Refresh</Button>
+          <Button variant="ghost" size="sm" onClick={() => navigate(`/logs/${encodeURIComponent(runId)}`)}>Inspect run</Button>
         </div>
         <div className="p-6">
           {artifactState.isPending ? (
@@ -116,7 +125,7 @@ export const ArtifactsPage = () => {
             </div>
           ) : !artifactState.data || artifactState.data.length === 0 ? (
             <div className="rounded-md border border-dashed border-border bg-muted/50 p-12 text-center text-sm text-muted-foreground">
-              This run did not produce artifacts.
+              No artifacts are available in this snapshot.
             </div>
           ) : (
             <div className="rounded-md border border-border">

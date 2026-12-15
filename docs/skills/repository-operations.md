@@ -57,6 +57,14 @@ behavior on Windows.
   of source bytes with a truncation flag. Refresh to see later output.
   Unstructured text does not establish severity.
 
+
+- Robot discovery can omit malformed packages and report an empty environment
+  hash. A listed task does not establish execution readiness. A missing match
+  in loaded Run pages cannot establish that a Robot has never run.
+- Validate the bounded console fixture with the product-evidence Playwright
+  suite. Its fixture server must support the same Run-scoped console request
+  as the admin client. Keep the unknown-Run and unexpected-query refusals.
+
 ## Pinned RCC on a newer workstation
 
 The developer gateway validates RCC `v18.19.8`. A newer `rcc` on `PATH` can fail
@@ -3259,6 +3267,11 @@ remains a prerequisite for managed profiles. A connection would hold reusable
 provider configuration, a profile would bind a package and explicit permissions,
 and an activation would own a time-limited listener and connector. Lease expiry
 and OAuth grant revocation need independent evidence.
+
+The admin SPA has no general authorized Data or Knowledge result viewer.
+Use the Runtime MCP endpoint with a host supporting the authenticated app
+and model audiences. Canvas resource URIs are not browser routes. Any operator
+viewer must preserve sealed-result and Workspace authorization.
 
 Community `--expose` startup tries the selected or available open-source tunnel
 providers, logs a bounded failure when all providers fail, and leaves the

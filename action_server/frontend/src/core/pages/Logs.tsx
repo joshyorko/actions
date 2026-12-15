@@ -1,94 +1,17 @@
 import { useEffect, useState, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { Button } from '@/core/components/ui/Button';
 import { Loading } from '@/core/components/ui/Loading';
 import { ErrorBanner } from '@/core/components/ui/ErrorBanner';
-import { baseUrl, collectRunArtifacts } from '@/shared/api-client';
-import { AsyncLoaded, Run, RunStatus } from '@/shared/types';
+import { baseUrl } from '@/shared/api-client';
+import { getRuntimeConsole } from '@/shared/runtime-api';
+import { Run, RunStatus } from '@/shared/types';
 import { Badge } from '@/core/components/ui/Badge';
 import { cn } from '@/shared/utils/cn';
 import { copyToClipboard } from '@/shared/utils/helpers';
 import { useRuntimeRun } from '@/queries/runtime';
-
-const OUTPUT_ARTIFACT_NAME = '__action_server_output.txt';
-
-// Parse and colorize console output with ANSI-like styling
-const colorizeOutput = (text: string): React.ReactNode[] => {
-  const lines = text.split('\n');
-  
-  return lines.map((line, index) => {
-    // Determine line styling based on content patterns
-    let className = 'text-foreground';
-    let lineStyle: React.CSSProperties = {};
-    
-    // PASS/SUCCESS patterns - bright green
-    if (/\bPASS\b|\bPASSED\b|\bsuccess\b|\bSuccess\b|\bSUCCESS\b|\bcompleted\b|\bCompleted\b/i.test(line)) {
-      className = 'text-emerald-400 font-medium';
-    }
-    // FAIL/ERROR patterns - bright red
-    else if (/\bFAIL\b|\bFAILED\b|\berror\b|\bError\b|\bERROR\b|\bexception\b|\bException\b|\btraceback\b|\bTraceback\b/i.test(line)) {
-      className = 'text-red-400 font-medium';
-    }
-    // Warning patterns - yellow/amber
-    else if (/\bwarn\b|\bWarning\b|\bWARNING\b/i.test(line)) {
-      className = 'text-amber-400 font-medium';
-    }
-    // Running/executing lines - cyan/blue
-    else if (/Running:|Executing:|Starting:|Loading:|Collecting/i.test(line)) {
-      className = 'text-cyan-400';
-    }
-    // Log/output path lines - purple/violet
-    else if (/Log \(html\):|Output:|Result:|log\.html/i.test(line)) {
-      className = 'text-violet-400';
-    }
-    // Separator lines (====, ----, etc.) - dimmed
-    else if (/^[=\-*_]{3,}/.test(line.trim()) || /[=\-]{10,}/.test(line)) {
-      className = 'text-muted-foreground/60';
-    }
-    // Pre-loading/module lines - blue
-    else if (/Pre-loading|module:|import|from:/i.test(line)) {
-      className = 'text-blue-400';
-    }
-    // Status lines with brackets like [96m, [0m (ANSI codes) - strip and color
-    else if (/\[\d+m/.test(line)) {
-      // This has ANSI codes, let's handle it
-      const cleanLine = line.replace(/\[\d+m/g, '');
-      if (/PASS/i.test(cleanLine)) {
-        className = 'text-emerald-400 font-medium';
-      } else if (/FAIL/i.test(cleanLine)) {
-        className = 'text-red-400 font-medium';
-      } else {
-        className = 'text-cyan-400';
-      }
-    }
-    // Timestamps/metadata - subtle
-    else if (/^\d{4}-\d{2}-\d{2}/.test(line) || /^\[.*?\]/.test(line.trim())) {
-      className = 'text-muted-foreground';
-    }
-    // Stack trace lines - dimmed red
-    else if (/^\s+(at |File |in |from |line \d)/.test(line)) {
-      className = 'text-red-300/70';
-    }
-    // File paths - subtle violet
-    else if (/\/[a-zA-Z0-9_\-./]+\.(py|txt|json|yaml|html|log)/.test(line)) {
-      className = 'text-violet-300/80';
-    }
-    // Empty lines - small spacing
-    else if (line.trim() === '') {
-      return <div key={index} className="h-1" />;
-    }
-    
-    // Clean ANSI codes from display
-    const displayLine = line.replace(/\[\d+m/g, '');
-    
-    return (
-      <div key={index} className={cn('py-0.5 leading-relaxed', className)} style={lineStyle}>
-        {displayLine || '\u00A0'}
-      </div>
-    );
-  });
-};
 
 // Copy button component
 const CopyButton = ({ value }: { value: string }) => {
@@ -154,23 +77,21 @@ export const LogsPage = () => {
   const navigate = useNavigate();
   const { runId } = useParams<{ runId: string }>();
   const runQuery = useRuntimeRun(runId ?? '');
-  const [artifactsState, setArtifactsState] = useState<AsyncLoaded<Record<string, string>>>({
-    isPending: true,
-    data: {},
-  });
   const [activeTab, setActiveTab] = useState<'console' | 'fullLog'>('console');
+  const [wrap, setWrap] = useState(true);
   const iframeRef = useRef<HTMLIFrameElement>(null);
-
   const run: Run | undefined = runQuery.data;
-
+  const consoleQuery = useQuery({
+    queryKey: ['run-console', runId],
+    queryFn: ({ signal }) => getRuntimeConsole(runId!, signal),
+    enabled: Boolean(runId),
+    refetchInterval: run?.status === RunStatus.RUNNING ? 5000 : false,
+  });
+  const refetchConsole = consoleQuery.refetch;
+  const runStatus = run?.status;
   useEffect(() => {
-    if (!runId) {
-      return;
-    }
-    collectRunArtifacts(runId, setArtifactsState, {
-      artifact_names: [OUTPUT_ARTIFACT_NAME],
-    });
-  }, [runId]);
+    if (runStatus !== undefined && runStatus !== RunStatus.RUNNING) void refetchConsole();
+  }, [runStatus, refetchConsole]);
 
   if (!runId) {
     return (
@@ -205,12 +126,9 @@ export const LogsPage = () => {
     );
   }
 
-  const logContent =
-    artifactsState.data?.[OUTPUT_ARTIFACT_NAME] ||
-    artifactsState.errorMessage ||
-    'Log output not available for this run.';
+  const logContent = consoleQuery.data?.text ?? '';
 
-  const logHtmlUrl = `${baseUrl}/api/runs/${runId}/log.html`;
+  const logHtmlUrl = `${baseUrl}/api/runs/${encodeURIComponent(runId)}/log.html`;
 
   return (
     <div className="h-full flex flex-col p-8 space-y-6">
@@ -307,15 +225,23 @@ export const LogsPage = () => {
               <span className="text-sm font-medium text-muted-foreground uppercase tracking-wide">
                 Console Output
               </span>
-              <CopyButton value={logContent} />
+              <div className="flex items-center gap-2">
+                <span role="status">{run.status === RunStatus.RUNNING ? 'Snapshot; refreshes every 5 seconds' : 'Console snapshot'}</span>
+                <Button variant="ghost" size="sm" onClick={() => { void consoleQuery.refetch(); void runQuery.refetch(); }}>Refresh</Button>
+                <Button variant="ghost" size="sm" onClick={() => setWrap(!wrap)}>{wrap ? 'Disable wrap' : 'Enable wrap'}</Button>
+                <CopyButton value={logContent} />
+              </div>
             </div>
             <div className="flex-1 overflow-auto p-5">
-              {artifactsState.isPending ? (
-                <div className="text-base text-muted-foreground">Loading log output...</div>
+              {consoleQuery.isPending ? (
+                <div>Loading console snapshot...</div>
+              ) : consoleQuery.error ? (
+                <ErrorBanner message={`Console output unavailable: ${consoleQuery.error.message}`} />
               ) : (
-                <div className="font-mono text-sm leading-relaxed">
-                  {colorizeOutput(logContent)}
-                </div>
+                <>
+                  {consoleQuery.data?.truncated && <p>Showing the last 256 KiB; earlier output is omitted. <a className="underline" href={`/artifacts/${encodeURIComponent(runId)}`}>Open artifacts</a> to download the complete output.</p>}
+                  <pre className={cn('font-mono text-sm', wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre')}>{logContent || 'Console output is empty.'}</pre>
+                </>
               )}
             </div>
           </div>

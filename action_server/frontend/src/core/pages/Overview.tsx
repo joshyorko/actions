@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useActionServerContext } from "@/shared/context/actionServerContext";
+import { RunStatus } from "@/shared/types";
 
 export const OverviewPage = () => {
   const { loadedActions, loadedRuns, loadedServerConfig } =
@@ -12,6 +13,9 @@ export const OverviewPage = () => {
     loadedActions.isPending ||
     loadedRuns.isPending ||
     loadedServerConfig.isPending;
+  const runs = loadedRuns.data ?? [];
+  const running = runs.filter((run) => run.status === RunStatus.RUNNING).length;
+  const failed = runs.filter((run) => run.status === RunStatus.FAILED).length;
 
   if (unavailable) {
     return (
@@ -99,10 +103,10 @@ export const OverviewPage = () => {
           >
             <h2 className="font-medium">Runs</h2>
             <p className="mt-2 text-2xl font-semibold">
-              {loadedRuns.data?.length ?? 0}
+              {runs.length}
             </p>
             <p className="mt-1 text-sm text-muted-foreground">
-              {loadedRuns.data?.length ? "Recent Runtime runs" : "No runs yet"}
+              {runs.length ? `Recent runs loaded. ${running} running and ${failed} failed in this sample.` : "No runs in the loaded history"}
             </p>
           </Link>
         </div>
