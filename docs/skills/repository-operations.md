@@ -30,6 +30,11 @@ behavior on Windows.
   Check exceptional idle-worker exit in `test_pool_and_import_boundaries.py`.
   Running workers and native shutdown need separate verification. Resolve
   non-snapshot relative imports against the datadir. Keep escaping symlinks absolute.
+- Acquire a nested SQLite SAVEPOINT before increasing transaction depth.
+  Deny creation with a SQLite authorizer and verify the same connection can
+  commit a later nested transaction. For captured descendants, use only the
+  remaining shared cleanup deadline after the wrapper exits. Retain process
+  identity and surface wait errors.
 
 ## Pinned RCC on a newer workstation
 
