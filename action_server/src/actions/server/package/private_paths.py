@@ -19,9 +19,9 @@ def private_roots(root: Path, datadir: Path | None = None) -> set[Path]:
     ):
         configured = os.environ.get(variable)
         home = (Path(configured).expanduser() if configured else default()).resolve()
-        if home == root:
+        if root.is_relative_to(home):
             raise ActionServerValidationError(
-                f"Move {variable} outside the package root."
+                f"Move the package root outside {variable}."
             )
         excluded.add(home)
     if datadir is not None:

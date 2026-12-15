@@ -8427,3 +8427,12 @@ The browser-origin tests explicitly enable Chromium sandboxing. A successful
 product-evidence fixture run does not qualify that browser isolation gate.
 Check host user-namespace support before interpreting missing Chromium
 descendants as an application cleanup regression.
+
+### Package roots and Runtime homes
+
+ZIP and native snapshots reject package roots at or below the resolved
+Actions or Robots home. A home nested in authored source is omitted.
+On Linux with Python 3.12, ZIP traversal omits an external directory link
+and a native snapshot rejects it. Run `test_package_build_boundary.py`
+for actual output checks. Windows junctions and explicit generated
+staging have separate acceptance requirements.

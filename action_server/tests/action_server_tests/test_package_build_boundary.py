@@ -149,3 +149,63 @@ def test_zip_in_current_directory_does_not_include_itself(tmp_path, monkeypatch)
         result = build_package(Path("."), ".", "", True)
         with zipfile.ZipFile(result.package_path) as contents:
             assert contents.namelist() == ["package.yaml"]
+
+
+@pytest.mark.parametrize("home_variable", ["ACTIONS_HOME", "ROBOTS_HOME"])
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_package_inside_configured_home_is_rejected(
+    tmp_path, monkeypatch, home_variable, snapshot
+):
+    from actions.server._action_package_handler import ActionPackageHandler
+    from actions.server._errors_action_server import ActionServerValidationError
+    from actions.server.package._package_build import build_package
+
+    home = tmp_path / "home"
+    package = home / "package"
+    package.mkdir(parents=True)
+    (package / "package.yaml").write_text("name: Example\nspec-version: v2\n")
+    (package / "token").write_bytes(b"SYNTHETIC_HOME_CANARY")
+    monkeypatch.setenv("ACTIONS_HOME", str(tmp_path / "other-actions-home"))
+    monkeypatch.setenv("ROBOTS_HOME", str(tmp_path / "other-robots-home"))
+    monkeypatch.setenv(home_variable, str(home))
+    monkeypatch.setattr("actions.server._cli_impl._main_retcode", lambda *a, **k: 0)
+    archive = tmp_path / "example.zip"
+    archive.write_bytes(b"last-good")
+    with pytest.raises(ActionServerValidationError, match=home_variable):
+        if snapshot:
+            ActionPackageHandler(
+                str(package), tmp_path / "data"
+            ).prepare_runtime_source_snapshot()
+        else:
+            build_package(package, str(tmp_path), "", True)
+    assert archive.read_bytes() == b"last-good"
+    assert (package / "token").read_bytes() == b"SYNTHETIC_HOME_CANARY"
+
+
+def test_directory_symlink_zip_and_snapshot_selection(tmp_path, monkeypatch):
+    from actions.server._action_package_handler import ActionPackageHandler
+    from actions.server._errors_action_server import ActionServerValidationError
+    from actions.server.package._package_build import build_package
+
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "package.yaml").write_text("name: Example\nspec-version: v2\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "token").write_bytes(b"SYNTHETIC_EXTERNAL_CANARY")
+    try:
+        (package / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+    monkeypatch.setattr("actions.server._cli_impl._main_retcode", lambda *a, **k: 0)
+    result = build_package(package, str(tmp_path), "", True)
+    with zipfile.ZipFile(result.package_path) as archive:
+        assert "linked/token" not in archive.namelist()
+        assert all(
+            b"SYNTHETIC_EXTERNAL_CANARY" not in archive.read(name)
+            for name in archive.namelist()
+        )
+    with pytest.raises(ActionServerValidationError, match="directory symlinks"):
+        ActionPackageHandler(
+            str(package), tmp_path / "data"
+        ).prepare_runtime_source_snapshot()
