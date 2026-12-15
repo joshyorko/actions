@@ -8472,3 +8472,42 @@ including the summary filter allowlist and pagination. Logs and Artifacts
 should request the four-field header on entry. Only explicit inspection
 on Logs should request complete inputs and results. Check the metadata,
 console and detail requests independently in Chromium.
+
+### Interpreting a full Runtime run
+
+For a non-snapshot import check, run the datadir, external and escaping-link
+variants of `test_non_snapshot_import_resolves_relative_to_datadir_not_cwd`
+from outside the repository using the installed wheel. Verify module origins
+and candidate hashes separately from source-mode tests.
+
+Record the launch commit, worktree status and command alongside JUnit and
+complete failure traces. A progress line cannot identify the failing assertion
+or establish coverage of later source changes. Use a separate temporary
+directory for a serial reproduction. Do not attribute a timeout to load
+without evidence from the failing path.
+
+The Knowledge corpus-lifetime test publishes a seed ingestion before it
+changes source-log expiry. A rejection during ingestion does not exercise
+search or expiry. Inspect the exception context locally using only synthetic
+data. Total test duration includes fixture setup and cannot prove operation
+deadline or lease expiry.
+
+For an owned PostgreSQL fixture, the shared transaction and concurrent
+migration tests use `ACTIONS_TEST_DATABASE_URL`. The 22-to-23 child-lineage
+migration and prelaunch replay use `ACTIONS_INVOICE_TEST_POSTGRES`. Require
+the latter with `ACTIONS_REQUIRE_INVOICE_PROVIDERS=1`. Never point these
+tests at a live database.
+
+The Dakota UI test requires the source-bound native manifest and measured
+frozen or embedded payload. Its consumer tests require frozen and Go-wrapper
+binaries, measured Core and Work Items wheels and an isolated RCC home.
+Follow `.github/workflows/frontend-build-unauthenticated.yml` for artifact
+production. A source pytest run or an isolated wheel cannot qualify these
+native gates.
+
+When checking Overview filters, seed each requested status. Assert the
+summary response and History selection together. Verify the Logs and
+Artifacts metadata requests before opening the inputs and result inspector.
+A missing artifact directory produces an empty list. The artifact-list and
+console handlers still retrieve the Run internally. Bounded HTTP responses
+do not establish bounded server memory.
