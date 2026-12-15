@@ -666,7 +666,7 @@ def generate_func_from_action(
         cookies = dict(request.cookies)
         response_handler = ResponseHandler(response)
 
-        # Only the two documented context envelopes may move from HTTP
+        # Only the documented action context may move from HTTP
         # headers to the body. Admission and callback metadata stay server-owned.
         if headers.get(HEADER_ACTION_INVOCATION_CONTEXT):
             if not isinstance(inputs, dict) or "body" not in inputs:
@@ -675,9 +675,7 @@ def generate_func_from_action(
                 )
             body_inputs = inputs.pop("body")
             for key, value in inputs.items():
-                if key not in ("x-action-context", "x-data-context") or not isinstance(
-                    value, str
-                ):
+                if key != "x-action-context" or not isinstance(value, str):
                     raise RequestValidationError(["Invalid invocation context field."])
                 headers[key] = value
             inputs = body_inputs

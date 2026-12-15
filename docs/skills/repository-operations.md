@@ -23,7 +23,8 @@ behavior on Windows.
 
 - Reject invalid legacy Action input before creating a Run or artifact directory.
   With `x-action-invocation-context`, the body envelope accepts only `body`
-  and string `x-action-context` and `x-data-context` fields. This check follows
+  and a string `x-action-context` field. Retired data contexts are rejected.
+  This check follows
   ingress authentication. MCP uses its own wrapper and native grants are checked
   separately. Exercise `test_async_delivery.py` and `test_server_headers_in_body.py`.
   A refused loopback listener exercises the transport budget. Preserve the

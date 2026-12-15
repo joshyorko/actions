@@ -126,6 +126,7 @@ def test_completion_before_async_commit(admission, monkeypatch, timeout):
     [
         {"body": {"n": "bad"}},
         {"body": {"n": 1}, "authorization": "body"},
+        {"body": {"n": 1}, "x-data-context": "retired"},
         {"body": {"n": 1}, "X-Action-Invocation-Context": "forged"},
         {"body": {"n": 1}, "x-actions-async-callback": "ignored"},
         {"body": {"n": 1}, "x-action-context": []},
