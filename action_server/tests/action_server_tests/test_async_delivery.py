@@ -150,3 +150,54 @@ def test_rejected_before_admission(admission, monkeypatch, body):
         asyncio.run(route(Response(), request))
     for operation in admission:
         operation.assert_not_called()
+
+
+def test_callback_refusal_preserves_result_and_redacts_url(
+    admission, caplog, monkeypatch
+):
+    import socket
+
+    import actions_http
+
+    with socket.socket() as listener:
+        # A bound, non-listening loopback socket prevents port reuse.
+        listener.bind(("127.0.0.1", 0))
+        action = runner(
+            callback=f"http://127.0.0.1:{listener.getsockname()[1]}/private-canary"
+        )
+        action._future = Future()
+        action._future.set_result("completed")
+        post = Mock(wraps=actions_http.post)
+        monkeypatch.setattr(actions_http, "post", post)
+        action._deliver_callback()
+    assert post.call_count == 3
+    assert action._future.result() == "completed"
+    assert action._run_id in caplog.text
+    assert "private-canary" not in caplog.text
+
+
+@pytest.mark.parametrize("outcome", ["raised", "cancelled", "sync", "no_callback"])
+def test_callback_requires_async_result(admission, monkeypatch, outcome):
+    import actions_http
+
+    post = Mock()
+    monkeypatch.setattr(actions_http, "post", post)
+    action = runner(
+        timeout=2, callback="" if outcome == "no_callback" else "http://127.0.0.1/"
+    )
+    if outcome in ("raised", "cancelled"):
+        action._future = Future()
+        if outcome == "raised":
+            action._future.set_exception(ValueError("worker error"))
+        else:
+            action._future.cancel()
+        action._deliver_callback()
+    else:
+        if outcome == "no_callback":
+            action.timeout = 0
+        monkeypatch.setattr(action, "_run_action_impl", lambda: "completed")
+        assert action.run_in_thread() == (
+            "completed" if outcome == "sync" else "async-return"
+        )
+        assert action._future.result(3) == "completed"
+    post.assert_not_called()

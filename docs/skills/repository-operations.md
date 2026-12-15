@@ -26,6 +26,8 @@ behavior on Windows.
   and string `x-action-context` and `x-data-context` fields. This check follows
   ingress authentication. MCP uses its own wrapper and native grants are checked
   separately. Exercise `test_async_delivery.py` and `test_server_headers_in_body.py`.
+  A refused loopback listener exercises the transport budget. Preserve the
+  terminal result and keep the callback URL out of failure diagnostics.
 - Pool contexts dispose their own pool and restore the last active context.
   Check exceptional idle-worker exit in `test_pool_and_import_boundaries.py`.
   Running workers and native shutdown need separate verification. Resolve

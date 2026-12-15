@@ -69,3 +69,6 @@ attempts, a ten-second socket timeout and no automatic redirects or transport
 retries. The Run ID and optional request ID stay the same. Deduplicate effects
 by Run ID because an acknowledgment can be lost. Delivery failure leaves
 the Run outcome unchanged. Process exit can interrupt delivery.
+
+A refused connection uses the same three-attempt budget. The terminal
+diagnostic identifies the Run and failure class and omits the callback URL.
