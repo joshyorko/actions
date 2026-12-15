@@ -8369,3 +8369,18 @@ generation unchanged, and a damaged active generation falls back to a retained
 verified generation. Keep historical starter IDs available while replacements
 and their compatibility path remain incomplete; do not shrink the embedded
 bundle as part of a review-only catalog handoff.
+
+### Interpreting local lock contention
+
+Use the complete decimal PID from the first line of the mutex receipt for
+diagnostics. A live PID alone cannot establish ownership or justify killing
+a process. Check `test_mutex_diagnostics.py` against both Runtime mutex
+implementations and the developer test helper. A timeout warning can precede
+continued waiting when the caller leaves `raise_error_on_timeout` disabled.
+Keep a long-running Robot readiness probe separate from other RCC consumers
+when measuring cold and warm latency.
+
+The browser-origin tests explicitly enable Chromium sandboxing. A successful
+product-evidence fixture run does not qualify that browser isolation gate.
+Check host user-namespace support before interpreting missing Chromium
+descendants as an application cleanup regression.
