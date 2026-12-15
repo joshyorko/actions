@@ -1109,64 +1109,105 @@ async def run_robot_task(
 
     get_artifact_storage().bind_run(run.id, run.relative_artifacts_dir, run.__dict__)
 
-    # Notify run state listeners
+    # Register before publishing the run so queued runs can be cancelled.
+    runtime_info = get_global_runs_state().create_run_runtime_info(run.id)
     get_global_runs_state().on_run_inserted(run)
 
-    # Schedule background task to execute the robot
-    async def _execute_robot():
-        # Use robots RCC instance (uses ROBOTS_HOME / ~/.robots) to avoid holotree lock contention with actions
-        rcc = get_rcc_robots()
+    class _RobotProgress:
+        @property
+        def cancelled(self):
+            return runtime_info.is_canceled()
 
-        # Set up paths
-        package_path = Path(request.robot_package_path)
-        if not package_path.exists():
-            raise RuntimeError(f"Robot package not found: {package_path}")
+    progress = _RobotProgress()
 
-        # Detect which config format is used: robot.yaml (older) or package.yaml (newer)
-        robot_yaml = package_path / "robot.yaml"
-        package_yaml = package_path / "package.yaml"
+    def _check_cancelled():
+        if runtime_info.is_canceled():
+            raise RuntimeError("Robot run cancelled")
 
-        # Determine the config file for RCC task run and the env file for environment creation
-        if robot_yaml.exists():
-            # Older robot.yaml format - uses separate conda.yaml for dependencies
-            robot_config_file = robot_yaml
+    def _execute_robot_impl():
+        import time
 
-            # Find conda.yaml for environment creation
-            # It's typically in the same directory, referenced in environmentConfigs
-            conda_yaml = package_path / "conda.yaml"
-            if not conda_yaml.exists():
-                # Try to find it from environmentConfigs in robot.yaml
-                try:
-                    with open(robot_yaml, "r") as f:
-                        robot_data = yaml.safe_load(f)
-                    env_configs = robot_data.get("environmentConfigs", [])
-                    for env_config in env_configs:
-                        if env_config.endswith("conda.yaml"):
-                            potential_conda = package_path / env_config
-                            if potential_conda.exists():
-                                conda_yaml = potential_conda
-                                break
-                except Exception:
-                    pass
+        initial_time = time.monotonic()
 
-            if not conda_yaml.exists():
-                raise RuntimeError(
-                    f"conda.yaml not found in {package_path} (required for robot.yaml format)"
+        def _finish_robot():
+            state = get_global_runs_state()
+            with state.legacy_terminal_commit(run.id, runtime_info) as cancelled:
+                if cancelled:
+                    run.status = RunStatus.CANCELLED
+                    run.result = None
+                    run.error_message = "Robot run cancelled"
+                run.run_time = time.monotonic() - initial_time
+                with db.transaction():
+                    db.update(run, "status", "result", "error_message", "run_time")
+            try:
+                state.on_run_changed(
+                    run,
+                    {
+                        "status": run.status,
+                        "result": run.result,
+                        "error_message": run.error_message,
+                        "run_time": run.run_time,
+                    },
                 )
-
-            env_config_file = conda_yaml
-            log.info(
-                f"Using robot.yaml format with conda.yaml for environment: {robot_config_file}"
-            )
-        elif package_yaml.exists():
-            # Newer package.yaml format - dependencies are inline
-            robot_config_file = package_yaml
-            env_config_file = package_yaml
-            log.info(f"Using package.yaml format: {robot_config_file}")
-        else:
-            raise RuntimeError(f"No robot.yaml or package.yaml found in {package_path}")
+            except Exception:
+                log.exception("Unable to notify listeners of terminal robot run")
 
         try:
+            _check_cancelled()
+            # Use robots RCC instance (uses ROBOTS_HOME / ~/.robots) to avoid holotree lock contention with actions
+            rcc = get_rcc_robots()
+
+            # Set up paths
+            package_path = Path(request.robot_package_path)
+            if not package_path.exists():
+                raise RuntimeError(f"Robot package not found: {package_path}")
+
+            # Detect which config format is used: robot.yaml (older) or package.yaml (newer)
+            robot_yaml = package_path / "robot.yaml"
+            package_yaml = package_path / "package.yaml"
+
+            # Determine the config file for RCC task run and the env file for environment creation
+            if robot_yaml.exists():
+                # Older robot.yaml format - uses separate conda.yaml for dependencies
+                robot_config_file = robot_yaml
+
+                # Find conda.yaml for environment creation
+                # It's typically in the same directory, referenced in environmentConfigs
+                conda_yaml = package_path / "conda.yaml"
+                if not conda_yaml.exists():
+                    # Try to find it from environmentConfigs in robot.yaml
+                    try:
+                        with open(robot_yaml, "r") as f:
+                            robot_data = yaml.safe_load(f)
+                        env_configs = robot_data.get("environmentConfigs", [])
+                        for env_config in env_configs:
+                            if env_config.endswith("conda.yaml"):
+                                potential_conda = package_path / env_config
+                                if potential_conda.exists():
+                                    conda_yaml = potential_conda
+                                    break
+                    except Exception:
+                        pass
+
+                if not conda_yaml.exists():
+                    raise RuntimeError(
+                        f"conda.yaml not found in {package_path} (required for robot.yaml format)"
+                    )
+
+                env_config_file = conda_yaml
+                log.info(
+                    f"Using robot.yaml format with conda.yaml for environment: {robot_config_file}"
+                )
+            elif package_yaml.exists():
+                # Newer package.yaml format - dependencies are inline
+                robot_config_file = package_yaml
+                env_config_file = package_yaml
+                log.info(f"Using package.yaml format: {robot_config_file}")
+            else:
+                raise RuntimeError(
+                    f"No robot.yaml or package.yaml found in {package_path}"
+                )
+
             # Update run status to running
             run.status = RunStatus.RUNNING
             with db.transaction():
@@ -1182,7 +1223,9 @@ async def run_robot_task(
                     env_config_file, devenv=False
                 ),
                 devenv=False,
+                progress_reporter=progress,
             )
+            _check_cancelled()
             if not env_result.success:
                 raise RuntimeError(
                     f"Failed to create robot environment: {env_result.message}"
@@ -1245,6 +1288,7 @@ async def run_robot_task(
             output_file = artifacts_dir / "__action_server_output.txt"
 
             # Run the robot task
+            _check_cancelled()
             with robot_task_environment(env_vars) as env_file:
                 rcc_args.extend(["-e", str(env_file)])
                 result = rcc._run_rcc(
@@ -1252,7 +1296,10 @@ async def run_robot_task(
                     timeout=3600,  # 1 hour timeout
                     cwd=str(package_path),
                     show_interactive_output=True,
+                    progress_reporter=progress,
                 )
+
+            _check_cancelled()
 
             # Save output to file for logs page
             try:
@@ -1286,27 +1333,18 @@ async def run_robot_task(
                 run.status = RunStatus.FAILED
                 run.error_message = result.message
 
-            with db.transaction():
-                db.update(run, "status", "result", "error_message")
-
-            get_global_runs_state().on_run_changed(
-                run,
-                {
-                    "status": run.status,
-                    "result": run.result,
-                    "error_message": run.error_message,
-                },
-            )
+            _finish_robot()
 
         except Exception as e:
             log.exception("Error executing robot task")
             run.status = RunStatus.FAILED
+            run.result = None
             run.error_message = str(e)
-            with db.transaction():
-                db.update(run, "status", "error_message")
-            get_global_runs_state().on_run_changed(
-                run, {"status": RunStatus.FAILED, "error_message": str(e)}
-            )
+            _finish_robot()
+
+    def _execute_robot():
+        with db.connect():
+            _execute_robot_impl()
 
     background_tasks.add_task(_execute_robot)
 

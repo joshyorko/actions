@@ -215,6 +215,15 @@ class RunsState:
                 # Finished run, remove from runtime info.
                 self._run_id_to_runtime_info.pop(run_copy.id, None)
 
+    @contextmanager
+    def legacy_terminal_commit(self, run_id: str, runtime_info: RunRuntimeInfo):
+        """Order a legacy terminal write against cancellation admission."""
+        with self.semaphore:
+            if self._run_id_to_runtime_info.get(run_id) is not runtime_info:
+                raise RuntimeError("Legacy run no longer owns its runtime state")
+            yield runtime_info.is_canceled()
+            self._run_id_to_runtime_info.pop(run_id, None)
+
     def cancel_run(self, run_id: str) -> bool:
         """
         Cancels a run.

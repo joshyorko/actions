@@ -35,6 +35,14 @@ behavior on Windows.
   commit a later nested transaction. For captured descendants, use only the
   remaining shared cleanup deadline after the wrapper exits. Retain process
   identity and surface wait errors.
+- Legacy `/api/robots/run` performs RCC work in a background thread with a
+  thread-local database connection. Elapsed time includes preparation and
+  artifact collection and is persisted before terminal notification. Older
+  Runs may have no duration. A cancellation request in legacy Run state
+  does not establish process-tree cleanup or shutdown recovery. Register
+  the Run before insertion notification. The in-process semaphore orders
+  cancellation against terminal commit. A cancellation accepted first clears
+  a successful result. A failed commit retains cancellation ownership.
 
 ## Pinned RCC on a newer workstation
 

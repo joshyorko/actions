@@ -121,6 +121,7 @@ class Rcc(object):
         hide_in_log: Optional[str] = None,
         log_output: bool = True,
         redact_certificate_errors: bool = False,
+        progress_reporter=None,
     ) -> RCCActionResult:
         """
         Returns an ActionResult where the result is the stdout of the executed command.
@@ -164,19 +165,21 @@ class Rcc(object):
                 # We have 2 main modes here: one in which we can print the output
                 # interactively while the command is running and another where
                 # we only print if some error happened.
-                if not show_interactive_output:
+                if not show_interactive_output and progress_reporter is None:
                     boutput = check_output(args, timeout=timeout, **kwargs)
                 else:
 
                     def on_output(content):
                         try:
-                            sys.stderr.buffer.write(content)
+                            if show_interactive_output:
+                                sys.stderr.buffer.write(content)
                         except BaseException:
                             log.exception("Error reporting interactive output.")
 
                     boutput = check_output_interactive(
                         args,
                         timeout=timeout,
+                        progress_reporter=progress_reporter,
                         on_stderr=on_output,
                         on_stdout=on_output,
                         **kwargs,
@@ -235,6 +238,11 @@ class Rcc(object):
             log.exception(msg)
             return RCCActionResult(cmdline, success=False, message=msg)
 
+        if progress_reporter is not None and progress_reporter.cancelled:
+            return RCCActionResult(
+                cmdline, success=False, message="RCC execution cancelled"
+            )
+
         output = boutput.decode("utf-8", "replace")
 
         do_log_as_info = log_output and (
@@ -272,7 +280,12 @@ class Rcc(object):
         )
 
     def create_env_and_get_vars(
-        self, datadir: Path, package_yaml: Path, package_yaml_hash: str, devenv: bool
+        self,
+        datadir: Path,
+        package_yaml: Path,
+        package_yaml_hash: str,
+        devenv: bool,
+        progress_reporter=None,
     ) -> ActionResult[EnvInfo]:
         """
         Creates the environment if needed. Note: this function needs to be
@@ -310,9 +323,17 @@ class Rcc(object):
                     ),
                 )
 
-        env_info_result = self._create_env_and_get_vars(
-            package_yaml, package_yaml_hash, devenv
-        )
+        if progress_reporter is None:
+            env_info_result = self._create_env_and_get_vars(
+                package_yaml, package_yaml_hash, devenv
+            )
+        else:
+            env_info_result = self._create_env_and_get_vars(
+                package_yaml,
+                package_yaml_hash,
+                devenv,
+                progress_reporter=progress_reporter,
+            )
         if env_info_result.success:
             assert isinstance(env_info_result.result, EnvInfo)
             dump = {
@@ -328,7 +349,11 @@ class Rcc(object):
         return datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f%Z")
 
     def _create_env_and_get_vars(
-        self, package_yaml: Path, package_yaml_hash: str, devenv: bool
+        self,
+        package_yaml: Path,
+        package_yaml_hash: str,
+        devenv: bool,
+        progress_reporter=None,
     ) -> ActionResult[EnvInfo]:
         """ """
         args = [
@@ -357,6 +382,11 @@ class Rcc(object):
             show_interactive_output=not self.profile_target
             and logging.root.level <= logging.DEBUG,
             redact_certificate_errors=bool(self.profile_target),
+            **(
+                {"progress_reporter": progress_reporter}
+                if progress_reporter is not None
+                else {}
+            ),
         )
 
         def return_failure(msg: Optional[str]) -> ActionResult[EnvInfo]:
