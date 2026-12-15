@@ -234,8 +234,9 @@ def import_action_package(
             # If the directory can be made relative to the datadir, save the
             # directory as relative.
             directory_path = import_path.relative_to(datadir)
-            assert import_path.samefile(directory_path)
-        except (AssertionError, ValueError):
+            import_path.resolve().relative_to(datadir.resolve())
+            assert import_path.samefile(datadir / directory_path)
+        except (AssertionError, OSError, ValueError):
             # Otherwise use the absolute path.
             directory_path = import_path
 

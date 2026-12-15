@@ -57,8 +57,8 @@ class WorkerRetirementResult:
 
 
 def _create_server_socket(host: str, port: int):
+    server = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
     try:
-        server = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         if sys.platform == "win32":
             server.setsockopt(SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1)
         else:
@@ -66,8 +66,11 @@ def _create_server_socket(host: str, port: int):
 
         server.bind((host, port))
         server.settimeout(None)
-    except Exception:
-        server.close()
+    except BaseException:
+        try:
+            server.close()
+        except Exception:
+            log.exception("Unable to close worker listener after setup failure.")
         raise
 
     return server
@@ -1416,6 +1419,8 @@ class ActionsProcessPool:
 
 
 _actions_process_pool: Optional[ActionsProcessPool] = None
+_actions_process_pool_contexts: List[ActionsProcessPool] = []
+_actions_process_pool_context_lock = threading.Lock()
 
 
 @contextmanager
@@ -1426,11 +1431,28 @@ def setup_actions_process_pool(
 ):
     global _actions_process_pool
 
-    _actions_process_pool = ActionsProcessPool(
-        settings, action_package_id_to_action_package, actions
-    )
-    yield
-    _actions_process_pool = None
+    pool = ActionsProcessPool(settings, action_package_id_to_action_package, actions)
+    with _actions_process_pool_context_lock:
+        _actions_process_pool_contexts.append(pool)
+        _actions_process_pool = pool
+    try:
+        yield
+    finally:
+        body_failed = sys.exc_info()[0] is not None
+        with _actions_process_pool_context_lock:
+            _actions_process_pool_contexts.remove(pool)
+            if _actions_process_pool is pool:
+                _actions_process_pool = (
+                    _actions_process_pool_contexts[-1]
+                    if _actions_process_pool_contexts
+                    else None
+                )
+        try:
+            pool.dispose()
+        except Exception:
+            if not body_failed:
+                raise
+            log.exception("Unable to dispose worker pool after context failure.")
 
 
 def get_actions_process_pool() -> ActionsProcessPool:
