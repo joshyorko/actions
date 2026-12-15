@@ -263,3 +263,7 @@ two pages of synthetic Runs and large result canaries. Load an older page,
 then search for a Run outside the loaded rows. Inspect network requests and
 response bytes. Each summary must contain at most 200 rows, omit the canaries
 and avoid detail requests until explicit inspection.
+
+Use `npm run test` or `npm exec -- vitest run sbom-determinism.test.ts`
+for the SBOM regression. Its child process invokes the package scripts
+through `npm_execpath`, which direct Vitest execution can leave unset.
