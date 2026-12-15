@@ -32,7 +32,7 @@ def _wheel(directory, name, version, filename=None):
 
 
 def _pip_report(overrides=None):
-    packages = module.EXPECTED_PUBLIC_PACKAGES
+    packages = module.EXPECTED_PUBLIC_PROFILES[module.EXPECTED_RUNTIME]
     overrides = overrides or {}
     install = []
     for name, expected in packages.items():
@@ -180,7 +180,7 @@ def test_child_guard_rejects_symlink_pythonpath_into_checkout(tmp_path):
     assert "source checkout" in result.stderr
 
 
-def test_accepts_only_exact_public_core_and_helper_wheels(tmp_path):
+def test_accepts_only_exact_public_companion_wheels(tmp_path):
     report = tmp_path / "pip-report.json"
     report.write_text(json.dumps(_pip_report()))
     actual = module.verify_public_package_report(report)
@@ -190,7 +190,9 @@ def test_accepts_only_exact_public_core_and_helper_wheels(tmp_path):
             "url": expected["url"],
             "sha256": expected["sha256"],
         }
-        for name, expected in module.EXPECTED_PUBLIC_PACKAGES.items()
+        for name, expected in module.EXPECTED_PUBLIC_PROFILES[
+            module.EXPECTED_RUNTIME
+        ].items()
     }
 
 
@@ -205,7 +207,7 @@ def test_reads_utf8_pip_report_independent_of_windows_locale(tmp_path):
     report = tmp_path / "pip-report.json"
     report.write_text(json.dumps(report_data, ensure_ascii=False), encoding="utf-8")
     assert set(module.verify_public_package_report(report)) == set(
-        module.EXPECTED_PUBLIC_PACKAGES
+        module.EXPECTED_PUBLIC_PROFILES[module.EXPECTED_RUNTIME]
     )
 
 
@@ -492,6 +494,7 @@ def test_candidate_sdk_install_is_explicit_and_preserves_public_core_helper_pins
     assert str(sdk.resolve()) in command
     assert "actions-core==1.0.2" in command
     assert "actions-http-helper==1.0.3" in command
+    assert "actions-work-items==0.4.4" not in command
     assert "--no-deps" not in command
     with pytest.raises(ValueError, match="Unexpected Runtime version"):
         module.validate_runtime_metadata(runtime)
@@ -624,6 +627,9 @@ def test_candidate_core_report_requires_exact_local_bytes_and_keeps_helper_pin(
 ):
     core = _wheel(tmp_path, "actions-core", "1.1.0a1")
     helper = module.EXPECTED_PUBLIC_PACKAGES["actions-http-helper"]
+    sdk = module.EXPECTED_PUBLIC_PROFILES[module.EXPECTED_RUNTIME][
+        "actions-work-items"
+    ]
     payload = {
         "install": [
             {
@@ -645,6 +651,13 @@ def test_candidate_core_report_requires_exact_local_bytes_and_keeps_helper_pin(
                 "download_info": {
                     "url": helper["url"],
                     "archive_info": {"hashes": {"sha256": helper["sha256"]}},
+                },
+            },
+            {
+                "metadata": {"name": "actions-work-items", "version": sdk["version"]},
+                "download_info": {
+                    "url": sdk["url"],
+                    "archive_info": {"hashes": {"sha256": sdk["sha256"]}},
                 },
             },
         ]

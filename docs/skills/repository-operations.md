@@ -2040,9 +2040,21 @@ and `INPUT_SHA256` to the raw repository-owned input files. CRLF input bytes
 remain distinct from LF input bytes.
 The command runs inside each cp312/cp313 platform test environment after
 cibuildwheel installs its repaired `{wheel}`. The separate uncached cp312 canary
-keeps the exact published Core 1.0.2 and Helper 1.0.3 provenance checks and runs
-the same full installed-wheel probe. Source-wheel uninstall-order tests reuse
-that probe but qualify their own rebuilt wheels only.
+selects an exact companion profile by Runtime version: Runtime 1.0.4 uses Core
+1.0.2, HTTP Helper 1.0.3 and Work Items 0.4.4; Runtime 1.3.0 uses Core 1.1.2,
+HTTP Helper 1.0.3 and Work Items 0.6.0. It pins all three distributions and
+checks their resolver-report URLs and SHA-256 hashes before the same full
+installed-wheel probe. In PR candidate mode, Core and Work Items report entries
+must bind to the exact local candidate wheel paths and hashes while HTTP Helper
+remains public. `pip check` alone does not establish which companion artifacts
+the resolver selected. Source-wheel uninstall-order tests reuse that probe but
+qualify their own rebuilt wheels only.
+`--installed-wheel` checks the already-installed test environment; it does not
+install the Runtime wheel itself. For a local reproduction, use a fresh venv,
+install the Runtime and selected companion wheels with the verifier's
+`install_command`, then invoke the verifier with that venv's Python. Do not use
+the package's Poetry environment for this probe: its editable monorepo paths
+fail the source-checkout import guard.
 `{project}` is the package root, including the isolated manylinux `/project`
 copy. Exclude the monorepo parent from imports only when the package is
 `action_server` and the parent contains `AGENTS.md`, `actions/src`, and

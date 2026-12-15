@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -371,7 +372,230 @@ def test_published_runtime_floor_install_pins_exact_public_core_and_helper():
         str(wheel.resolve()),
         "actions-core==1.0.2",
         "actions-http-helper==1.0.3",
+        "actions-work-items==0.4.4",
     ]
+
+
+def test_runtime_130_public_install_pins_all_published_companions():
+    verifier = load_floor_verifier()
+    python = ROOT / "isolated" / "bin" / "python"
+    wheel = ROOT / "dist" / "actions_runtime-1.3.0-cp312-cp312-manylinux.whl"
+    report = ROOT / "install-report.json"
+
+    assert verifier.install_command(
+        python, wheel, report, expected_runtime="1.3.0"
+    ) == [
+        str(python),
+        "-m",
+        "pip",
+        "install",
+        "--isolated",
+        "--no-cache-dir",
+        "--index-url",
+        "https://pypi.org/simple",
+        "--only-binary=:all:",
+        "--report",
+        str(report),
+        str(wheel.resolve()),
+        "actions-core==1.1.2",
+        "actions-http-helper==1.0.3",
+        "actions-work-items==0.6.0",
+    ]
+
+
+def test_public_package_report_binds_runtime_130_work_items_artifact(tmp_path):
+    verifier = load_floor_verifier()
+    sdk = verifier.EXPECTED_PUBLIC_PROFILES["1.3.0"]["actions-work-items"]
+    report = tmp_path / "pip-report.json"
+    report.write_text(
+        json.dumps(
+            {
+                "install": [
+                    {
+                        "metadata": {"name": "actions-work-items", "version": "0.6.0"},
+                        "download_info": {
+                            "url": sdk["url"],
+                            "archive_info": {"hashes": {"sha256": sdk["sha256"]}},
+                        },
+                    }
+                ]
+            }
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="omits required public packages"):
+        verifier.verify_public_package_report(report, expected_runtime="1.3.0")
+
+    payload = json.loads(report.read_text())
+    payload["install"].extend(
+        {
+            "metadata": {"name": name, "version": expected["version"]},
+            "download_info": {
+                "url": expected["url"],
+                "archive_info": {"hashes": {"sha256": expected["sha256"]}},
+            },
+        }
+        for name, expected in verifier.EXPECTED_PUBLIC_PROFILES["1.3.0"].items()
+        if name != "actions-work-items"
+    )
+    report.write_text(json.dumps(payload))
+    observed = verifier.verify_public_package_report(report, expected_runtime="1.3.0")
+    assert observed["actions-work-items"] == sdk
+
+    payload["install"][0]["download_info"]["archive_info"]["hashes"][
+        "sha256"
+    ] = "0" * 64
+    report.write_text(json.dumps(payload))
+    with pytest.raises(RuntimeError, match="PyPI artifact SHA-256"):
+        verifier.verify_public_package_report(report, expected_runtime="1.3.0")
+
+    with pytest.raises(RuntimeError, match="No exact public companion profile"):
+        verifier.install_command(
+            Path("/consumer/python"),
+            tmp_path / "runtime.whl",
+            report,
+            expected_runtime="1.4.0",
+        )
+
+
+def test_installed_companion_versions_must_match_selected_runtime_profile():
+    verifier = load_floor_verifier()
+    verifier.verify_installed_companion_versions(
+        {
+            "actions-core": "1.1.2",
+            "actions-http-helper": "1.0.3",
+            "actions-work-items": "0.6.0",
+        },
+        expected_runtime="1.3.0",
+    )
+    with pytest.raises(RuntimeError, match="Installed companion versions differ"):
+        verifier.verify_installed_companion_versions(
+            {
+                "actions-core": "1.0.2",
+                "actions-http-helper": "1.0.3",
+                "actions-work-items": "0.5.0",
+            },
+            expected_runtime="1.3.0",
+        )
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["actions-core", "actions-http-helper", "actions-work-items"],
+)
+def test_runtime_130_installed_profile_rejects_each_missing_companion(missing):
+    verifier = load_floor_verifier()
+    versions = {
+        "actions-core": "1.1.2",
+        "actions-http-helper": "1.0.3",
+        "actions-work-items": "0.6.0",
+    }
+    del versions[missing]
+
+    with pytest.raises(RuntimeError, match="Installed companion versions differ"):
+        verifier.verify_installed_companion_versions(
+            versions, expected_runtime="1.3.0"
+        )
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["actions-core", "actions-http-helper", "actions-work-items"],
+)
+def test_runtime_130_public_report_rejects_each_missing_companion(tmp_path, missing):
+    verifier = load_floor_verifier()
+    packages = verifier.EXPECTED_PUBLIC_PROFILES["1.3.0"]
+    report = tmp_path / "pip-report.json"
+    report.write_text(
+        json.dumps(
+            {
+                "install": [
+                    {
+                        "metadata": {"name": name, "version": expected["version"]},
+                        "download_info": {
+                            "url": expected["url"],
+                            "archive_info": {"hashes": {"sha256": expected["sha256"]}},
+                        },
+                    }
+                    for name, expected in packages.items()
+                    if name != missing
+                ]
+            }
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="omits required public packages"):
+        verifier.verify_public_package_report(report, expected_runtime="1.3.0")
+
+
+def test_same_build_candidate_report_binds_core_and_work_items_wheels(tmp_path):
+    verifier = load_floor_verifier()
+    candidates = {}
+    for name, version, filename in (
+        ("actions-core", "1.1.2", "actions_core-1.1.2-py3-none-any.whl"),
+        (
+            "actions-work-items",
+            "0.6.0",
+            "actions_work_items-0.6.0-py3-none-any.whl",
+        ),
+    ):
+        wheel = tmp_path / filename
+        with zipfile.ZipFile(wheel, "w") as archive:
+            stem = name.replace("-", "_")
+            archive.writestr(
+                f"{stem}-{version}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            )
+        candidates[name] = wheel
+
+    items = []
+    for name, expected in verifier.EXPECTED_PUBLIC_PROFILES["1.3.0"].items():
+        wheel = candidates.get(name)
+        items.append(
+            {
+                "metadata": {
+                    "name": name,
+                    "version": verifier._distribution_version(wheel, name)
+                    if wheel
+                    else expected["version"],
+                },
+                "download_info": {
+                    "url": wheel.resolve().as_uri() if wheel else expected["url"],
+                    "archive_info": {
+                        "hashes": {
+                            "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()
+                            if wheel
+                            else expected["sha256"]
+                        }
+                    },
+                },
+            }
+        )
+    report = tmp_path / "pip-report.json"
+    report.write_text(json.dumps({"install": items}))
+
+    observed = verifier.verify_public_package_report(
+        report,
+        expected_runtime="1.3.0",
+        candidate_core=candidates["actions-core"],
+        candidate_sdk=candidates["actions-work-items"],
+    )
+    assert observed["actions-core"]["url"] == candidates["actions-core"].as_uri()
+    assert observed["actions-work-items"]["url"] == candidates[
+        "actions-work-items"
+    ].as_uri()
+
+    command = verifier.install_command(
+        Path("/consumer/python"),
+        tmp_path / "runtime.whl",
+        report,
+        expected_runtime="1.3.0",
+        candidate_core=candidates["actions-core"],
+        candidate_sdk=candidates["actions-work-items"],
+    )
+    assert str(candidates["actions-core"].resolve()) in command
+    assert str(candidates["actions-work-items"].resolve()) in command
+    assert "actions-work-items==0.6.0" not in command
 
 
 def _native_release_provenance_step():
