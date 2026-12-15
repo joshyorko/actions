@@ -7638,6 +7638,16 @@ then map each search parameter to immutable inputs. Require actual child rejecti
 of undeclared/changed-parameter lookups, real success/failure receipts and authorized
 artifact rereads after process restart. Keep compiler checks separate from execution.
 
+`action_server/scripts/qualify_lane_b_installed_knowledge.py` checks complete
+page inventories against independent expected hits, cross-page provenance
+and retained bytes. Obtain the pages through the authorized lifecycle.
+The checker alone cannot establish HTTP authorization, installed execution
+or an actual restart.
+
+The browser-origin fixture publishes the Node PID through an exclusive
+temporary file and rename. The delayed publication test verifies the PID.
+Use the deadline integration test separately for Chromium descendant cleanup.
+
 Installed acceptance harnesses bound offline operator CLI calls and run under a
 dedicated subreaper supervisor. Stopping only the Runtime PID does not prove cleanup
 of RCC descendants that start separate sessions. Track only owned descendants with
