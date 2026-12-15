@@ -59,6 +59,8 @@ behavior on Windows.
 - `/api/runs/{run_id}/console` returns a UTF-8 snapshot of the last 256 KiB
   of source bytes with a truncation flag. Refresh to see later output.
   Unstructured text does not establish severity.
+  Include the console GET in the configured-key guard inventory. Check both
+  startup modes and exercise denial before reading the body or Run state.
 
 
 - Robot discovery can omit malformed packages and report an empty environment
