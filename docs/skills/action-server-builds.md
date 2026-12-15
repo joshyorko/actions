@@ -241,3 +241,10 @@ rows and replace only the failed job's partial uploads. Each artifact's smoke
 and producer receipts must agree on the actual producing attempt. A later
 assembly attempt can include completed rows from earlier attempts in the same
 run. The plan and assembled bundle keep their original artifact identities.
+
+If resolve or assembly fails after uploading its plan or bundle, preserve
+the artifact and inspect the original attempt before a retry. These names
+are immutable within the run. A repeated upload can fail on the existing
+name. Job timeouts apply after runner assignment and cannot establish a
+queue deadline. A successful 1.3.0 qualification skips the protected job
+and supplies no evidence of approval or publication.
