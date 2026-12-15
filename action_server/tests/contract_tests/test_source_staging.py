@@ -621,3 +621,17 @@ def test_actual_copy_bytes_stay_within_policy_bounds(
             root_fd, destination_fd, ["input"], protected_input_names=[]
         )
     assert list(destination_path.iterdir()) == []
+
+
+def test_explicit_private_input_is_rejected_before_staging(
+    tmp_path, root_fd, destination
+):
+    path, fd = destination
+    private = tmp_path / ".actions-private"
+    private.mkdir()
+    (private / "connector").write_bytes(b"synthetic")
+    with pytest.raises(ValueError, match="private"):
+        _stager().stage_selected_files(
+            root_fd, fd, [".actions-private/connector"], protected_input_names=[]
+        )
+    assert not list(path.iterdir())

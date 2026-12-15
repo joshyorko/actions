@@ -19,6 +19,7 @@ from typing import Iterable, Iterator, TypeVar
 
 from actions.server._portable_paths import (
     is_portable_path_component,
+    is_private_source_path,
     portable_path_collision_key,
 )
 from actions.server.deployments.canonical import canonicalize_json
@@ -79,6 +80,8 @@ def _validated_parts(path: str) -> tuple[str, ...]:
         raise ValueError("source path must be relative POSIX text")
 
     parts = tuple(path.split("/"))
+    if is_private_source_path(parts):
+        raise ValueError("Move private credentials outside generated package source")
     if len(parts) > MAX_PATH_DEPTH:
         raise ValueError("source path exceeds the depth limit")
     for part in parts:

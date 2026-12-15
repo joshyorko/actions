@@ -1,5 +1,24 @@
 # Repository Operations
 
+## Package inclusion and credential boundaries
+
+Keep Runtime credentials outside source. Reserve `.actions-private` for
+private material and `.api_key` for the Runtime key. ZIP and native snapshots
+omit these names, nested Actions and Robots homes and configured datadir state.
+Hard-linked files are refused because an alias can point to a private inode.
+Use an independent copy of authored content.
+Generated inventories reject explicit selections of these private names.
+A filename extension alone does not identify credentials. Move configured
+secret files out of the package before building.
+
+ZIP applies `package.yaml` exclusions, native snapshots apply Core defaults
+and Runtime state exclusions, and generated revisions require explicit bounded
+inputs. Check actual bytes using `test_package_build_boundary.py`,
+`test_rcc_runtime_source_snapshots.py` and `test_source_staging.py`.
+ZIP commits a completed archive by replacement. Check that a source change
+during open leaves the previous archive intact. Recheck Windows reparse
+behavior on Windows.
+
 ## Pinned RCC on a newer workstation
 
 The developer gateway validates RCC `v18.19.8`. A newer `rcc` on `PATH` can fail

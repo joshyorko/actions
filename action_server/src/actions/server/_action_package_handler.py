@@ -1,7 +1,6 @@
 import hashlib
 import logging
 import shutil
-import stat
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -152,6 +151,11 @@ class ActionPackageHandler:
 
         from actions.server._errors_action_server import ActionServerValidationError
         from actions.server.package.package_exclude import PackageExcludeHandler
+        from actions.server.package.private_paths import (
+            private_member,
+            private_roots,
+            read_member,
+        )
 
         source_root = self._import_path.resolve(strict=True)
         source_store = self._datadir / ".rcc-runtime-sources"
@@ -166,36 +170,9 @@ class ActionPackageHandler:
         # Runtime state is not authored package source. In particular, a
         # datadir nested below the package must not copy databases, credentials
         # or Run artifacts into each successive source generation.
-        excluded_roots: set[Path] = set()
-        runtime_paths = [source_store]
         datadir = self._datadir.resolve()
-        if datadir != source_root:
-            runtime_paths.append(datadir)
-        else:
-            # --datadir=. is a supported layout. Keep the authored files, but
-            # exclude the Runtime-owned entries instead of the entire root.
-            runtime_paths.extend(
-                datadir / name
-                for name in (
-                    "server.db",
-                    "server.db-wal",
-                    "server.db-shm",
-                    "server.db-journal",
-                    "workitems.db",
-                    "workitems.db-wal",
-                    "workitems.db-shm",
-                    "workitems.db-journal",
-                    "artifacts",
-                    "work_item_files",
-                    "secrets",
-                    "env-info",
-                    "rcc-receipts",
-                    "tmpdir",
-                    "server_log.txt",
-                    "action_server.lock",
-                    ".api_key",
-                )
-            )
+        excluded_roots = private_roots(source_root, datadir)
+        runtime_paths = [source_store]
         from ._settings import get_settings
 
         try:
@@ -223,10 +200,7 @@ class ActionPackageHandler:
                 excluded_roots.add(excluded_relative)
 
         def is_runtime_state(relative: Path) -> bool:
-            return any(
-                relative == excluded or excluded in relative.parents
-                for excluded in excluded_roots
-            )
+            return private_member(relative, excluded_roots)
 
         def source_files(root: Path) -> list[tuple[Path, str]]:
             files = sorted(
@@ -261,8 +235,7 @@ class ActionPackageHandler:
             digest = hashlib.sha256()
             for path, relative in source_files(root):
                 relative_bytes = relative.encode("utf-8")
-                payload = path.read_bytes()
-                mode = stat.S_IMODE(path.stat().st_mode)
+                payload, mode = read_member(root, path, excluded_roots)
                 digest.update(len(relative_bytes).to_bytes(8, "big"))
                 digest.update(relative_bytes)
                 digest.update(mode.to_bytes(4, "big"))
@@ -307,7 +280,9 @@ class ActionPackageHandler:
             for source, relative in files_before:
                 target = staging / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
+                payload, mode = read_member(source_root, source, excluded_roots)
+                target.write_bytes(payload)
+                target.chmod(mode)
             if signature(source_root) != source_signature:
                 raise ActionServerValidationError(
                     "RCC package source changed while its generation was being snapshotted"

@@ -1,0 +1,100 @@
+"""Private Runtime state and identity-checked reads of authored package files."""
+
+import os
+import stat
+from pathlib import Path
+
+from actions.server._errors_action_server import ActionServerValidationError
+from actions.server._portable_paths import is_private_source_path
+
+
+def private_roots(root: Path, datadir: Path | None = None) -> set[Path]:
+    from actions.server._settings import get_actions_home, get_robots_home
+
+    root = root.resolve()
+    excluded = set()
+    for variable, default in (
+        ("ACTIONS_HOME", get_actions_home),
+        ("ROBOTS_HOME", get_robots_home),
+    ):
+        configured = os.environ.get(variable)
+        home = (Path(configured).expanduser() if configured else default()).resolve()
+        if home == root:
+            raise ActionServerValidationError(
+                f"Move {variable} outside the package root."
+            )
+        excluded.add(home)
+    if datadir is not None:
+        data = datadir.resolve()
+        if data == root:
+            excluded.update(
+                data / name
+                for name in (
+                    "artifacts",
+                    "work_item_files",
+                    "secrets",
+                    "env-info",
+                    "rcc-receipts",
+                    "tmpdir",
+                    "server_log.txt",
+                    "action_server.lock",
+                    ".rcc-runtime-sources",
+                )
+            )
+            excluded.update(
+                data / (name + suffix)
+                for name in ("server.db", "workitems.db")
+                for suffix in ("", "-wal", "-shm", "-journal")
+            )
+        else:
+            excluded.add(data)
+    return {path.relative_to(root) for path in excluded if path.is_relative_to(root)}
+
+
+def private_member(relative: Path, excluded: set[Path]) -> bool:
+    return is_private_source_path(relative.parts) or any(
+        relative.is_relative_to(path) for path in excluded
+    )
+
+
+def read_member(root: Path, path: Path, excluded: set[Path]) -> tuple[bytes, int]:
+    """Read from the checked open file and reject changes before returning bytes."""
+    relative = path.relative_to(root)
+    error = ActionServerValidationError(
+        f"Unsafe or changed package file {relative}. Move credentials outside source and remove unsafe links."
+    )
+    try:
+        target = path.resolve(strict=True)
+        if not target.is_relative_to(root) or private_member(
+            target.relative_to(root), excluded
+        ):
+            raise error
+        before = target.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise error
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        with os.fdopen(os.open(target, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (
+                not os.path.samestat(before, opened)
+                or path.resolve(strict=True) != target
+            ):
+                raise error
+            payload = stream.read()
+            after = os.fstat(stream.fileno())
+            if (
+                not os.path.samestat(after, path.stat())
+                or path.resolve(strict=True) != target
+                or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_ctime_ns != after.st_ctime_ns
+                or len(payload) != before.st_size
+            ):
+                raise error
+            return payload, stat.S_IMODE(after.st_mode)
+    except (OSError, RuntimeError) as exc:
+        raise error from exc
