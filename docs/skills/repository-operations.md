@@ -8447,3 +8447,12 @@ reader exit. Run `test_worker_reader_retirement.py` with
 `test_actions_process_pool.py` in a fresh pytest temp directory. The first
 holds a real pipe reader open across child reap. The second covers actual
 pool construction, reuse, crash and disposal.
+
+### Inspecting individual Runs
+
+Request `id`, `numbered_id`, `start_time` and `status` as repeated `fields`
+parameters on the Run fields endpoint. This exact set uses a SQL projection
+on database hits and excludes scoped Runs. Other field sets retain the
+legacy full-Run behavior. Missing database rows can fall back to the
+artifact binding manifest. That path can decode complete Run metadata and
+is not bounded in memory. Keep authorization and binding validation intact.

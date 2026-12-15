@@ -22,6 +22,14 @@ log = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
+class RunFieldsMetadata:
+    id: str
+    status: int
+    start_time: str
+    numbered_id: int
+
+
+@dataclass(slots=True)
 class RunChangeEvent:
     ev: Literal["added", "changed"]
     run: "Run"
@@ -193,6 +201,19 @@ class RunsState:
             query += " ORDER BY r.numbered_id DESC LIMIT ? OFFSET ?"
             values.extend((limit, offset))
             return db.select(RunSummaryRecord, query, values)
+
+    def get_run_fields_metadata(self, run_id: str) -> RunFieldsMetadata:
+        """Project the fields used by the Run inspection header from the database."""
+        assert run_id, "Run id cannot be empty."
+        assert self.semaphore._value == 0, "Clients must acquire the semaphore."
+        with self._db.connect():
+            return self._db.first(
+                RunFieldsMetadata,
+                "SELECT id, status, start_time, numbered_id FROM run "
+                "WHERE id = ? AND NOT EXISTS "
+                "(SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)",
+                [run_id],
+            )
 
     def get_run_from_id(self, run_id: str) -> "Run":
         """

@@ -117,6 +117,21 @@ def show_run_fields(
 ):
     import dataclasses
 
+    if fields and set(fields) == {"id", "numbered_id", "status", "start_time"}:
+        from ._runs_state_cache import get_global_runs_state
+
+        state = get_global_runs_state()
+        if state.is_scoped_run(run_id):
+            raise fastapi.HTTPException(
+                status_code=404, detail=f"Unknown run id: {run_id}"
+            )
+        try:
+            with state.semaphore:
+                return dataclasses.asdict(state.get_run_fields_metadata(run_id))
+        except KeyError:
+            # Keep artifact-only Run fallback and its existing validation unchanged.
+            pass
+
     run = get_run_by_id(run_id)
     dct = dataclasses.asdict(run)
     if fields:
