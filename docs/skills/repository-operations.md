@@ -3223,6 +3223,18 @@ with a short bound only: a descendant may inherit the pipes, so unbounded
 
 ### Action Server tunnel verification
 
+Named Cloudflare mode validates its HTTPS URL before spawn and drains both
+pipes with bounded readers. The recorded port does not configure or verify
+named ingress. Quick mode supplies the requested local port. A running
+connector alone cannot establish edge readiness. Keep source simulation,
+installed native operation and live client receipts separate.
+
+Gate 0 in the [authorization draft](../design/mcp-authorization-draft.md)
+remains a prerequisite for managed profiles. A connection would hold reusable
+provider configuration, a profile would bind a package and explicit permissions,
+and an activation would own a time-limited listener and connector. Lease expiry
+and OAuth grant revocation need independent evidence.
+
 Community `--expose` startup tries the selected or available open-source tunnel
 providers, logs a bounded failure when all providers fail, and leaves the
 `TunnelManager` inactive; the wrapper boundary is covered separately from provider

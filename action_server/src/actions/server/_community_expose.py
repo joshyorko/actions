@@ -644,8 +644,7 @@ class CloudflareProvider(BaseTunnelProvider):
     """
     Cloudflare Tunnel provider.
 
-    Uses cloudflared to create production-grade tunnels.
-    Will auto-download cloudflared if not available.
+    Uses an installed cloudflared binary.
     Requires either:
     1. Pre-configured tunnel (CLOUDFLARE_TUNNEL_TOKEN env var)
     2. Quick tunnel mode (no config, temporary URL)
@@ -681,6 +680,27 @@ class CloudflareProvider(BaseTunnelProvider):
         tunnel_token = os.environ.get("CLOUDFLARE_TUNNEL_TOKEN")
 
         if tunnel_token:
+            public_url = os.environ.get("CLOUDFLARE_TUNNEL_URL", "")
+            try:
+                parsed_url = urlsplit(public_url)
+                valid_url = (
+                    parsed_url.scheme == "https"
+                    and bool(parsed_url.hostname)
+                    and parsed_url.username is None
+                    and parsed_url.password is None
+                    and not parsed_url.query
+                    and not parsed_url.fragment
+                    and not any(
+                        character.isspace() or ord(character) < 32
+                        for character in public_url
+                    )
+                )
+                parsed_url.port  # Validate an explicitly supplied port.
+            except ValueError:
+                valid_url = False
+            if not valid_url:
+                raise RuntimeError("Configured Cloudflare tunnel URL is invalid.")
+
             # Use pre-configured tunnel
             child_env = os.environ.copy()
             child_env.pop("CLOUDFLARE_TUNNEL_TOKEN", None)
@@ -689,25 +709,12 @@ class CloudflareProvider(BaseTunnelProvider):
                 [self._cloudflared_path, "tunnel", "run"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,  # Capture stderr separately
-                bufsize=1,
+                bufsize=-1,
                 env=child_env,
             )
             del child_env
             del tunnel_token
-            # For pre-configured tunnels, the URL is known from config
-            # User should set CLOUDFLARE_TUNNEL_URL env var
-            public_url = os.environ.get("CLOUDFLARE_TUNNEL_URL", "")
-            parsed_url = urlsplit(public_url)
-            if (
-                parsed_url.scheme != "https"
-                or not parsed_url.hostname
-                or parsed_url.username is not None
-                or parsed_url.password is not None
-                or parsed_url.query
-                or parsed_url.fragment
-            ):
-                await _stop_process_async(process)
-                raise RuntimeError("Configured Cloudflare tunnel URL is invalid.")
+            await self._wait_for_url(process, configured_url=public_url)
         else:
             # Use quick tunnel (temporary URL)
             process = subprocess.Popen(
@@ -732,7 +739,11 @@ class CloudflareProvider(BaseTunnelProvider):
         )
 
     async def _wait_for_url(
-        self, process: subprocess.Popen, timeout: float = 60.0
+        self,
+        process: subprocess.Popen,
+        timeout: float = 60.0,
+        *,
+        configured_url: str | None = None,
     ) -> str:
         """Wait for cloudflared to output the public URL."""
         # Match cloudflared quick tunnel URLs like https://random-words.trycloudflare.com
@@ -744,9 +755,11 @@ class CloudflareProvider(BaseTunnelProvider):
         output: queue.Queue[tuple[str, bytes | None]] = queue.Queue(maxsize=64)
         cancel_readers = threading.Event()
         url_found = threading.Event()
+        if configured_url is not None:
+            url_found.set()
         streams = (
-            (process.stdout, "stdout"),
-            (process.stderr, "stderr"),
+            (getattr(process, "stdout", None), "stdout"),
+            (getattr(process, "stderr", None), "stderr"),
         )
 
         def read_stream(descriptor: int, stream_name: str) -> None:
@@ -803,6 +816,10 @@ class CloudflareProvider(BaseTunnelProvider):
                     )
                     reader.start()
                     readers.append(reader)
+            if configured_url is not None:
+                if process.poll() is not None:
+                    raise RuntimeError("cloudflared exited before tunnel startup.")
+                return configured_url
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

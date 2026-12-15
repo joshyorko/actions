@@ -143,32 +143,104 @@ def test_owned_process_stop_escalates_and_does_not_signal_twice():
 
 
 def test_cloudflare_configured_tunnel_requires_public_https_url(monkeypatch):
-    class Process:
-        pid = 1234
-        returncode = None
-        terminated = False
-
-        def poll(self):
-            return self.returncode
-
-        def terminate(self):
-            self.terminated = True
-            self.returncode = 0
-
-        def wait(self, timeout):
-            return self.returncode
-
-    process = Process()
     monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/cloudflared")
-    monkeypatch.setattr("subprocess.Popen", lambda *_args, **_kwargs: process)
+    monkeypatch.setattr(
+        "subprocess.Popen", lambda *_args, **_kwargs: pytest.fail("must not spawn")
+    )
     monkeypatch.setenv("CLOUDFLARE_TUNNEL_TOKEN", "synthetic-secret")
     monkeypatch.delenv("CLOUDFLARE_TUNNEL_URL", raising=False)
 
     with pytest.raises(RuntimeError, match="URL is invalid") as error:
         asyncio.run(CloudflareProvider().start(8080))
 
-    assert process.terminated
     assert "synthetic-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "url", ["https://example.test:bad", "https://[invalid", "https://example.test/\n"]
+)
+def test_cloudflare_invalid_configured_url_never_spawns(monkeypatch, url):
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_TOKEN", "synthetic-secret")
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", url)
+    monkeypatch.setattr(
+        "subprocess.Popen", lambda *_args, **_kwargs: pytest.fail("must not spawn")
+    )
+    provider = CloudflareProvider()
+    provider._cloudflared_path = "cloudflared"
+    with pytest.raises(RuntimeError, match="URL is invalid") as exc:
+        asyncio.run(provider.start(8080))
+    assert "synthetic-secret" not in str(exc.value)
+
+
+def test_configured_cloudflare_drains_both_pipes_and_stops(monkeypatch, tmp_path):
+    marker = tmp_path / "drained"
+    code = (
+        "import os, pathlib, time; "
+        "data = b'x' * 65536; "
+        "[(os.write(1, data), os.write(2, data)) for _ in range(32)]; "
+        f"pathlib.Path({str(marker)!r}).write_text('done'); "
+        "time.sleep(30)"
+    )
+    popen = subprocess.Popen
+
+    def fake_popen(_command, **kwargs):
+        return popen([sys.executable, "-c", code], **kwargs)
+
+    monkeypatch.setattr("actions.server._community_expose.subprocess.Popen", fake_popen)
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_TOKEN", "synthetic-secret")
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://runtime.example.test")
+    provider = CloudflareProvider()
+    provider._cloudflared_path = "cloudflared"
+
+    async def check():
+        tunnel = await provider.start(8080)
+        try:
+            deadline = time.monotonic() + 5
+            while not marker.exists() and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            assert marker.exists(), "child blocked while writing its output pipes"
+            assert tunnel.process.poll() is None
+        finally:
+            await provider.stop(tunnel)
+        assert tunnel.process.poll() is not None
+        assert all(
+            not reader.is_alive() for reader in tunnel.process._cloudflared_readers
+        )
+
+    asyncio.run(check())
+
+
+def test_configured_cloudflare_reader_setup_failure_reaps_child(monkeypatch):
+    import os
+
+    popen = subprocess.Popen
+    set_blocking = os.set_blocking
+    processes = []
+    calls = 0
+
+    def fake_popen(_command, **kwargs):
+        process = popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+        processes.append(process)
+        return process
+
+    def fail_second(descriptor, blocking):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("pipe setup failed")
+        set_blocking(descriptor, blocking)
+
+    monkeypatch.setattr("actions.server._community_expose.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("actions.server._community_expose.os.set_blocking", fail_second)
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_TOKEN", "synthetic-secret")
+    monkeypatch.setenv("CLOUDFLARE_TUNNEL_URL", "https://runtime.example.test")
+    provider = CloudflareProvider()
+    provider._cloudflared_path = "cloudflared"
+    with pytest.raises(OSError, match="pipe setup failed"):
+        asyncio.run(provider.start(8080))
+    assert len(processes) == 1
+    assert processes[0].poll() is not None
+    assert all(not reader.is_alive() for reader in processes[0]._cloudflared_readers)
 
 
 @pytest.mark.parametrize(
@@ -273,9 +345,11 @@ def test_cloudflare_token_is_passed_through_child_environment(monkeypatch, caplo
     provider = CloudflareProvider()
     provider._cloudflared_path = "cloudflared"
 
-    asyncio.run(provider.start(8080))
+    tunnel = asyncio.run(provider.start(8080))
 
     assert "synthetic-secret" not in captured["command"]
+    assert "8080" not in " ".join(captured["command"])
+    assert tunnel.local_port == 8080
     assert "inherited-override" not in captured["env"].values()
     assert captured["env"]["TUNNEL_TOKEN"] == "synthetic-secret"
     assert "CLOUDFLARE_TUNNEL_TOKEN" not in captured["env"]

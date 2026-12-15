@@ -63,3 +63,20 @@ Separate client-side CIMD tests should cover positive and negative metadata
 documents at the authorization-server boundary. None of these Runtime or
 external-server properties is proven by the pinned-SDK-only test in this
 checkpoint.
+
+## Gate 0 evidence required for managed OAuth
+
+The candidate pairs a named, remotely managed Cloudflare Tunnel with Access
+Managed OAuth. Access owns the challenge and discovery. Runtime would verify
+the Access assertion and enforce a local package policy. Keep the canonical
+MCP URL, OAuth resource and authorization server, and assertion issuer and
+application audience distinct. Enrollment requires a verified human claim
+and local authorization before binding the issuer and subject.
+
+This design remains unqualified. Before implementation, obtain disposable
+provider and client approval. Record entitlement, registration, callbacks,
+signed human claim shape, discovery and connector versions. Demonstrate
+ChatGPT and Codex login, a harmless call, refresh, denial, scoped revocation
+and cleanup. Static bearer tests cannot qualify this flow. If the combination
+fails, compare a specific external issuer and resource registration against
+an embedded proxy with its additional signing, consent and token storage.

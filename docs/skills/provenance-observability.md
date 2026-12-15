@@ -551,3 +551,13 @@ ancestry, process group and executable bytes; source-cwd equality alone can miss
 a live execution. A failed observer before cancellation is not a cancellation
 result. Prove early child termination while Runtime remains alive, with a
 bounded deadline shorter than the fixture's natural completion.
+
+### Exposure evidence
+
+Keep legacy connector startup, public challenge verification and authenticated
+MCP observation distinct. Record a nonsecret activation identifier, policy
+revision, absolute expiry, last verification time and pending cleanup steps
+when available. Separate local denial, stream closure, connector retirement
+and provider grant revocation. Redact bearer values, assertion headers,
+cookies, token files and management credentials from logs and receipts.
+Never infer an authenticated client or provider revocation from a process ID.

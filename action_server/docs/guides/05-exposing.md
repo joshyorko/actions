@@ -16,6 +16,15 @@ legacy startup path; it does not set the separate persisted `expose start/status
 lifecycle to ready. Local synthetic transport tests do not verify a live tunnel,
 provider availability, public TLS, or native Windows/macOS CI.
 
+Cloudflare quick tunnels forward to the requested local port. A configured
+Cloudflare tunnel uses `CLOUDFLARE_TUNNEL_TOKEN` and requires an HTTPS
+`CLOUDFLARE_TUNNEL_URL`. Configure that tunnel's ingress in Cloudflare to reach
+the intended local server and port: the named-tunnel command does not set or
+verify its origin target. Starting the connector and recording a URL do not
+prove that the public edge is ready or points to this server. The standalone
+`expose start/status` lifecycle reports `starting` with edge readiness
+unverified. Cloudflare Quick Tunnels have temporary URLs and do not support SSE.
+
 ### Authentication
 
 Currently the Action Server supports a basic authentication scheme using
