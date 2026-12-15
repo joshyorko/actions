@@ -19,6 +19,14 @@ ZIP commits a completed archive by replacement. Check that a source change
 during open leaves the previous archive intact. Recheck Windows reparse
 behavior on Windows.
 
+## Runtime failure and recovery controls
+
+- Reject invalid legacy Action input before creating a Run or artifact directory.
+  With `x-action-invocation-context`, the body envelope accepts only `body`
+  and string `x-action-context` and `x-data-context` fields. This check follows
+  ingress authentication. MCP uses its own wrapper and native grants are checked
+  separately. Exercise `test_async_delivery.py` and `test_server_headers_in_body.py`.
+
 ## Pinned RCC on a newer workstation
 
 The developer gateway validates RCC `v18.19.8`. A newer `rcc` on `PATH` can fail

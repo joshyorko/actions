@@ -55,3 +55,17 @@ regarding the run (to cancel the run, to get the result, get the current status,
 
 Also, if the `x-actions-async-callback` header is set, the action server will call the callback URL
 with the result of the action when it is finished.
+
+### Callback delivery
+
+An asynchronous response with a callback URL registers one in-process
+delivery for a returned result, even if the worker finishes during timeout
+handling. A synchronous response, cancellation or raised worker exception
+produces no result callback. Inspect the Run for its terminal state.
+
+Any HTTP 2xx response acknowledges delivery. Other responses and transport
+errors receive at most three attempts, with a half-second delay between
+attempts, a ten-second socket timeout and no automatic redirects or transport
+retries. The Run ID and optional request ID stay the same. Deduplicate effects
+by Run ID because an acknowledgment can be lost. Delivery failure leaves
+the Run outcome unchanged. Process exit can interrupt delivery.

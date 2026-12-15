@@ -283,8 +283,17 @@ class _ActionsRunner:
             HEADER_ACTIONS_ASYNC_CALLBACK, None
         )
         self._future: Optional[Future] = None
+        # Reject invalid input before allocating artifacts or admitting a Run.
+        try:
+            input_validator(inputs)
+        except Exception as e:
+            raise RequestValidationError(
+                [
+                    f"The received input arguments (sent in the body) do not conform to the expected API. Details: {e}"
+                ]
+            )
+
         self._run_id = gen_uuid("run")
-        self._returning_async_result = False
         self._run_status: Optional[int] = None
 
         self._relative_artifacts_path: str = _create_run_artifacts_dir(
@@ -342,65 +351,61 @@ class _ActionsRunner:
             return self._async_result()
 
     def _async_result(self) -> Any:
-        self._returning_async_result = True
+        from actions.server._robo_utils import run_in_thread
+
         self.response_handler.set_async_completion()
+        if self.callback_url:
+            assert self._future is not None
+            # Future serializes registration with completion. A finished Future
+            # invokes the hook inline, so never do network IO in the hook.
+            self._future.add_done_callback(
+                lambda completed: run_in_thread.run_in_thread(self._deliver_callback)
+            )
         return "async-return"
 
     def _run_action(self) -> Any:
-        """
-        This is where the action is actually run (to completion).
+        return self._run_action_impl()
 
-        If the action is async and the timeout for the async return
-        was reached, this will call the callback url with the result.
+    def _deliver_callback(self) -> None:
+        import actions_http
 
-        Returns:
-            The result of the action.
-        """
-        # Before even running the action, validate the inputs.
-        inputs: dict = self.inputs
-        input_validator: Callable[[dict], None] = self.input_validator
-        try:
-            input_validator(inputs)
-        except Exception as e:
-            raise RequestValidationError(
-                [
-                    f"The received input arguments (sent in the body) do not conform to the expected API. Details: {e}"
-                ]
-            )
+        future = self._future
+        assert future is not None and self.callback_url
+        if future.cancelled() or future.exception() is not None:
+            return
 
-        result = self._run_action_impl()
-        if self._returning_async_result:
-            # We're returning an async result, so, we need to call the callback.
-            if self.callback_url:
-                post_result = None
+        headers = {HEADER_ACTION_SERVER_RUN_ID: self._run_id}
+        if self.request_id:
+            headers[HEADER_ACTIONS_REQUEST_ID] = self.request_id
+
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.5)
+            try:
+                response = actions_http.post(
+                    self.callback_url,
+                    json=future.result(),
+                    headers=headers,
+                    timeout=10,
+                    retries=False,
+                    redirect=False,
+                    preload_content=False,
+                )
                 try:
-                    import actions_http
-
-                    headers: dict[str, str] = {
-                        HEADER_ACTION_SERVER_RUN_ID: self._run_id,
-                    }
-
-                    if self.request_id:
-                        headers[HEADER_ACTIONS_REQUEST_ID] = self.request_id
-
-                    for _i in range(3):  # Try up to 3 times before giving up.
-                        post_result = actions_http.post(
-                            self.callback_url,
-                            json=result,
-                            headers=headers,
-                        )
-                        if post_result.status == 200:
-                            break
-                        time.sleep(0.5)
-                    else:
-                        log.critical(
-                            f"Error posting callback to: {self.callback_url} for run id {self._run_id}.\nRequest id: {self.request_id}.\nResult: {post_result}"
-                        )
-                except Exception:
-                    log.exception(
-                        f"Error posting callback to: {self.callback_url} for run id {self._run_id}.\nRequest id: {self.request_id}.\nResult: {post_result}"
-                    )
-        return result
+                    if 200 <= response.status < 300:
+                        return
+                    failure = f"HTTP {response.status}"
+                finally:
+                    response.close()
+                    response.release_conn()
+            except Exception as exc:
+                # Transport errors can embed credential-bearing URLs.
+                failure = type(exc).__name__
+        log.error(
+            "Callback delivery failed for Run %s after 3 attempts (%s)",
+            self._run_id,
+            failure,
+        )
 
     def _run_action_impl(self) -> Any:
         from concurrent.futures import CancelledError
@@ -661,29 +666,21 @@ def generate_func_from_action(
         cookies = dict(request.cookies)
         response_handler = ResponseHandler(response)
 
-        # i.e.: if the `x-action-invocation-context` header is present, we
-        # expect it to contain a data envelope (`base64(encrypted_data(JSON.stringify(content)))` or
-        # `base64(JSON.stringify(content))`) with the invocation context.
-        #
-        # This also changes how the body is processed (in this case, each new entry
-        # in the body will internally map to a header, whereas the `body` in it will
-        # become the actual input).
-        #
-        # This is done because headers have a size restriction and we don't want to
-        # hit it (so, we enable passing things that are conceptually headers, such as
-        # `x-action-context` in the body of the request)
-        invocation_context = headers.get(HEADER_ACTION_INVOCATION_CONTEXT)
-        if invocation_context:  # Anything there means we expect the body to contain the additional contexts.
-            if isinstance(inputs, dict):
-                if "body" not in inputs:
-                    raise RequestValidationError(
-                        [
-                            "The received input arguments (sent in the body) do not contain the `body` key (which is expected when the `x-action-invocation-context` header is present)."
-                        ]
-                    )
-                use_inputs = inputs.pop("body")
-                headers.update(inputs)
-                inputs = use_inputs
+        # Only the two documented context envelopes may move from HTTP
+        # headers to the body. Admission and callback metadata stay server-owned.
+        if headers.get(HEADER_ACTION_INVOCATION_CONTEXT):
+            if not isinstance(inputs, dict) or "body" not in inputs:
+                raise RequestValidationError(
+                    ["Expected an invocation envelope with a body."]
+                )
+            body_inputs = inputs.pop("body")
+            for key, value in inputs.items():
+                if key not in ("x-action-context", "x-data-context") or not isinstance(
+                    value, str
+                ):
+                    raise RequestValidationError(["Invalid invocation context field."])
+                headers[key] = value
+            inputs = body_inputs
 
         return await func_internal(response_handler, inputs, headers, cookies)
 
