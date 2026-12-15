@@ -8456,3 +8456,10 @@ on database hits and excludes scoped Runs. Other field sets retain the
 legacy full-Run behavior. Missing database rows can fall back to the
 artifact binding manifest. That path can decode complete Run metadata and
 is not bounded in memory. Keep authorization and binding validation intact.
+
+### Candidate identity negatives
+
+Test Core and Work Items independently with a same-version public wheel
+substituted for the local candidate and with a mismatched digest at the
+correct local URI. Version equality cannot prove build identity. Retain
+the resolver report and verify each URL and digest before installed probes.

@@ -528,7 +528,19 @@ def test_runtime_130_public_report_rejects_each_missing_companion(tmp_path, miss
         verifier.verify_public_package_report(report, expected_runtime="1.3.0")
 
 
-def test_same_build_candidate_report_binds_core_and_work_items_wheels(tmp_path):
+@pytest.mark.parametrize(
+    "substitution",
+    [
+        None,
+        ("actions-core", "public"),
+        ("actions-core", "digest"),
+        ("actions-work-items", "public"),
+        ("actions-work-items", "digest"),
+    ],
+)
+def test_same_build_candidate_report_binds_core_and_work_items_wheels(
+    tmp_path, substitution
+):
     verifier = load_floor_verifier()
     candidates = {}
     for name, version, filename in (
@@ -573,6 +585,28 @@ def test_same_build_candidate_report_binds_core_and_work_items_wheels(tmp_path):
         )
     report = tmp_path / "pip-report.json"
     report.write_text(json.dumps({"install": items}))
+
+    if substitution:
+        distribution, kind = substitution
+        entry = next(item for item in items if item["metadata"]["name"] == distribution)
+        download = entry["download_info"]
+        if kind == "public":
+            public = verifier.EXPECTED_PUBLIC_PROFILES["1.3.0"][distribution]
+            download["url"] = public["url"]
+            download["archive_info"]["hashes"]["sha256"] = public["sha256"]
+            message = "public PyPI wheel URL"
+        else:
+            download["archive_info"]["hashes"]["sha256"] = "0" * 64
+            message = "PyPI artifact SHA-256"
+        report.write_text(json.dumps({"install": items}))
+        with pytest.raises(RuntimeError, match=message):
+            verifier.verify_public_package_report(
+                report,
+                expected_runtime="1.3.0",
+                candidate_core=candidates["actions-core"],
+                candidate_sdk=candidates["actions-work-items"],
+            )
+        return
 
     observed = verifier.verify_public_package_report(
         report,
