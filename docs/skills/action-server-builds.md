@@ -248,3 +248,18 @@ are immutable within the run. A repeated upload can fail on the existing
 name. Job timeouts apply after runner assignment and cannot establish a
 queue deadline. A successful 1.3.0 qualification skips the protected job
 and supplies no evidence of approval or publication.
+
+### Verify the embedded admin and Canvas assets
+
+After `npm ci` in the prepared frontend environment, run
+`poetry run invoke build-frontend --no-install` in `action_server`.
+Compare both entries in `_static_contents.FILE_CONTENTS` byte for byte with
+`frontend/dist/index.html` and `frontend/dist-canvas/index.html`. Validate
+the installed wheel again after embedding. A successful Vite build alone
+can leave the Runtime serving the earlier tracked HTML.
+
+For history acceptance, open `/runs` on an isolated Runtime with more than
+two pages of synthetic Runs and large result canaries. Load an older page,
+then search for a Run outside the loaded rows. Inspect network requests and
+response bytes. Each summary must contain at most 200 rows, omit the canaries
+and avoid detail requests until explicit inspection.
