@@ -68,6 +68,7 @@ def test_robot_preparation_failure_persists_duration_and_notifies(
         )
         terminal = events[-1]
         assert terminal.run.run_time == run.run_time
+        assert terminal.changes is not None
         assert terminal.changes["run_time"] == run.run_time
 
 
@@ -135,6 +136,7 @@ def test_completed_robot_artifacts_are_retrievable_after_restart(
         assert completed.run_time is not None
         assert math.isfinite(completed.run_time) and completed.run_time >= 0
         assert events[-1].run.run_time == completed.run_time
+        assert events[-1].changes is not None
         assert events[-1].changes["run_time"] == completed.run_time
         assert name in {item.name for item in _api_run.get_run_artifacts(run_id)}
         key = get_artifact_storage().run_storage_key(run_id)

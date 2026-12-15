@@ -43,6 +43,9 @@ behavior on Windows.
   the Run before insertion notification. The in-process semaphore orders
   cancellation against terminal commit. A cancellation accepted first clears
   a successful result. A failed commit retains cancellation ownership.
+  Assert that terminal notifications carry a changes mapping before checking
+  its elapsed time. Use a real waiting task and probe unrelated HTTP traffic
+  during execution for responsiveness evidence.
 
 ## Pinned RCC on a newer workstation
 
