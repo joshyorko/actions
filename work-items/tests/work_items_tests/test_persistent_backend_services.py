@@ -31,7 +31,7 @@ def redis_adapter(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def mongo_adapter(monkeypatch):
+def mongo_adapter(tmp_path, monkeypatch):
     import pymongo
 
     from actions.work_items import DocumentDBAdapter
@@ -45,6 +45,7 @@ def mongo_adapter(monkeypatch):
     monkeypatch.setenv("RC_WORKITEM_QUEUE_NAME", "service_jobs")
     monkeypatch.setenv("RC_WORKITEM_OUTPUT_QUEUE_NAME", "service_results")
     monkeypatch.setenv("RC_WORKITEM_ORPHAN_TIMEOUT_MINUTES", "0")
+    monkeypatch.setenv("RC_WORKITEM_FILES_DIR", str(tmp_path / "mongo-files"))
     adapter = DocumentDBAdapter()
     yield adapter
     client.drop_database(database)
@@ -145,6 +146,51 @@ def test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup(mongo_
         )
         == 0
     )
+
+
+def test_mongodb_ordinary_recovery_reports_only_own_transitions(mongo_adapter):
+    from datetime import datetime, timedelta, timezone
+    from threading import Barrier
+
+    adapter = mongo_adapter
+    adapter.orphan_timeout_minutes = 30
+    assert adapter.recover_orphaned_work_items() == []
+    expired = [adapter.seed_input({"expired": i}) for i in range(12)]
+    fresh = adapter.seed_input({"fresh": True})
+    assert {adapter.reserve_input() for _ in range(len(expired) + 1)} == {*expired, fresh}
+    collection = adapter._db[f"{adapter.queue_name}_work_items"]
+    collection.update_many(
+        {"item_id": {"$in": expired}},
+        {"$set": {"timestamps.reserved_at": datetime.now(timezone.utc) - timedelta(hours=1)}},
+    )
+    barrier = Barrier(2)
+
+    def recover():
+        barrier.wait(timeout=10)
+        return adapter.recover_orphaned_work_items()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(recover) for _ in range(2)]
+        results = [call.result(timeout=30) for call in calls]
+    assert not (set(results[0]) & set(results[1]))
+    assert sorted(results[0] + results[1]) == sorted(expired)
+    assert adapter.get_item(fresh)["state"] == State.IN_PROGRESS.value
+    assert adapter.recover_orphaned_work_items() == []
+    reclaimed = [adapter.reserve_input() for _ in expired]
+    assert sorted(reclaimed) == sorted(expired)
+    assert adapter.recover_orphaned_work_items() == []
+
+
+def test_mongodb_ordinary_recovery_refuses_enrolled_queue(mongo_adapter):
+    from actions.work_items._fencing import ClaimRejected
+    from actions.work_items.recovery import open_recovery_queue
+
+    queue = open_recovery_queue(mongo_adapter)
+    with pytest.raises(ClaimRejected, match="legacy queue access"):
+        mongo_adapter.recover_orphaned_work_items()
+    queue.submit("synthetic-operation", {})
+    with pytest.raises(ClaimRejected, match="legacy queue access"):
+        mongo_adapter.recover_orphaned_work_items()
 
 
 def test_redis_legacy_writer_and_enrollment_choose_one_authority(redis_adapter):

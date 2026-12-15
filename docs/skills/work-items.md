@@ -2145,3 +2145,19 @@ with the same wheel. Read its provisioning, restart, SDK topology refusal and cl
 fields independently of the direct service matrix. The shared crash tests cover worker
 exit, reservation replay, stale finalization and lost delivery acknowledgments on
 four backends. Native primary failover and AWS DocumentDB require separate evidence.
+
+### Ordinary DocumentDB orphan recovery
+
+Ordinary `DocumentDBAdapter.recover_orphaned_work_items()` returns the IDs whose
+expired reservations this call atomically moved to pending. Concurrent callers
+cannot both report the same transition; a fresh reservation remains in progress.
+Each call gathers its candidates before transitioning any, and each candidate is
+rechecked before its transition. Re-reservation is a new reservation, not proof
+that processing or external effects are safe to repeat. This legacy API is
+separate from enrolled native recovery and its fenced claims.
+
+The MongoDB service regression exercises no-op, mixed expiry, competing callers,
+re-reservation and refusal of enrolled queues on the repository-owned replica set.
+Floci's DocumentDB lane
+uses a standalone MongoDB engine; neither that emulator nor the replica-set test
+establishes AWS DocumentDB compatibility or production failover behavior.
