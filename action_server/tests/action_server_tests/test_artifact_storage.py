@@ -68,9 +68,28 @@ def test_static_artifacts_preserve_file_and_range_responses(tmp_path):
         b"\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 8-9/10\r\n\r\n89\r\n",
         b"--\r\n",
     ]
-    head = client.head(path, headers={"Range": "bytes=0-1,8-9"})
-    assert head.status_code == 206 and not head.content
-    assert head.headers["content-length"] == multipart.headers["content-length"]
+    for requested in ("bytes=0-1", "bytes=0-1,8-9", "bytes=100-"):
+        head = client.head(path, headers={"Range": requested})
+        assert head.status_code == 200 and not head.content
+        assert head.headers["content-length"] == "10"
+        assert head.headers["content-type"] == "application/octet-stream"
+        assert "content-range" not in head.headers
+    assert client.head(path, headers={"If-None-Match": etag}).status_code == 304
+    assert client.get(path, headers={"If-None-Match": "*"}).status_code == 304
+    assert (
+        client.get(
+            path, headers={"If-None-Match": etag, "Range": "bytes=0-1"}
+        ).status_code
+        == 304
+    )
+    stale = client.get(
+        path,
+        headers={
+            "If-None-Match": '"stale"',
+            "If-Modified-Since": response.headers["last-modified"],
+        },
+    )
+    assert stale.status_code == 200 and stale.content == b"0123456789"
     assert not client.head(path).content
 
 

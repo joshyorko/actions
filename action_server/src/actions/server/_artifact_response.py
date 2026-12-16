@@ -60,11 +60,19 @@ class ArtifactFileResponse(FileResponse):
                 stat_result=current,
                 background=self.background,
             )
-            if self._is_not_modified and self._is_not_modified(
-                response.headers, Headers(scope=scope)
+            request_headers = Headers(scope=scope)
+            if self._is_not_modified and (
+                request_headers.get("if-none-match", "").strip() == "*"
+                or self._is_not_modified(response.headers, request_headers)
             ):
                 await NotModifiedResponse(response.headers)(scope, receive, send)
                 return
+            # RFC 9110 section 14.2 defines Range only for GET.
+            if scope["method"].upper() != "GET" and "range" in request_headers:
+                scope = dict(scope)
+                scope["headers"] = [
+                    pair for pair in request_headers.raw if pair[0].lower() != b"range"
+                ]
             await response(scope, receive, send)
 
 

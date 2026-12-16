@@ -108,7 +108,9 @@ behavior on Windows.
   Keep the console preview on the bounded endpoint.
   For conditional GETs compare validators from the open file at send time.
   In `test_artifact_storage.py`, verify each multipart range has its own
-  content range and that GET and HEAD agree on the full encoded length.
+  content range and the multipart body length includes every delimiter.
+  HEAD ignores Range and reports the whole representation's length.
+  Check conditional requests before applying a GET range.
   Recheck these cases on Starlette upgrades because its range dispatch
   hooks are version-specific.
 
