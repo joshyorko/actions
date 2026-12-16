@@ -7653,9 +7653,10 @@ capability and plan references, and an actual retained direct plan. Preserve
 resolver authorization, sole locked default plan and all profile identity checks.
 
 Dependency/default audits distinguish runtime acquisition, implicit local service
-discovery, signing metadata and pinned provenance verification. Legacy PID-file
-service discovery is active coupling even without a cloud hostname. Signing
-homepage metadata affects artifact identity without being a network destination.
+discovery, signing metadata and pinned provenance verification. An invoked legacy
+PID-file discovery path is active coupling even without a cloud hostname.
+Trace startup call sites before classifying a retained helper. Signing homepage metadata
+affects artifact identity without being a network destination.
 A pinned reference checkout in release verification is a build-time availability
 dependency; any offline replacement must retain independent provenance assurance.
 Historical data directories, explicit compatibility aliases and legal attribution
@@ -8619,6 +8620,9 @@ Test Core and Work Items independently with a same-version public wheel
 substituted for the local candidate and with a mismatched digest at the
 correct local URI. Version equality cannot prove build identity. Retain
 the resolver report and verify each URL and digest before installed probes.
+Keep these substitution cases in `devutils/tests/test_runtime_release_workflows.py`
+separate from the public resolver check. For the latter, retain the clean
+installation report plus an isolated resolver failure for each omitted companion.
 
 ### Overview and inspection acceptance
 
