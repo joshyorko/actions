@@ -59,6 +59,10 @@ behavior on Windows.
 - `/api/runs/{run_id}/console` returns a UTF-8 snapshot of the last 256 KiB
   of source bytes with a truncation flag. Refresh to see later output.
   Unstructured text does not establish severity.
+  Logs follows queued and running snapshots every five seconds. Pausing
+  console follow leaves status checks active. A terminal transition fetches
+  the final snapshot and stops polling. Verify status refresh errors, manual
+  retry, and selection reset with `frontend/__tests__/Logs.test.tsx`.
   Include the console GET in the configured-key guard inventory. Check both
   startup modes and exercise denial before reading the body or Run state.
 

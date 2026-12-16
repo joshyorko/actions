@@ -75,8 +75,12 @@ const renderStatusBadge = (status: RunStatus) => {
 };
 
 export const LogsPage = () => {
-  const navigate = useNavigate();
   const { runId } = useParams<{ runId: string }>();
+  return <RunLogs key={runId} runId={runId} />;
+};
+
+const RunLogs = ({ runId }: { runId: string | undefined }) => {
+  const navigate = useNavigate();
   const runQuery = useRunMetadata(runId ?? '');
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
   const detailQuery = useQuery({
@@ -86,19 +90,29 @@ export const LogsPage = () => {
   });
   const [activeTab, setActiveTab] = useState<'console' | 'fullLog'>('console');
   const [wrap, setWrap] = useState(true);
+  const [follow, setFollow] = useState(true);
+  const consoleRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const run = runQuery.data;
+  const active = run?.status === RunStatus.RUNNING || run?.status === RunStatus.NOT_RUN;
   const consoleQuery = useQuery({
     queryKey: ['run-console', runId],
     queryFn: ({ signal }) => getRuntimeConsole(runId!, signal),
-    enabled: Boolean(runId),
-    refetchInterval: run?.status === RunStatus.RUNNING ? 5000 : false,
+    enabled: Boolean(runId && run),
+    refetchInterval: follow && active ? 5000 : false,
   });
   const refetchConsole = consoleQuery.refetch;
   const runStatus = run?.status;
+  const previousStatus = useRef(runStatus);
   useEffect(() => {
-    if (runStatus !== undefined && runStatus !== RunStatus.RUNNING) void refetchConsole();
+    const wasActive = previousStatus.current === RunStatus.RUNNING || previousStatus.current === RunStatus.NOT_RUN;
+    const isTerminal = runStatus === RunStatus.PASSED || runStatus === RunStatus.FAILED || runStatus === RunStatus.CANCELLED;
+    if (wasActive && isTerminal) void refetchConsole();
+    previousStatus.current = runStatus;
   }, [runStatus, refetchConsole]);
+  useEffect(() => {
+    if (follow && activeTab === 'console' && consoleRef.current) consoleRef.current.scrollTop = consoleRef.current.scrollHeight;
+  }, [follow, activeTab, consoleQuery.data]);
 
   if (!runId) {
     return (
@@ -133,7 +147,11 @@ export const LogsPage = () => {
     );
   }
 
-  const logContent = consoleQuery.data?.text ?? '';
+  const logContent = consoleQuery.error ? '' : consoleQuery.data?.text ?? '';
+  const refresh = () => {
+    void consoleQuery.refetch();
+    void runQuery.refetch();
+  };
 
   const logHtmlUrl = `${baseUrl}/api/runs/${encodeURIComponent(runId)}/log.html`;
 
@@ -196,6 +214,13 @@ export const LogsPage = () => {
         </div> : null}
       </details>
 
+      {runQuery.error && (
+        <div>
+          <ErrorBanner message="Run status could not be refreshed. The last known status is shown." />
+          <Button variant="ghost" onClick={() => void runQuery.refetch()}>Retry status</Button>
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="flex items-center gap-1 border-b border-border">
         <button
@@ -232,14 +257,26 @@ export const LogsPage = () => {
               <span className="text-sm font-medium text-muted-foreground uppercase tracking-wide">
                 Console Output
               </span>
-              <div className="flex items-center gap-2">
-                <span role="status">{run.status === RunStatus.RUNNING ? 'Snapshot; refreshes every 5 seconds' : 'Console snapshot'}</span>
-                <Button variant="ghost" size="sm" onClick={() => { void consoleQuery.refetch(); void runQuery.refetch(); }}>Refresh</Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <span role="status">{follow && active ? 'Following every 5 seconds' : 'Console snapshot'}</span>
+                {active && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      if (!follow) refresh();
+                      setFollow(!follow);
+                    }}
+                  >
+                    {follow ? 'Pause following' : 'Resume following'}
+                  </Button>
+                )}
+                <Button variant="ghost" size="sm" onClick={refresh}>Refresh</Button>
                 <Button variant="ghost" size="sm" onClick={() => setWrap(!wrap)}>{wrap ? 'Disable wrap' : 'Enable wrap'}</Button>
                 <CopyButton value={logContent} />
               </div>
             </div>
-            <div className="flex-1 overflow-auto p-5">
+            <div ref={consoleRef} className="flex-1 overflow-auto p-5">
               {consoleQuery.isPending ? (
                 <div>Loading console snapshot...</div>
               ) : consoleQuery.error ? (
