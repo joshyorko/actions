@@ -236,18 +236,23 @@ and evidence digests, including on a retry from the same source commit.
 The tag and public release require complete readback from both destinations.
 A complete matching retry performs no writes.
 
-A failed producer can rerun in the original workflow run. Keep successful
-rows and replace only the failed job's partial uploads. Each artifact's smoke
-and producer receipts must agree on the actual producing attempt. A later
-assembly attempt can include completed rows from earlier attempts in the same
-run. The plan and assembled bundle keep their original artifact identities.
+Producer uploads retain attempt-qualified names. Never overwrite prior
+evidence. For first assembly use the highest observed attempt per producer
+row only when all members and their source, digest and smoke receipts agree.
+An incomplete latest row blocks assembly. Retain earlier rows for diagnosis.
 
-If resolve or assembly fails after uploading its plan or bundle, preserve
-the artifact and inspect the original attempt before a retry. These names
-are immutable within the run. A repeated upload can fail on the existing
-name. Job timeouts apply after runner assignment and cannot establish a
-queue deadline. A successful 1.3.0 qualification skips the protected job
-and supplies no evidence of approval or publication.
+On retry, inspect the same run's plan and bundle by immutable artifact ID.
+The fresh plan must match apart from its original producing attempt. A
+retained bundle fixes the original producer attempt for every row, even
+when a later rerun built identical bytes. Reassemble from those exact rows
+and compare all manifest bytes before reuse. Refuse duplicate, missing,
+expired or ambiguous evidence. Retry an absent canonical upload only when
+prior job records prove that upload never started.
+
+After partial publication rerun the failed publish job only. A new dispatch
+or rerun of preflight still rejects existing publication state. Job timeouts
+start after runner assignment. Local tests do not qualify queue deadlines,
+hosted reruns, protected approval or publication.
 
 ### Verify the embedded admin and Canvas assets
 

@@ -61,6 +61,24 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py
         resolve --root . --output release-plan.json --preflight
+    - name: Find retained plan
+      id: retained
+      timeout-minutes: 3
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release_retry.py
+        lookup runtime-release-plan
+    - name: Download retained plan by ID
+      if: ${{ steps.retained.outputs.found == 'true' }}
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        artifact-ids: ${{ steps.retained.outputs.artifact_id }}
+        path: retained-plan
+        merge-multiple: true
+    - name: Preserve original release plan
+      if: ${{ steps.retained.outputs.found == 'true' }}
+      run: uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release_retry.py
+        reuse-plan release-plan.json retained-plan/release-plan.json
     - name: Pin exact resolved source SHA
       id: resolve-plan
       timeout-minutes: 5
@@ -87,6 +105,7 @@ jobs:
         name: runtime-release-plan
         path: release-plan.json
         if-no-files-found: error
+      if: ${{ steps.retained.outputs.found == 'false' }}
   build-sdist:
     timeout-minutes: 45
     needs:
@@ -204,24 +223,21 @@ jobs:
     - name: 'Upload artifact: action_server/runtime-build-source.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-build-source-sdist
+        name: runtime-build-source-sdist-attempt-${{ github.run_attempt }}
         path: action_server/runtime-build-source.json
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
     - name: 'Upload artifact: action_server/dist/*.tar.gz'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-sdist
+        name: runtime-sdist-attempt-${{ github.run_attempt }}
         path: action_server/dist/*.tar.gz
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
     - name: 'Upload artifact: action_server/output/sdist-smoke.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-sdist-smoke
+        name: runtime-sdist-smoke-attempt-${{ github.run_attempt }}
         path: action_server/output/sdist-smoke.json
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
   build-wheels:
     timeout-minutes: 75
     needs:
@@ -381,10 +397,10 @@ jobs:
     - name: 'Upload artifact: action_server/output/wheel-smoke.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-wheel-smoke-${{ matrix.name }}
+        name: runtime-wheel-smoke-${{ matrix.name }}-attempt-${{ github.run_attempt
+          }}
         path: action_server/output/wheel-smoke.json
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
     - name: Bind wheel bytes to producer checkout
       timeout-minutes: 5
       working-directory: action_server
@@ -393,10 +409,10 @@ jobs:
     - name: 'Upload artifact: action_server/runtime-build-source.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-build-source-${{ matrix.name }}
+        name: runtime-build-source-${{ matrix.name }}-attempt-${{ github.run_attempt
+          }}
         path: action_server/runtime-build-source.json
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
     - name: Qualify exact ARM64 wheels in an RCC environment
       env:
         ACTIONS_EXPECTED_RUNTIME_VERSION: ${{ needs.resolve.outputs.runtime_version
@@ -420,10 +436,9 @@ jobs:
     - name: 'Upload artifact: action_server/wheelhouse/*'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-wheels-${{ matrix.name }}
+        name: runtime-wheels-${{ matrix.name }}-attempt-${{ github.run_attempt }}
         path: action_server/wheelhouse/*
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
   build-native:
     timeout-minutes: 75
     needs:
@@ -661,31 +676,30 @@ jobs:
     - name: 'Upload artifact: action_server/output/native-build-source.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-native-source-${{ matrix.name }}
+        name: runtime-native-source-${{ matrix.name }}-attempt-${{ github.run_attempt
+          }}
         path: action_server/output/native-build-source.json
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
     - name: 'Upload artifact: action_server/dist/final/'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-native-${{ matrix.name }}
+        name: runtime-native-${{ matrix.name }}-attempt-${{ github.run_attempt }}
         path: action_server/dist/final/
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
     - name: 'Upload artifact: action_server/output/native-smoke.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-native-smoke-${{ matrix.name }}
+        name: runtime-native-smoke-${{ matrix.name }}-attempt-${{ github.run_attempt
+          }}
         path: action_server/output/native-smoke.json
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
     - name: 'Upload artifact: action_server/output/installed-decisions.json'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: runtime-native-decisions-${{ matrix.name }}
+        name: runtime-native-decisions-${{ matrix.name }}-attempt-${{ github.run_attempt
+          }}
         path: action_server/output/installed-decisions.json
         if-no-files-found: error
-        overwrite: ${{ github.run_attempt > 1 }}
       if: ${{ runner.os == 'Linux' }}
   assemble:
     timeout-minutes: 30
@@ -714,6 +728,20 @@ jobs:
         enable-cache: true
     - name: Install Python 3.12
       run: uv python install 3.12
+    - name: Find retained bundle
+      id: retained
+      timeout-minutes: 3
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release_retry.py
+        lookup runtime-release-bundle
+    - name: Download retained bundle by ID
+      if: ${{ steps.retained.outputs.found == 'true' }}
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        artifact-ids: ${{ steps.retained.outputs.artifact_id }}
+        path: retained-bundle
+        merge-multiple: true
     - name: Download all producer artifacts
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
@@ -722,25 +750,32 @@ jobs:
         merge-multiple: false
     - name: Stage canonical release plan
       shell: bash
-      run: cp artifacts/runtime-release-plan/release-plan.json release-plan.json
+      env:
+        RETAINED_BUNDLE: ${{ steps.retained.outputs.found }}
+      run: "set -Eeuo pipefail\ncp artifacts/runtime-release-plan/release-plan.json\
+        \ release-plan.json\nif [[ \"$RETAINED_BUNDLE\" == \"true\" ]]; then\n  test\
+        \ -d artifacts/runtime-release-bundle\n  mv artifacts/runtime-release-bundle\
+        \ downloaded-bundle\nelse\n  test ! -e artifacts/runtime-release-bundle\n\
+        fi\n"
     - name: Assemble canonical release bundle
       id: assembled
       timeout-minutes: 15
-      run: 'set -Eeuo pipefail
-
-        uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py
-        assemble --plan release-plan.json --artifacts artifacts --output release-bundle
-
-        echo "bundle_digest=$(sha256sum release-bundle/release-bundle.json | cut -d''
-        '' -f1)" >> "$GITHUB_OUTPUT"
-
-        '
+      run: "set -Eeuo pipefail\nretained_args=()\nif [[ \"${{ steps.retained.outputs.found\
+        \ }}\" == \"true\" ]]; then\n  retained_args=(--retained-bundle retained-bundle)\n\
+        fi\nuv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py\
+        \ assemble --plan release-plan.json --artifacts artifacts --output release-bundle\
+        \ --require-attempt-names \"${retained_args[@]}\"\nif [[ \"${{ steps.retained.outputs.found\
+        \ }}\" == \"true\" ]]; then\n  uv run --no-project --python 3.12 --with packaging==25.0\
+        \ python action_server/scripts/runtime_release_retry.py compare-bundle release-bundle\
+        \ retained-bundle\nfi\necho \"bundle_digest=$(sha256sum release-bundle/release-bundle.json\
+        \ | cut -d' ' -f1)\" >> \"$GITHUB_OUTPUT\"\n"
     - name: 'Upload artifact: release-bundle/'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: runtime-release-bundle
         path: release-bundle/
         if-no-files-found: error
+      if: ${{ steps.retained.outputs.found == 'false' }}
   verify:
     timeout-minutes: 30
     outputs:
