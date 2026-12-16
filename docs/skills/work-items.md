@@ -2192,3 +2192,9 @@ to compare the frontend fixture to backend responses. Assert each backend
 identity separately, then compare the granted projection, queue binding and
 revocation. Exercise a host session change in `ManagedSession.test.tsx` and
 check the prior selection disappears before the new session is authorized.
+
+For managed SQL expiry, construct a new process with the same database
+and current grants. Verify a higher claim epoch, stale-owner refusal and
+no extra Run or Attempt in `test_expired_managed_claim_is_reclaimed_by_fresh_process`.
+An unlaunched claim is distinct from a mid-effect cancellation. The latter
+requires reconciliation before retry.
