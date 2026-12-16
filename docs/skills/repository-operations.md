@@ -8766,3 +8766,8 @@ keyboard expansion, the mobile menu's changing accessible name and focus
 return after routing, and Canvas host guidance without an admin browser
 link. These checks exercise Chromium against the fixture server. They do
 not qualify rendering inside an MCP Apps host.
+
+Scope artifact inventory responses to the selected Run and latest refresh.
+Discard earlier responses after navigation or a newer request. Remove the
+console preview when its inventory entry disappears and indicate metadata
+refresh failures. Cover these cases in `ArtifactsIsolation.test.tsx`.
