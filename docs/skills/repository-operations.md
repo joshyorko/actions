@@ -3255,6 +3255,16 @@ commands, with artifacts under that task directory. `--no-build` verifies reuse
 of the already prepared toolkit. Remove disposable homes and temporary
 worktrees after retaining bounded receipts and unapplied changes.
 
+For Linux containers using a numeric UID without a passwd entry, check
+whether the launch environment supplies `USER` before diagnosing a missing
+RCC cache. With `USER` unset, the official Linux amd64 releases v18.20.0,
+v18.20.1 and v18.20.2 panic before ordinary cache handling. The offline
+[RCC #331 reproduction](https://github.com/joshyorko/rcc/issues/331) uses
+`holotree variables --no-build` with no cache. Adding only a synthetic
+`USER` in that fixture gives the expected refusal, exit 6. This control
+does not verify a usable environment. Recheck the unset case when the
+consumed release changes.
+
 Frozen acceptance workflows retain RCC18.19.3 with their fixed source/native
 artifact identities; they are compatibility evidence, not the current primary.
 For example, frozen Runtime `d642a3ac24f8da85101538bdfdf59b509fd74bfb`
