@@ -173,7 +173,7 @@ def test_mongodb_ordinary_recovery_reports_only_own_transitions(mongo_adapter, m
 
         def find(self, *args, **kwargs):
             # Synchronize only the candidate scan. The authority marker and
-            # every conditional update are handled by the real replica set.
+            # every conditional update are handled by the real MongoDB server.
             candidates = list(self.guarded.find(*args, **kwargs))
             assert sorted(doc["item_id"] for doc in candidates) == sorted(expired)
             barrier.wait(timeout=10)
@@ -204,9 +204,26 @@ def test_mongodb_ordinary_recovery_reports_only_own_transitions(mongo_adapter, m
     assert adapter.recover_orphaned_work_items() == []
 
 
-def test_mongodb_ordinary_recovery_refuses_enrolled_queue(mongo_adapter):
+def test_mongodb_ordinary_recovery_enforces_topology_boundary(mongo_adapter):
     from actions.work_items._fencing import ClaimRejected
     from actions.work_items.recovery import open_recovery_queue
+
+    hello = mongo_adapter._client.admin.command("hello")
+    if not hello.get("setName"):
+        # The normal Compose gate runs standalone. It must refuse native
+        # enrollment without changing the ordinary queue's authority.
+        assert os.environ.get("ACTIONS_RECOVERY_SERVICES") != "owned", (
+            "The installed recovery gate requires its writable replica set"
+        )
+        before = set(mongo_adapter._db.list_collection_names())
+        with pytest.raises(NotImplementedError, match="writable replica-set primary"):
+            open_recovery_queue(mongo_adapter)
+        assert set(mongo_adapter._db.list_collection_names()) == before
+        assert mongo_adapter.recover_orphaned_work_items() == []
+        item = mongo_adapter.seed_input({"ordinary": True})
+        assert mongo_adapter.reserve_input() == item
+        mongo_adapter.release_input(item, State.DONE)
+        return
 
     queue = open_recovery_queue(mongo_adapter)
     with pytest.raises(ClaimRejected, match="legacy queue access"):

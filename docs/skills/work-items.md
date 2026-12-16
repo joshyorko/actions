@@ -2163,6 +2163,13 @@ and Redis AOF. Read the per-suite JUnit results, wheel hash, and cleanup receipt
 A native DocumentDB dogfood run also needs engine-specific failover and restore
 evidence from the [owner-run acceptance procedure](../../work-items/docs/recovery.md#owner-run-native-acceptance).
 
+The standalone Compose gate must reject native enrollment before creating
+recovery collections, then accept ordinary queue operations. The installed
+wheel gate sets `ACTIONS_RECOVERY_SERVICES=owned` and requires a writable
+replica set. There, verify ordinary recovery refusal both before and after
+the enrolled queue's first submission. Neither topology substitutes for the
+other in `test_mongodb_ordinary_recovery_enforces_topology_boundary`.
+
 On MongoDB the ordinary and recovery clients contend on an immutable metadata
 document in the queue collection. It has no item ID or queue state. Reads of
 ordinary Work Items filter it out, and item deletion retains the binding.

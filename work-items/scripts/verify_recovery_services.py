@@ -81,7 +81,7 @@ def require_ordinary_recovery_cases(cases):
     for required in (
         "test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup",
         "test_mongodb_ordinary_recovery_reports_only_own_transitions",
-        "test_mongodb_ordinary_recovery_refuses_enrolled_queue",
+        "test_mongodb_ordinary_recovery_enforces_topology_boundary",
     ):
         if observed.count(required) != 1:
             raise RuntimeError(f"expected one ordinary MongoDB service case: {required}")

@@ -20,7 +20,7 @@ def test_ordinary_wheel_gate_requires_each_legacy_recovery_control_once():
     cases = [
         "test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup",
         "test_mongodb_ordinary_recovery_reports_only_own_transitions",
-        "test_mongodb_ordinary_recovery_refuses_enrolled_queue",
+        "test_mongodb_ordinary_recovery_enforces_topology_boundary",
     ]
     names = ["work_items_tests.test_persistent_backend_services." + case for case in cases]
     gate.require_ordinary_recovery_cases(names)
