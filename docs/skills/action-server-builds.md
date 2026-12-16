@@ -272,3 +272,14 @@ and avoid detail requests until explicit inspection.
 Use `npm run test` or `npm exec -- vitest run sbom-determinism.test.ts`
 for the SBOM regression. Its child process invokes the package scripts
 through `npm_execpath`, which direct Vitest execution can leave unset.
+
+### Private connector feasibility checks
+
+The Linux-only checked connector requires an independently trusted digest,
+version and ELF architecture. It seals snapshots of locally owned executable
+and credential bytes and passes a token-file descriptor to a child with a
+scrubbed environment. Run `test_exposure_connector.py` for permission,
+substitution, timeout, cancellation, pipe and secret-boundary checks.
+Its synthetic executable and ELF parser checks cannot establish actual
+cloudflared acceptance, remote origin targeting or non-Linux behavior.
+The connector has no automatic installation or service-registration path.
