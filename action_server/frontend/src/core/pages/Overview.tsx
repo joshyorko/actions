@@ -14,17 +14,18 @@ export const OverviewPage = () => {
   const { loadedActions, loadedRuns, loadedServerConfig } =
     useActionServerContext();
   const unavailable = Boolean(loadedServerConfig.errorMessage);
-  const dataUnavailable = Boolean(
-    loadedActions.errorMessage || loadedRuns.errorMessage,
-  );
-  const loading =
-    loadedActions.isPending ||
-    loadedRuns.isPending ||
-    loadedServerConfig.isPending;
-  const runs = loadedRuns.data ?? [];
-  const lastUpdate = loadedRuns.updatedAt
-    ? new Date(loadedRuns.updatedAt)
-    : null;
+  const runIssue =
+    loadedRuns.errorMessage !== undefined
+      ? sourceError("Run History", loadedRuns.errorStatus)
+      : null;
+  const catalogIssue =
+    loadedActions.errorMessage !== undefined
+      ? sourceError("action packages", loadedActions.errorStatus)
+      : null;
+  const runs = runIssue ? [] : (loadedRuns.data ?? []);
+  const latestFailure = runs.find((run) => run.status === RunStatus.FAILED);
+  const lastUpdate =
+    !runIssue && loadedRuns.updatedAt ? new Date(loadedRuns.updatedAt) : null;
   const feedMessages = {
     connected: "Live updates connected",
     connecting: "Connecting to live updates",
@@ -55,29 +56,6 @@ export const OverviewPage = () => {
         <p className="mt-3 max-w-xl text-muted-foreground">
           Runtime configuration could not be loaded. Check the server connection
           and try again.
-        </p>
-      </section>
-    );
-  }
-
-  if (dataUnavailable) {
-    return (
-      <section
-        className="mx-auto max-w-5xl p-6"
-        aria-labelledby="overview-data-unavailable-title"
-      >
-        <p className="text-sm font-medium text-muted-foreground">
-          Actions Runtime
-        </p>
-        <h1
-          id="overview-data-unavailable-title"
-          className="mt-2 text-3xl font-semibold"
-        >
-          Overview data unavailable
-        </h1>
-        <p className="mt-3 max-w-xl text-muted-foreground">
-          Some Runtime data could not be loaded. The navigation remains
-          available for supported capabilities.
         </p>
       </section>
     );
@@ -123,12 +101,28 @@ export const OverviewPage = () => {
           )}
         </div>
       </header>
-      {loading ? (
+      {loadedServerConfig.isPending ? (
         <p role="status" className="text-muted-foreground">
           Loading Runtime data…
         </p>
       ) : (
         <div className="space-y-6">
+          {latestFailure && (
+            <section aria-labelledby="attention-heading">
+              <h2 id="attention-heading" className="text-xl font-semibold">
+                Needs attention
+              </h2>
+              <Link
+                className="focus-ring underline"
+                to={`/logs/${encodeURIComponent(latestFailure.id)}`}
+              >
+                Investigate failed Run #{latestFailure.numbered_id}
+              </Link>
+              <p className="text-sm text-muted-foreground">
+                Most recent failure in the loaded history.
+              </p>
+            </section>
+          )}
           {runs.length > 0 && (
             <section aria-labelledby="status-heading">
               <h2 id="status-heading" className="text-xl font-semibold">
@@ -169,7 +163,11 @@ export const OverviewPage = () => {
                 Run History
               </Link>
             </div>
-            {!runs.length ? (
+            {runIssue || loadedRuns.isPending ? (
+              <p role="status" className="mt-2 text-muted-foreground">
+                {runIssue ?? "Loading Run History…"}
+              </p>
+            ) : !runs.length ? (
               <p className="mt-2 text-muted-foreground">
                 No runs in the loaded history
               </p>
@@ -212,17 +210,36 @@ export const OverviewPage = () => {
             className="block rounded-xl border border-border p-5 transition-colors hover:bg-muted/50 focus-ring"
           >
             <h2 className="font-medium">Actions</h2>
-            <p className="mt-2 text-2xl font-semibold">
-              {loadedActions.data?.length ?? 0}
-            </p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {loadedActions.data?.length
-                ? "Available action packages"
-                : "No actions available"}
-            </p>
+            {catalogIssue || loadedActions.isPending ? (
+              <p role="status" className="mt-2 text-muted-foreground">
+                {catalogIssue ?? "Loading action packages…"}
+              </p>
+            ) : (
+              <>
+                <p className="mt-2 text-2xl font-semibold">
+                  {loadedActions.data?.length ?? 0}
+                </p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {loadedActions.data?.length
+                    ? "Available action packages"
+                    : "No actions available"}
+                </p>
+              </>
+            )}
           </Link>
         </div>
       )}
     </section>
   );
 };
+
+function sourceError(
+  source: "Run History" | "action packages",
+  status?: number,
+) {
+  if (status === 401 || status === 403) return `Access to ${source} denied.`;
+  const label = source === "action packages" ? "Action packages" : source;
+  if (status === 404 || status === 501)
+    return `${label} unsupported on this Runtime.`;
+  return `${label} unavailable.`;
+}

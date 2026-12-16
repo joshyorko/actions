@@ -11,6 +11,7 @@ import {
     useRuntimeWebsocketStatus,
 } from "@/queries/runtime";
 import { subscribeRuntimeEvents } from "@/shared/runtime-events";
+import { RuntimeApiError } from "@/shared/runtime-api";
 
 const ActionServerProvider = ({
     children,
@@ -41,6 +42,10 @@ const ActionServerProvider = ({
                     data: runs.data?.pages.flat(),
                     isPending: runs.isPending,
                     errorMessage: runs.error?.message,
+                    errorStatus:
+                        runs.error instanceof RuntimeApiError
+                            ? runs.error.status
+                            : undefined,
                     updatedAt: runs.dataUpdatedAt,
                     refreshing: runs.isFetching,
                     refresh: () => void runs.refetch(),
@@ -50,6 +55,10 @@ const ActionServerProvider = ({
                     data: actions.data,
                     isPending: actions.isPending,
                     errorMessage: actions.error?.message,
+                    errorStatus:
+                        actions.error instanceof RuntimeApiError
+                            ? actions.error.status
+                            : undefined,
                 },
                 loadedServerConfig: {
                     data: config.data,

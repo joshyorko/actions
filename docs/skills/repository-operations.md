@@ -8623,7 +8623,11 @@ the resolver report and verify each URL and digest before installed probes.
 ### Overview and inspection acceptance
 
 Overview counts cover the loaded summaries. A status link opens filtered
-history over accessible Runs. Exercise each link through the product fixture,
+history over accessible Runs. Exercise catalog and Run failures independently.
+An unavailable catalog must leave loaded Run triage usable. A denied history
+must hide previous counts, activity and freshness while keeping the available
+catalog. The attention link selects the most recent failed Run in loaded
+history. It cannot identify unresolved business effects. Exercise each link through the product fixture,
 including the summary filter allowlist and pagination. Logs and Artifacts
 should request the four-field header on entry. Only explicit inspection
 on Logs should request complete inputs and results. Check the metadata,

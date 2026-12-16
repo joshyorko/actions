@@ -70,6 +70,7 @@ export interface AsyncLoaded<T> {
   data?: T;
   isPending?: boolean;
   errorMessage?: string;
+  errorStatus?: number;
 }
 
 export type LoadedRuns = AsyncLoaded<RunSummary[]> & {
