@@ -2939,6 +2939,16 @@ PostgreSQL-marked tests skipped because `ACTIONS_TEST_DATABASE_URL` is absent
 are unverified, not passing. Report source/SQLite, package,
 clean-environment, service, and remote-CI evidence as separate classes; no
 class substitutes for another.
+
+For the restricted PostgreSQL cases in `test_database_shared.py`, use a
+disposable non-superuser with database and schema CREATE privileges. The
+privilege probe revokes INSERT on its own temporary table. A healthy nested
+transaction acquires a SAVEPOINT, rolls back the denied write (42501), and
+admits a new write after restoring the grant. Separately, an already aborted
+transaction refuses SAVEPOINT (25P02). Check depth and reuse on the same
+connection. Concurrent callers on one `Database` have thread-local connections
+and serialized write transactions. Keep the independent-process checks.
+
 The pinned Dev Container does not install Go or `jq`: `test_binary_build` needs
 Go, and the Runtime recovery contract test directly executes `jq`. Treat those
 as environment prerequisites rather than changing product code or committed
