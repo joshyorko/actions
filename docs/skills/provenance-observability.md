@@ -591,3 +591,13 @@ description. A partial result cannot establish absence. Discard changed
 revisions and mismatched identities. A false `catalog_callable` requires
 the native direct tool for that entry. Catalog membership and schema
 availability do not establish execution health or confer permission.
+
+### Legacy Robot Run status
+
+The Robot launch acknowledgement supplies a Run ID. Poll the bounded Run
+fields projection for queued, running, passed, failed or cancelled status.
+Fetch the full result only on explicit inspection. If the launch response
+is lost, check Run History before submitting again. A polling error or a
+stopped observer leaves the outcome unconfirmed. Closing the dialog stops
+observation only. The Run detail link identifies the observed Run and
+does not imply a delegation relationship.
