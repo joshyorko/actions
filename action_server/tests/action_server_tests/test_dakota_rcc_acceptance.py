@@ -60,6 +60,30 @@ def test_candidate_wheel_tracks_the_project_version_and_identity(tmp_path, name)
         harness.candidate_wheel(package, wheelhouse, name)
 
 
+def test_artifact_probe_and_runtime_share_only_the_owned_cache(tmp_path, monkeypatch):
+    from actions.server._rcc_runtime_adapter import bind_actions_rcc_home
+
+    harness = _harness()
+    environment = harness.child_environment(
+        {"PATH": os.environ["PATH"], "ACTIONS_HOME": str(tmp_path / "ambient")},
+        task_root=tmp_path / "private",
+        extra={
+            "ACTIONS_REAL_RCC_ARTIFACT_TEST": "1",
+            "ROBOCORP_HOME": str(tmp_path / "owned"),
+        },
+    )
+    for name in ("HOME", "ACTIONS_HOME"):
+        if name in environment:
+            monkeypatch.setenv(name, environment[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+    dispatched = {}
+    bind_actions_rcc_home(dispatched)
+    assert environment["ROBOCORP_HOME"] == str(tmp_path / "owned")
+    assert dispatched["ROBOCORP_HOME"] == environment["ROBOCORP_HOME"]
+    assert not (tmp_path / "ambient").exists()
+
+
 def test_dakota_acceptance_harness_describes_candidate_wheel_proof():
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--help"],

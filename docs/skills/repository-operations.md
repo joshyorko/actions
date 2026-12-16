@@ -4118,6 +4118,10 @@ metadata to the corresponding Poetry project, then checks both reported
 versions in the executed Action. A retained Robot preparation does not
 replace this gate's fresh RCC home. Check available space before starting
 the cold build and keep provider refusal separate from warm execution.
+Bind the Runtime's `ACTIONS_HOME` and the lifecycle probes' `ROBOCORP_HOME`
+to the same private directory. Otherwise the probes can report an absent
+artifact after a successful Run. Both success and failure receipts must
+identify the verified candidate wheel versions.
 
 The Dakota candidate-wheel harness records separate unauthenticated rejection,
 authenticated Action, SQLite, artifact verification, wrapper exit and process

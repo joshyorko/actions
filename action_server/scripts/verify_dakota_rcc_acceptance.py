@@ -152,6 +152,10 @@ def child_environment(
         if forbidden:
             raise ValueError("unsupported child environment override")
         env.update(extra)
+        if extra.get("ACTIONS_REAL_RCC_ARTIFACT_TEST") == "1":
+            # The Action adapter derives ROBOCORP_HOME from ACTIONS_HOME.
+            # Inspect the same private store from the direct RCC probes.
+            env["ACTIONS_HOME"] = extra["ROBOCORP_HOME"]
     return env
 
 
@@ -1713,8 +1717,8 @@ dependencies:
                     "sha256": rcc_sha256,
                 },
                 "candidate_wheels": wheel_records,
-                "actions_core": "1.0.2",
-                "actions_http_helper": "1.0.3",
+                "actions_core": core_version,
+                "actions_http_helper": helper_version,
                 "server_integration": candidate_result["server_integration"],
                 "artifact_digest": digest,
                 "run_id": run_id,
