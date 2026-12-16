@@ -193,7 +193,28 @@ const contentLengthValues = (req) =>
       values.push(req.rawHeaders[index + 1]);
     return values;
   }, []);
-const admitEmptyRequestBody = (req) => {
+const catalogEntry = {
+  name: "sum",
+  action: actions[0].actions[0].name,
+  package: actions[0].name,
+  catalog_callable: false,
+  input_schema_available: true,
+  output_schema_available: true,
+};
+const revision = "fixture-catalog-v1";
+const catalogRequests = new Map([
+  ["/api/catalog/v1/search", {
+    body: { query: catalogEntry.action, package: catalogEntry.package, limit: 50 },
+    response: { revision, stale: false, catalog_truncated: false, next_page_token: null, results: [catalogEntry] },
+  }],
+  ["/api/catalog/v1/describe", {
+    body: { names: [catalogEntry.name], revision },
+    response: { revision, stale: false, missing: [], results: [{
+      ...catalogEntry, input_schema: JSON.parse(schema), output_schema: JSON.parse(schema), schema_truncated: false,
+    }] },
+  }],
+]);
+const admitRequestBody = (req, catalog) => {
   const lengths = contentLengthValues(req);
   if (lengths.length > 1 && new Set(lengths).size > 1)
     return Promise.resolve(
@@ -217,6 +238,7 @@ const admitEmptyRequestBody = (req) => {
       ),
     );
   return new Promise((resolve) => {
+    const expectedBody = catalog && Buffer.from(JSON.stringify(catalog.body));
     let received = 0;
     let settled = false;
     const finish = (result) => {
@@ -229,6 +251,7 @@ const admitEmptyRequestBody = (req) => {
       resolve(result);
     };
     const onData = (chunk) => {
+      const offset = received;
       received += chunk.length;
       if (received > MAX_REQUEST_BODY_BYTES)
         finish(
@@ -237,6 +260,8 @@ const admitEmptyRequestBody = (req) => {
             `Request body exceeds ${MAX_REQUEST_BODY_BYTES / 1024} KiB`,
           ),
         );
+      else if (expectedBody && !expectedBody.subarray(offset, received).equals(chunk))
+        finish(bodyAdmissionError(400, "Unexpected catalog request"));
     };
     const onEnd = () =>
       finish(
@@ -245,11 +270,11 @@ const admitEmptyRequestBody = (req) => {
               400,
               "Content-Length does not match request body",
             )
-          : received === 0
+          : received === (expectedBody?.length ?? 0)
             ? null
             : bodyAdmissionError(
                 400,
-                "Only an empty request body is supported",
+                catalog ? "Incomplete catalog request" : "Only an empty request body is supported",
               ),
       );
     const onAborted = () =>
@@ -500,9 +525,13 @@ const dispatchRequest = (req, res) => {
   createReadStream(file).pipe(res);
 };
 const server = createServer((req, res) => {
-  admitEmptyRequestBody(req)
+  const catalog = req.method === "POST" && req.headers["content-type"] === "application/json"
+    ? catalogRequests.get(req.url)
+    : undefined;
+  admitRequestBody(req, catalog)
     .then((error) => {
       if (error) return rejectBody(req, res, error.status, error.detail);
+      if (catalog) return send(res, 200, catalog.response);
       dispatchRequest(req, res);
     })
     .catch(() =>

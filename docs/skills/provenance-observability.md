@@ -591,6 +591,10 @@ description. A partial result cannot establish absence. Discard changed
 revisions and mismatched identities. A false `catalog_callable` requires
 the native direct tool for that entry. Catalog membership and schema
 availability do not establish execution health or confer permission.
+The product-evidence server admits only the exact synthetic search and
+description request bodies for the selected Action. Wait for both the
+revision and direct-tool status before capturing the loaded page. A fixture
+HTTP error must still fail the browser gate.
 
 ### Legacy Robot Run status
 

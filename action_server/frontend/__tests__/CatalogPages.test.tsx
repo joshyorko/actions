@@ -3,6 +3,14 @@ import { fireEvent, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { render } from './utils/test-utils';
 
+vi.mock('../src/shared/runtime-api', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/shared/runtime-api')>(),
+  searchNativeMcpCatalog: async () => ({
+    revision: "catalog-empty", results: [], next_page_token: null,
+    stale: false, catalog_truncated: false,
+  }),
+}));
+
 const state = vi.hoisted(() => ({ runsError: '', runs: [] as Array<Record<string, unknown>> }));
 vi.mock('../src/shared/context/actionServerContext', () => ({
   useActionServerContext: () => ({
@@ -21,13 +29,14 @@ import { ActionsPage } from '../src/core/pages/Actions';
 import { RobotsPage } from '../src/core/pages/Robots';
 
 describe('catalog inspection', () => {
-  it('finds disabled actions and does not offer to run them', () => {
+  it('finds disabled actions and does not offer to run them', async () => {
     render(<ActionsPage />);
     fireEvent.change(screen.getByRole('textbox', { name: 'Search actions' }), { target: { value: 'Disabled' } });
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     expect(screen.getByText('Disabled', { selector: 'h2' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run action' })).toBeDisabled();
     expect(screen.getByText('Invalid input schema')).toBeInTheDocument();
+    expect(await screen.findByText(/No matching ordinary MCP tool/)).toBeInTheDocument();
   });
   it('shows robot identity and does not invent a successful run', () => {
     render(<RobotsPage />);
@@ -56,11 +65,12 @@ describe('catalog inspection', () => {
     expect(screen.queryByText('No matching Run in loaded history')).not.toBeInTheDocument();
     state.runsError = '';
   });
-  it('does not report an empty Action history on error', () => {
+  it('does not report an empty Action history on error', async () => {
     state.runsError = 'denied';
     render(<ActionsPage />);
     expect(screen.getByText('Run history unavailable: denied')).toBeInTheDocument();
     expect(screen.queryByText('No matching runs in loaded history.')).not.toBeInTheDocument();
+    expect(await screen.findByText(/No matching ordinary MCP tool/)).toBeInTheDocument();
     state.runsError = '';
   });
 });

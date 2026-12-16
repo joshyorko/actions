@@ -129,6 +129,11 @@ const capture = async (
           ? "Loading actions..."
           : "Unable to load action packages";
   await expect(page.locator("body")).toContainText(expected);
+  if (state === "loaded" && route === "/actions") {
+    const catalog = page.getByRole("region", { name: "Native MCP catalog" });
+    await expect(catalog).toContainText("fixture-catalog-v1");
+    await expect(catalog).toContainText("Direct tool only");
+  }
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -253,6 +258,13 @@ test("rejects drifted Runtime and legacy client requests", async ({
     ]),
   );
   const runtimeRuns = await (await request.get("/api/runs")).json();
+  for (const [endpoint, data] of [
+    ["search", { query: "sum", package: "other", limit: 50 }],
+    ["describe", { names: ["sum"], revision: "stale" }],
+  ] as const) {
+    const denied = await request.post(`/api/catalog/v1/${endpoint}`, { data });
+    expect(denied.status()).toBe(400);
+  }
   expect(runtimeRuns).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
