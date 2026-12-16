@@ -562,6 +562,12 @@ and provider grant revocation. Redact bearer values, assertion headers,
 cookies, token files and management credentials from logs and receipts.
 Never infer an authenticated client or provider revocation from a process ID.
 
+The scoped exposure canary regression uses a synthetic ASGI request and a real
+local Action worker. It checks the captured worker IPC, Action request metadata
+and environment, Run record, artifacts and Python logs for synthetic ingress
+credentials and identity. Its test-specific database connection wrapper does
+not qualify ordinary listener wiring, hosted ingress or provider OAuth.
+
 For the opt-in invoice Canvas bridge, the sealed page metadata contains a
 result handle, bounded rows and paging offsets; query provenance remains in the
 Run receipt and is not projected into that page. An authenticated app audience

@@ -1,0 +1,139 @@
+"""Offline scoped exposure through the actual Action worker IPC."""
+
+import json
+import sys
+
+from action_server_tests.mcp.test_exposure_profile import client_for, rpc
+
+
+def test_exposure_credentials_do_not_reach_real_action_worker(
+    tmp_path, monkeypatch, caplog
+):
+    from actions.server import _actions_run, _settings
+    from actions.server._actions_process_pool import (
+        get_actions_process_pool,
+        setup_actions_process_pool,
+    )
+    from actions.server._models import Action, ActionPackage, Run, create_db
+    from actions.server._runs_state_cache import use_runs_state_ctx
+    from actions.server._settings import Settings
+    from actions.server.mcp._exposure import ExposureView
+    from actions.server.mcp.setup_mcp_server_v2 import McpServerSetupHelper
+
+    action_file = tmp_path / "probe.py"
+    action_file.write_text(
+        "from actions import action, Request\n"
+        "import os\n"
+        "@action\n"
+        "def probe(request: Request) -> dict:\n"
+        "    return {'pid': os.getpid(), 'headers': dict(request.headers), "
+        "'cookies': dict(request.cookies), "
+        "'env_canary': any('n19canary' in v for v in os.environ.values())}\n"
+    )
+    settings = Settings(datadir=tmp_path, artifacts_dir=tmp_path / "artifacts")
+    settings.min_processes = 1
+    settings.max_processes = 1
+    monkeypatch.setattr(_settings, "_global_settings", settings)
+    package = ActionPackage(
+        "one", "one", str(tmp_path), "", json.dumps({"PYTHON_EXE": sys.executable})
+    )
+    action = Action(
+        id="probe",
+        action_package_id="one",
+        name="probe",
+        docs="probe",
+        file=str(action_file),
+        lineno=0,
+        input_schema=json.dumps({"type": "object", "properties": {}}),
+        output_schema=json.dumps({"type": "object"}),
+    )
+
+    class SyntheticAuth:
+        def authenticate(self, headers):
+            assert (b"authorization", b"Bearer n19canary-bearer") in headers
+            assert (b"cookie", b"auth=n19canary-cookie") in headers
+            assert (b"cf-access-jwt-assertion", b"n19canary-assertion") in headers
+            assert (b"cf-access-client-secret", b"n19canary-secret") in headers
+            assert (b"x-action-context", b"n19canary-context") in headers
+            assert (b"x-action-invocation-context", b"n19canary-envelope") in headers
+            assert (b"x-action-trace", b"n19canary-trace") in headers
+            return ("synthetic", "n19canary-issuer", "n19canary-subject")
+
+        def current(self, principal):
+            return principal.subject == "n19canary-subject"
+
+    with create_db(tmp_path / "runtime.db") as db:
+        with db.transaction():
+            db.insert(package)
+            db.insert(action)
+        with use_runs_state_ctx(db), setup_actions_process_pool(
+            settings, {package.id: package}, [action]
+        ):
+            pool = get_actions_process_pool()
+            handle = next(iter(next(iter(pool._idle_processes.values()))))
+            sent = []
+            original_write = handle._writer.write
+
+            def capture(message):
+                sent.append(message.copy())
+                return original_write(message)
+
+            monkeypatch.setattr(handle._writer, "write", capture)
+            _, invoke, _ = _actions_run.generate_func_from_action(
+                package, action, "probe"
+            )
+            source = McpServerSetupHelper()
+
+            async def connected_invoke(**kwargs):
+                with db.connect():
+                    return await invoke(**kwargs)
+
+            source.register_action(connected_invoke, package, action, "probe", "probe")
+            view = ExposureView(
+                source,
+                source_id="one",
+                profile="receipts",
+                hostname="receipts.example.test",
+                names=frozenset({"probe"}),
+                auth=SyntheticAuth(),
+            )
+            with client_for(view) as client:
+                response = rpc(
+                    client,
+                    "tools/call",
+                    token="n19canary-bearer",
+                    name="probe",
+                    arguments={},
+                    headers={
+                        "Cookie": "auth=n19canary-cookie",
+                        "Cf-Access-Jwt-Assertion": "n19canary-assertion",
+                        "Cf-Access-Client-Secret": "n19canary-secret",
+                        "X-Action-Context": "n19canary-context",
+                        "X-Action-Invocation-Context": "n19canary-envelope",
+                        "X-Action-Trace": "n19canary-trace",
+                    },
+                )
+            assert response.status_code == 200
+            assert "n19canary" not in response.text
+            result = response.json()["result"]
+            assert not result.get("isError", False)
+            worker_result = result["structuredContent"]
+            assert worker_result == {
+                "pid": handle._process.pid,
+                "headers": {},
+                "cookies": {},
+                "env_canary": False,
+            }
+            messages = [
+                message for message in sent if message.get("command") == "run_action"
+            ]
+            assert len(messages) == 1
+            assert messages[0]["headers"] == {}
+            assert messages[0]["cookies"] == {}
+            assert "n19canary" not in json.dumps(messages)
+            assert db.all(Run)
+            assert "n19canary" not in repr(db.all(Run))
+            assert "n19canary" not in caplog.text
+            for path in settings.artifacts_dir.rglob("*"):
+                if path.is_file():
+                    assert b"n19canary" not in path.read_bytes()
