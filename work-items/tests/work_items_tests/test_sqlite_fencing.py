@@ -23,6 +23,72 @@ def expire(queue, item):
         conn.execute("UPDATE work_items SET claim_deadline_ms=0 WHERE id=?", (item,))
 
 
+def test_restart_can_hold_expired_claim_and_quarantine_only_that_attempt(tmp_path):
+    queue = adapter(tmp_path)
+    cancelled = queue.seed_input({"job": "interrupted"}, files={"note.txt": b"kept"})
+    original = queue.reserve_fenced(str(uuid4()), lease_seconds=30)
+    other = queue.seed_input({"job": "fresh"})
+    evidence = "sha256:" + "b" * 64
+    assert not queue.quarantine_expired_fenced(original, evidence_sha256=evidence)
+    expire(queue, cancelled)
+
+    reopened = adapter(tmp_path)
+    current = reopened.reserve_fenced(str(uuid4()), lease_seconds=30, reclaim_expired=False)
+    assert current.item_id == other
+    with pytest.raises(EmptyQueue):
+        reopened.reserve_fenced(str(uuid4()), lease_seconds=30, reclaim_expired=False)
+    assert reopened.recover_orphaned_work_items() == []
+    assert reopened.get_item(cancelled)["state"] == "IN_PROGRESS"
+    for invalid in ("", "not a digest", "sha256:" + "a" * 63):
+        with pytest.raises(ValueError):
+            reopened.quarantine_expired_fenced(original, evidence_sha256=invalid)
+    foreign = SQLiteAdapter(str(queue._db_path), "foreign", files_dir=str(queue._files_dir))
+    assert not foreign.quarantine_expired_fenced(original, evidence_sha256=evidence)
+    for altered in (replace(original, owner_id=str(uuid4())), replace(original, epoch=2)):
+        assert not reopened.quarantine_expired_fenced(altered, evidence_sha256=evidence)
+    assert reopened.quarantine_expired_fenced(original, evidence_sha256=evidence)
+    restarted = adapter(tmp_path)
+    final = restarted.get_item(cancelled)
+    assert final["state"] == "FAILED"
+    assert final["claim_epoch"] == original.epoch
+    assert final["claim_owner"] is final["claim_deadline_ms"] is None
+    assert final["error_code"] == "EXPIRED_CLAIM_EFFECT_UNKNOWN"
+    assert evidence in final["error_message"]
+    assert restarted.get_file(cancelled, "note.txt") == b"kept"
+    assert not restarted.quarantine_expired_fenced(original, evidence_sha256=evidence)
+    assert restarted.get_item(cancelled) == final
+    with pytest.raises(ClaimRejected):
+        restarted.renew_fenced(original, lease_seconds=30)
+    with pytest.raises(ClaimRejected):
+        queue.finish_fenced(original, State.DONE, outputs=({"should": "not publish"},))
+    assert restarted.list_items(queue_name="default_output") == []
+    assert restarted.get_item(other)["claim_owner"] == current.owner_id
+    with pytest.raises(EmptyQueue):
+        restarted.reserve_fenced(str(uuid4()), lease_seconds=30)
+
+
+def test_quarantine_cannot_retire_a_later_attempt_even_after_its_expiry(tmp_path):
+    queue = adapter(tmp_path)
+    item = queue.seed_input({})
+    owner = str(uuid4())
+    old = queue.reserve_fenced(owner, lease_seconds=30)
+    expire(queue, item)
+    current = queue.reserve_fenced(owner, lease_seconds=30)
+    assert current.epoch == old.epoch + 1
+    expire(queue, item)
+    assert not queue.quarantine_expired_fenced(old, evidence_sha256="sha256:" + "c" * 64)
+    assert queue.get_item(item)["claim_epoch"] == current.epoch
+    assert queue.get_item(item)["state"] == "IN_PROGRESS"
+
+
+def test_reserve_requires_explicit_boolean_reclaim_policy(tmp_path):
+    queue = adapter(tmp_path)
+    item = queue.seed_input({})
+    with pytest.raises(ValueError):
+        queue.reserve_fenced(str(uuid4()), lease_seconds=30, reclaim_expired="false")
+    assert queue.get_item(item)["state"] == "PENDING"
+
+
 def test_owner_change_rejects_stale_finish_output_and_heartbeat_after_reopen(tmp_path):
     first = adapter(tmp_path)
     item = first.seed_input({"invoice_result": "immutable-result"})
@@ -119,6 +185,50 @@ def _race_claim(db_path, files_dir, start, results):
         results.put((claim.item_id, claim.epoch))
     except EmptyQueue:
         results.put(None)
+
+
+def _race_quarantine(db_path, files_dir, start, results, claim):
+    queue = SQLiteAdapter(db_path, files_dir=files_dir)
+    assert start.wait(10)
+    changed = queue.quarantine_expired_fenced(claim, evidence_sha256="sha256:" + "e" * 64)
+    results.put(("quarantined", changed))
+
+
+def test_expired_quarantine_and_default_takeover_have_one_winner(tmp_path):
+    queue = adapter(tmp_path)
+    item = queue.seed_input({"job": "interrupted"})
+    old = queue.reserve_fenced(str(uuid4()), lease_seconds=30)
+    expire(queue, item)
+    ctx = multiprocessing.get_context("spawn")
+    start, results = ctx.Event(), ctx.Queue()
+    args = (str(queue._db_path), str(queue._files_dir), start, results)
+    processes = [
+        ctx.Process(target=_race_claim, args=args),
+        ctx.Process(target=_race_quarantine, args=(*args, old)),
+    ]
+    for process in processes:
+        process.start()
+    start.set()
+    try:
+        outcomes = [results.get(timeout=20) for _ in processes]
+    finally:
+        for process in processes:
+            process.join(timeout=10)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+        results.close()
+    assert all(process.exitcode == 0 for process in processes)
+    after = adapter(tmp_path).get_item(item)
+    if ("quarantined", True) in outcomes:
+        assert None in outcomes
+        assert after["state"] == "FAILED" and after["claim_epoch"] == 1
+    else:
+        assert ("quarantined", False) in outcomes and (item, 2) in outcomes
+        assert after["state"] == "IN_PROGRESS" and after["claim_epoch"] == 2
+    assert not queue.quarantine_expired_fenced(old, evidence_sha256="sha256:" + "e" * 64)
+    assert queue.get_item(item) == after
+    assert queue.list_items(queue_name="default_output") == []
 
 
 def test_competing_processes_have_one_current_work_item_owner(tmp_path):

@@ -232,6 +232,7 @@ def test_scope_migration_and_legacy_boundary(tmp_path, monkeypatch):
     for call in (
         q.adapter.reserve_input,
         lambda: q.adapter.reserve_fenced(str(uuid4()), lease_seconds=30),
+        lambda: q.adapter.reserve_fenced(str(uuid4()), lease_seconds=30, reclaim_expired=False),
         lambda: old.delete_item(item),
         lambda: old.save_payload(item, {}),
         lambda: old.seed_input({}, queue_name="synthetic"),
@@ -239,6 +240,8 @@ def test_scope_migration_and_legacy_boundary(tmp_path, monkeypatch):
         with pytest.raises(ClaimRejected):
             call()
     claim = q.claim("alpha", str(uuid4()), lease_seconds=30)
+    with pytest.raises(ClaimRejected, match="recovery API"):
+        q.adapter.quarantine_expired_fenced(claim, evidence_sha256=DIGEST)
     with pytest.raises(ClaimRejected):
         q.adapter.finish_fenced(claim, State.DONE)
     q.renew(claim, lease_seconds=60)

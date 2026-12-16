@@ -460,9 +460,29 @@ private additive `FencedQueue` contract. Its immutable `WorkItemClaim` contains
 item, canonical owner UUID and monotonic epoch. These are trusted SDK identities,
 not a remote authentication protocol or a Run Attempt token. Claims and expiry
 use SQLite time under `BEGIN IMMEDIATE`; worker timestamps are audit fields only.
-Reclaiming an expired item increments its epoch, including after adapter restart.
+By default, reclaiming an expired item increments its epoch, including after
+adapter restart. Expiry itself does not change the stored state.
 Completion and parent-linked JSON output insertion share one transaction. A
 stale, expired, wrong-queue or terminal claim cannot finish, output or renew.
+
+For ordinary SQLite work with uncertain external effects, every consumer
+must select `reserve_fenced(..., reclaim_expired=False)` to leave expired
+claims alone while reserving pending work. This option is per call. A worker
+using the default can still take over an expired item. Retain the original
+claim and application evidence before performing the effect.
+
+After cancellation, reconcile the application outcome independently.
+When it remains unknown, a trusted controller may use
+`quarantine_expired_fenced(claim, evidence_sha256=...)`. The operation
+requires the exact expired queue, item, owner and epoch. Only the caller that
+retires it gets `True`. A `False` result requires rereading the current state.
+The item becomes locally `FAILED` with `EXPIRED_CLAIM_EFFECT_UNKNOWN`,
+no active lease, and no new output. The digest references retained evidence.
+It cannot establish whether the external effect happened. Do not replay
+the effect without destination reconciliation. Test takeover contention in
+`test_sqlite_fencing.py` and enrolled-queue rejection in `test_recovery.py`.
+These controls belong to ordinary SQLite queues. A Runtime cancellation
+receipt alone neither identifies the SDK claim nor authorizes its mutation.
 
 An item entering fenced mode permanently rejects legacy ID-only release,
 output creation, payload/file mutation and deletion. Checks hold the same write
