@@ -71,6 +71,13 @@ class Control:
         self.fail_after_commit("create", role)
         return item
 
+    async def retirement_pending(self, item, step):
+        # This base fixture has no remote replicas or retained credentials.
+        return False
+
+    async def retire(self, item, step):
+        pytest.fail("Unexpected retirement without an active credential")
+
     async def remove(self, item):
         assert self.objects[item.remote_id] == item
         self.calls.append(("remove", item.role))

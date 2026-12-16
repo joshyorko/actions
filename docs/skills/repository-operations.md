@@ -8642,3 +8642,11 @@ diagnostic. It must not copy an earlier package output. Exercise the
 `refused` case of `test_legacy_robot_background_cancellation_and_event_loop`.
 After a spawn, collection snapshots the configured directory and does not
 prove per-file creation provenance. Keep outputs isolated per worker.
+
+In the injected control-plane test, distinguish invalidating a connector
+credential from stopping its connected replicas. Verify both before
+forgetting the owned connector secret. Confirm dedicated application grant
+revocation independently. A missing resource without that retirement
+receipt is inconclusive. Retain cleanup pending and keep protection in
+place. Use `test_exposure_retirement.py` for interrupted acknowledgements
+and stalled steps. These are local controls, not a live provider receipt.

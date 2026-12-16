@@ -25,6 +25,10 @@ from ._community_expose_lifecycle import _actions_home, _read_state, _write_stat
 
 _CREATE = ("tunnel", "policy", "application", "ingress", "dns")
 _REMOVE = ("dns", "ingress", "tunnel", "application", "policy")
+_RETIRE = {
+    "tunnel": ("invalidate-connector", "disconnect", "forget-connector"),
+    "application": ("revoke-app",),
+}
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,14 @@ class ControlPlane(Protocol):
     async def create(self, role: str, intent: str, binding: str) -> Resource:
         ...
 
+    async def retirement_pending(self, item: Resource, step: str) -> bool:
+        """Prove pending or complete for this exact object. Refuse uncertain state."""
+        ...
+
+    async def retire(self, item: Resource, step: str) -> None:
+        """Conditionally retire a dedicated capability without removing protection."""
+        ...
+
     async def remove(self, item: Resource) -> None:
         """Conditionally remove an unchanged, dedicated, unshared object."""
         ...
@@ -57,6 +69,7 @@ class ControlPlane(Protocol):
 class _Intent(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    retired: bool = False
     remote_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -371,6 +384,17 @@ class ExposureSession:
         if record.disposable and record.phase == "destroying":
             await self.destroy()
 
+    async def _retire(self, item: Resource, intent: _Intent) -> None:
+        for step in _RETIRE.get(item.role, ()):
+            if await self._resolve(item.role, intent) != item:
+                raise RuntimeError("Unverified retirement target")
+            pending = await self.control.retirement_pending(item, step)
+            if pending is True:
+                await self.control.retire(item, step)
+                pending = await self.control.retirement_pending(item, step)
+            if pending is not False:
+                raise RuntimeError("Resource retirement unconfirmed")
+
     async def destroy(self) -> None:
         with self._lock():
             record = await self._close_owned()
@@ -385,11 +409,22 @@ class ExposureSession:
                         continue
                     item = await self._resolve(role, intent)
                     if item is not None:
+                        if intent.remote_id is None:
+                            if await self.control.read(role, item.remote_id) != item:
+                                raise RuntimeError("Unverified retirement target")
+                            intent.remote_id = item.remote_id
+                            self._save(record)
+                        await self._retire(item, intent)
+                        if role in _RETIRE:
+                            intent.retired = True
+                            self._save(record)
                         await self.control.remove(item)
                         if await self._resolve(role, intent) is not None:
                             raise RuntimeError("Removal unconfirmed")
                     elif intent.remote_id is None:
                         raise RuntimeError("Unresolved create intent")
+                    elif role in _RETIRE and not intent.retired:
+                        raise RuntimeError("Resource missing, retirement unconfirmed")
                     del record.resources[role]
                     self._save(record)
             record.phase = "destroyed"
