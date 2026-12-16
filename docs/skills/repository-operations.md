@@ -210,6 +210,14 @@ when a Deployment-specific grant exists. The candidate `capability_discover`
 tool is model-only and does not attach a Canvas resource; its source-level MCP
 tests do not establish ordinary installed startup or real-client proof.
 
+`/api/robots/catalog` scans local package directories. A matching path cannot
+establish Deployment identity or delegation lineage. Headless discovery returns
+authorized snapshot references and a typed input contract with readiness
+unchecked. Task lookup requires a negotiated authenticated model context and
+an exact Task ID. Internal child status requires a live parent fence, binding,
+exact child handle and current child read authority. A host UI needs its own
+authorized projection of these relationships.
+
 Use `rcc task script -r developer/toolkit.yaml -- python /absolute/script.py`
 through the activated cloud toolchain for an arbitrary bounded qualification
 script. `rcc run` selects manifest tasks and is not a generic command gateway.
