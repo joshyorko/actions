@@ -1315,6 +1315,7 @@ async def run_robot_task(
 
             # Run the robot task
             _check_cancelled()
+            before_task = runtime_info.launch_count
             with robot_task_environment(env_vars) as env_file:
                 rcc_args.extend(["-e", str(env_file)])
                 result = rcc._run_rcc(
@@ -1325,7 +1326,11 @@ async def run_robot_task(
                     progress_reporter=progress,
                 )
 
-            _check_cancelled()
+            # A cancelled child may already have produced diagnostics. Only
+            # collect that task's output after an actual task spawn, never
+            # from a cancelled preparation or a refused launch.
+            if runtime_info.launch_count == before_task:
+                _check_cancelled()
 
             # Save output to file for logs page
             try:

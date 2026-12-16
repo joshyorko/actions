@@ -74,6 +74,7 @@ class LegacyRobotInfo(RunRuntimeInfo):
     def __init__(self, run_id: str):
         super().__init__(run_id)
         self._launch_lock = threading.Lock()
+        self.launch_count = 0
 
     @property
     def cancelled(self) -> bool:
@@ -85,6 +86,7 @@ class LegacyRobotInfo(RunRuntimeInfo):
             if self.cancelled:
                 raise InterruptedError("Robot launch cancelled")
             yield
+            self.launch_count += 1
 
     def cancel(self):
         with self._launch_lock:

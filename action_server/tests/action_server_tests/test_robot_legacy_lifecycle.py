@@ -7,7 +7,7 @@ import pytest
 from fastapi import BackgroundTasks, Request
 
 
-@pytest.mark.parametrize("cancel_when", ["queued", "running"])
+@pytest.mark.parametrize("cancel_when", ["queued", "prelaunch", "running"])
 def test_legacy_robot_background_cancellation_and_event_loop(
     tmp_path: Path, monkeypatch, cancel_when: str
 ):
@@ -26,6 +26,10 @@ def test_legacy_robot_background_cancellation_and_event_loop(
         "get_settings",
         lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
     )
+    output = package / "output"
+    output.mkdir()
+    freeze = output / "environment_linux_amd64_freeze.yaml"
+    freeze.write_bytes(b"unrelated previous task")
     started = threading.Event()
     release = threading.Event()
 
@@ -37,6 +41,9 @@ def test_legacy_robot_background_cancellation_and_event_loop(
             return SimpleNamespace(success=True, result=SimpleNamespace(env={}))
 
         def _run_rcc(self, *args, **kwargs):
+            if cancel_when == "running":
+                with kwargs["progress_reporter"].launch_guard():
+                    freeze.write_bytes(b"synthetic environment")
             started.set()
             assert release.wait(2), "event loop did not run while RCC was blocked"
             return SimpleNamespace(success=False, result="", message="stopped")
@@ -57,7 +64,7 @@ def test_legacy_robot_background_cancellation_and_event_loop(
                 assert state.cancel_run(response.run_id)
             worker = asyncio.create_task(background())
             try:
-                if cancel_when == "running":
+                if cancel_when != "queued":
                     for _ in range(100):
                         if started.is_set():
                             break
@@ -73,6 +80,18 @@ def test_legacy_robot_background_cancellation_and_event_loop(
             assert run.status == RunStatus.CANCELLED
             assert run.run_time is not None and run.run_time >= 0
             assert not state.cancel_run(response.run_id)
+            assert run.result is None
+            if cancel_when == "running":
+                freeze.unlink()
+                assert (
+                    storage.read_bytes(run.relative_artifacts_dir, freeze.name)
+                    == b"synthetic environment"
+                )
+                assert b"stopped" in storage.read_bytes(
+                    run.relative_artifacts_dir, "__action_server_output.txt"
+                )
+            else:
+                assert not storage.list_files(run.relative_artifacts_dir)
             if cancel_when == "queued":
                 assert not started.is_set()
 

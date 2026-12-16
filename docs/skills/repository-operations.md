@@ -8605,3 +8605,17 @@ against independent expectations. The pinned tunnel rule requires a hostname
 while the terminal HTTP 404 catch-all omits one. Refuse to certify that
 combination until the provider and approved live client flow confirm it.
 The offline tests make no provider request.
+
+### Cancelled Robot evidence
+
+A legacy Robot that actually spawned may leave a console and an RCC
+environment freeze. Collect the configured task output using Run artifact
+storage before publishing the cancelled terminal state. Compare the spawn
+counter across the task launch, not environment preparation. Queued and
+refused launches must not claim files from earlier executions. Use a fresh
+package output directory for each concurrent worker.
+
+Cancellation neither releases a Work Item nor proves an external effect
+did not occur. Inspect the current lease, epoch, delivery and effect
+receipt before reconciliation. Preserve ambiguous effects for review.
+Never automatically repeat a prediction or report after an uncertain exit.
