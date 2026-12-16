@@ -63,6 +63,16 @@ describe("Runtime API", () => {
     });
   });
 
+  it("bounds catalog searches for long multi-token Action names", async () => {
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ results: [] }));
+    const name = Array.from({length: 13}, (_, i) => "term" + i).join("_");
+    await searchNativeMcpCatalog(name, "jobs");
+    const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+    expect(body.package).toBe("jobs");
+    expect(body.query.split("_").length).toBeLessThanOrEqual(12);
+    expect(body.query.length).toBeLessThanOrEqual(256);
+  });
+
   it("supports typed list and mutation payloads", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

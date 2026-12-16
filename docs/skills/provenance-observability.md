@@ -605,3 +605,10 @@ is lost, check Run History before submitting again. A polling error or a
 stopped observer leaves the outcome unconfirmed. Closing the dialog stops
 observation only. The Run detail link identifies the observed Run and
 does not imply a delegation relationship.
+
+Run summaries shorten Robot package paths longer than 256 Unicode code
+points. A 256-character value ending in an ellipsis is ambiguous, even
+when a literal path matches it. Show unconfirmed linkage in either case.
+Catalog queries permit at most 12 distinct tokens and 256 characters.
+A package-only search avoids rejected names. Confirm exact identities
+before displaying the description and retain partial-page uncertainty.

@@ -114,12 +114,18 @@ export const searchNativeMcpCatalog = (
   actionName: string,
   packageName: string,
   signal?: AbortSignal,
-) =>
-  requestJson<NativeMcpCatalogSearch>("/api/catalog/v1/search", {
+) => {
+  // Use the package filter alone if tokenization could exceed the server's
+  // budget. NativeCatalogStatus checks the complete returned identities.
+  const query = /^[a-z0-9]+(?:_[a-z0-9]+){0,11}$/.test(actionName) && actionName.length <= 256
+    ? actionName
+    : "";
+  return requestJson<NativeMcpCatalogSearch>("/api/catalog/v1/search", {
     method: "POST",
     signal,
-    body: JSON.stringify({ query: actionName, package: packageName, limit: 50 }),
+    body: JSON.stringify({ query, package: packageName, limit: 50 }),
   });
+};
 
 export const describeNativeMcpCatalog = (
   names: string[],

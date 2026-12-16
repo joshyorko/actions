@@ -11,7 +11,7 @@ vi.mock('../src/shared/runtime-api', async (importOriginal) => ({
   }),
 }));
 
-const state = vi.hoisted(() => ({ runsError: '', runs: [] as Array<Record<string, unknown>> }));
+const state = vi.hoisted(() => ({ robotPath: '/robot-a', runsError: '', runs: [] as Array<Record<string, unknown>> }));
 vi.mock('../src/shared/context/actionServerContext', () => ({
   useActionServerContext: () => ({
     loadedActions: { data: [{ id: 'p', name: 'Package', actions: [
@@ -22,7 +22,7 @@ vi.mock('../src/shared/context/actionServerContext', () => ({
     loadedServerConfig: {},
   }),
 }));
-vi.mock('../src/queries/robots', () => ({ useRobotCatalog: () => ({ data: { robots: [{ name: 'Robot A', path: '/robot-a', environment_hash: 'hash-a', tasks: [{ name: 'Task A', docs: 'Task docs' }] }] } }) }));
+vi.mock('../src/queries/robots', () => ({ useRobotCatalog: () => ({ data: { robots: [{ name: 'Robot A', path: state.robotPath, environment_hash: 'hash-a', tasks: [{ name: 'Task A', docs: 'Task docs' }] }] } }) }));
 vi.mock('../src/queries/workItems', () => ({ useWorkItems: () => ({}), useWorkItemStats: () => ({}), useWorkItemQueues: () => ({}), useCreateWorkItem: () => ({}) }));
 vi.mock('../src/queries/actions', () => ({ useActionRunMutation: () => ({ mutateAsync: vi.fn() }) }));
 import { ActionsPage } from '../src/core/pages/Actions';
@@ -46,6 +46,22 @@ describe('catalog inspection', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Search robots' }), { target: { value: 'missing' } });
     expect(screen.queryByText('/robot-a')).not.toBeInTheDocument();
   });
+  it.each(["/".padEnd(255, "z") + "…", "/".padEnd(259, "z")])(
+    'does not claim a shortened Robot path identifies a Run',
+    (path) => {
+      state.robotPath = path;
+      state.runs = [{id: "ambiguous", numbered_id: 8, run_type: "robot", robot_package_path: "/".padEnd(255, "z") + "…", status: 2, start_time: "2026-01-01"}];
+      try {
+        render(<RobotsPage />);
+        expect(screen.getByText(/Run linkage is unconfirmed/)).toBeInTheDocument();
+        expect(screen.queryByRole("link", {name: "#8"})).not.toBeInTheDocument();
+        expect(screen.queryByText("No matching Run in loaded history")).not.toBeInTheDocument();
+      } finally {
+        state.robotPath = '/robot-a';
+        state.runs = [];
+      }
+    },
+  );
   it('links the latest matching Robot Run and excludes other packages', () => {
     state.runs = [
       { id: 'other', numbered_id: 9, run_type: 'robot', robot_package_path: '/other', status: 2, start_time: '2026-01-03' },

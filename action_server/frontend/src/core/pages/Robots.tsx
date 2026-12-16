@@ -773,7 +773,13 @@ interface RobotPackageCardProps {
 
 function RobotPackageCard({ robot }: RobotPackageCardProps): JSX.Element {
   const { loadedRuns } = useActionServerContext();
-  const latest = loadedRuns.data?.filter((run) => run.run_type === "robot" && run.robot_package_path === robot.path).sort((a, b) => b.start_time.localeCompare(a.start_time))[0];
+  // The Runtime counts Unicode code points and replaces the 256th with an
+  // ellipsis on overflow. A literal ellipsis there is indistinguishable.
+  const length = Array.from(robot.path).length;
+  const ambiguous = length > 256 || (length === 256 && robot.path.endsWith("…"));
+  const latest = ambiguous ? undefined : loadedRuns.data?.filter(
+    (run) => run.run_type === "robot" && run.robot_package_path === robot.path,
+  ).sort((a, b) => b.start_time.localeCompare(a.start_time))[0];
   const [runDialogOpen, setRunDialogOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<RobotTaskInfoAPI | null>(
     null,
@@ -820,7 +826,7 @@ function RobotPackageCard({ robot }: RobotPackageCardProps): JSX.Element {
 
         <div className="px-4 py-2 text-sm space-y-1">
           <p>Environment hash: <code>{robot.environment_hash || "Unknown"}</code></p>
-          {loadedRuns.errorMessage ? <p>Run history unavailable: {loadedRuns.errorMessage}</p> : loadedRuns.isPending ? <p>Loading run history...</p> : !loadedRuns.data ? <p>Run history unavailable.</p> : latest ? <p>Latest Run in loaded history: <Link className="underline" to={`/logs/${encodeURIComponent(latest.id)}`}>#{latest.numbered_id}</Link> — {(["Not run", "Running", "Passed", "Failed", "Cancelled"] as const)[latest.status] ?? "Unknown"} ({latest.robot_task_name || "Unknown task"})</p> : <p>No matching Run in loaded history</p>}
+          {loadedRuns.errorMessage ? <p>Run history unavailable: {loadedRuns.errorMessage}</p> : loadedRuns.isPending ? <p>Loading run history...</p> : !loadedRuns.data ? <p>Run history unavailable.</p> : ambiguous ? <p>Run linkage is unconfirmed because a Run summary can shorten this package path.</p> : latest ? <p>Latest Run in loaded history: <Link className="underline" to={`/logs/${encodeURIComponent(latest.id)}`}>#{latest.numbered_id}</Link> — {(["Not run", "Running", "Passed", "Failed", "Cancelled"] as const)[latest.status] ?? "Unknown"} ({latest.robot_task_name || "Unknown task"})</p> : <p>No matching Run in loaded history</p>}
           <p>Catalog presence does not establish execution readiness or delegation lineage.</p>
         </div>
         {/* Tasks */}
