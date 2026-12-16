@@ -8511,3 +8511,11 @@ Artifacts metadata requests before opening the inputs and result inspector.
 A missing artifact directory produces an empty list. The artifact-list and
 console handlers still retrieve the Run internally. Bounded HTTP responses
 do not establish bounded server memory.
+
+### Analytics backend parity
+
+`test_analytics_backend_parity.py` checks the same fixed dates, UTC day
+boundaries, literal search characters, status totals, duration samples and
+pre-pagination filters against SQLite and PostgreSQL. Use a disposable
+PostgreSQL fixture with schema privileges via `ACTIONS_TEST_DATABASE_URL`.
+Require it for the service run and check that both parameter groups ran.
