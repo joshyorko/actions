@@ -1,0 +1,104 @@
+{
+  "facts": {
+    "account_permission_group_security": [
+      {
+        "api_token": []
+      }
+    ],
+    "ingress_service_http_status_example": "http_status:404",
+    "ingress_service_source": "components.schemas.tunnel_ingressRule.properties.service.description",
+    "managed_oauth_beta": true,
+    "self_hosted_required": [
+      "type",
+      "domain"
+    ],
+    "tunnel_config_src_enum": [
+      "local",
+      "cloudflare"
+    ]
+  },
+  "schema_version": 1,
+  "schemas": {
+    "access_oauth_configuration": {
+      "properties": {
+        "dynamic_client_registration": {
+          "properties": {
+            "allow_any_on_localhost": {
+              "type": "boolean"
+            },
+            "allow_any_on_loopback": {
+              "type": "boolean"
+            },
+            "allowed_uris": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "permission_group_item": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "is_selectable": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "scopes": {
+          "items": {
+            "enum": [
+              "com.cloudflare.api.account",
+              "com.cloudflare.api.account.zone",
+              "com.cloudflare.api.user",
+              "com.cloudflare.edge.r2.bucket"
+            ],
+            "type": "string",
+            "x-auditable": true
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "tunnel_ingressRule": {
+      "properties": {
+        "hostname": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hostname",
+        "service"
+      ],
+      "type": "object"
+    }
+  },
+  "source": {
+    "commit": "135328df767e370722a4e3d2d1440b3b77368797",
+    "git_blob": "fc9c54489f10e93db83d2f8776fc794ca94d93fb",
+    "kind": "selected type and required-field facts only; not a complete schema",
+    "path": "openapi.json",
+    "repository": "https://github.com/cloudflare/api-schemas",
+    "sha256": "24a8b1db5827a38ca74b39c671fc320dc9f73fa5d982f0b80b15b5459c6ef979"
+  }
+}

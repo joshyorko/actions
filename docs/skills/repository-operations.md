@@ -8594,3 +8594,14 @@ authentication and dispatch. Check IPv4 and IPv6 listener refusal after stop
 and sample administrative routes. An OS bind conflict does not verify a
 live managed edge. Keep the real ChatGPT and Codex steps in the Gate 0
 authorization draft open.
+
+### Exposure wire preflight
+
+The Cloudflare schema subset in `test_exposure_wire.py` records types and
+field names. A selectable permission group cannot establish an effective
+grant or Managed OAuth entitlement. Validate endpoint, OAuth resource,
+authorization server, assertion issuer, application audience and callbacks
+against independent expectations. The pinned tunnel rule requires a hostname
+while the terminal HTTP 404 catch-all omits one. Refuse to certify that
+combination until the provider and approved live client flow confirm it.
+The offline tests make no provider request.
