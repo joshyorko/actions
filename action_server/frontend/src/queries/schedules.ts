@@ -216,7 +216,7 @@ export const useToggleSchedule = () => {
     }: {
       scheduleId: string;
       enabled: boolean;
-    }): Promise<Schedule> => {
+    }): Promise<{ id: string; status: 'enabled' | 'disabled' }> => {
       const endpoint = enabled ? 'enable' : 'disable';
       const response = await fetch(`${API_BASE}/schedules/${scheduleId}/${endpoint}`, {
         method: 'POST',

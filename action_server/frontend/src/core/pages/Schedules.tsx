@@ -62,7 +62,26 @@ const formatSchedule = (schedule: Schedule): string => {
   return schedule.schedule_type;
 };
 
-function LastExecution({ scheduleId }: { scheduleId: string }) {
+function scheduleTimeZone(timezone: string | null | undefined): { zone: string; recognized: boolean } {
+  if (timezone) {
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone: timezone });
+      return { zone: timezone, recognized: true };
+    } catch {
+      // The browser may not recognize a timezone supported by the server.
+    }
+  }
+  return { zone: 'UTC', recognized: false };
+}
+
+function ScheduleTime({ value, zone }: { value: string | null | undefined; zone: string }) {
+  if (!value || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return <span>Time unavailable</span>;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return <span>Time unavailable</span>;
+  return <time dateTime={value}>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone }).format(date)}</time>;
+}
+
+function LastExecution({ scheduleId, zone }: { scheduleId: string; zone: string }) {
   const { data, isLoading, isFetching, dataUpdatedAt, error } = useScheduleExecutions(scheduleId, { limit: 1 });
   if (isLoading) return <span>Loading execution history…</span>;
   if (error || !data) return <span>Execution history unavailable</span>;
@@ -71,7 +90,7 @@ function LastExecution({ scheduleId }: { scheduleId: string }) {
   return (
     <div>
       <span>{execution.status}</span>{' · '}
-      <time>{new Date(execution.actual_start_time).toLocaleString()}</time>
+      <ScheduleTime value={execution.actual_start_time} zone={zone} />
       {execution.run_id && (
         <> · <Link className="underline" to={`/logs/${encodeURIComponent(execution.run_id)}`}>View Run logs</Link></>
       )}
@@ -140,11 +159,11 @@ export function SchedulesPage() {
   const handleToggle = async (schedule: Schedule) => {
     if (!confirm(`${schedule.enabled ? 'Disable' : 'Enable'} schedule "${schedule.name}"?`)) return;
     try {
-      await toggleSchedule.mutateAsync({
+      const acknowledgement = await toggleSchedule.mutateAsync({
         scheduleId: schedule.id,
         enabled: !schedule.enabled,
       });
-      setFeedback(`Schedule ${schedule.enabled ? 'disabled' : 'enabled'}; refreshing schedule state.`);
+      setFeedback(`Schedule ${acknowledgement.status}; refreshing schedule state.`);
     } catch (error) {
       setFeedback(`Update failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
@@ -304,15 +323,16 @@ export function SchedulesPage() {
                 <TableRow>
                   <TableHead>Name</TableHead>
                   <TableHead>Schedule</TableHead>
-                  <TableHead>Next planned (local time)</TableHead>
-                  <TableHead>Latest execution (local time)</TableHead>
+                  <TableHead>Next planned</TableHead>
+                  <TableHead>Latest actual start</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="w-20 text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredSchedules.map((schedule, index) => (
-                  <TableRow
+                {filteredSchedules.map((schedule, index) => {
+                  const { zone, recognized } = scheduleTimeZone(schedule.timezone);
+                  return <TableRow
                     key={schedule.id}
                     className={cn(
                       'hover:bg-muted/50 transition-all duration-200',
@@ -335,15 +355,15 @@ export function SchedulesPage() {
                       <code className="rounded bg-muted px-2 py-1 text-xs font-mono">
                         {formatSchedule(schedule)}
                       </code>
-                      <div className="text-xs text-muted-foreground">Timezone: {schedule.timezone}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {recognized ? `Times shown in ${zone}` : `Timezone ${schedule.timezone || '(missing)'} is not recognized by this browser; times shown in UTC`}
+                      </div>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
-                      {schedule.next_run_at
-                        ? new Date(schedule.next_run_at).toLocaleString()
-                        : '—'}
+                      {schedule.next_run_at ? <ScheduleTime value={schedule.next_run_at} zone={zone} /> : 'No next planned time'}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
-                      <LastExecution scheduleId={schedule.id} />
+                      <LastExecution scheduleId={schedule.id} zone={zone} />
                     </TableCell>
                     <TableCell>
                       <Badge variant={schedule.enabled ? 'success' : 'neutral'}>
@@ -401,8 +421,8 @@ export function SchedulesPage() {
                         </DropdownMenu>
                       </div>
                     </TableCell>
-                  </TableRow>
-                ))}
+                  </TableRow>;
+                })}
               </TableBody>
             </Table>
           </div>

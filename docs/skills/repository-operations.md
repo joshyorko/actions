@@ -8851,6 +8851,12 @@ For read-only Schedule checks, use disabled synthetic schedules and verify
 their enabled flags and Run and execution counts after inspection. Check an
 authenticated failure linked to a Run and an empty history independently.
 An HTTP receipt does not qualify browser focus or sandbox startup.
+Use `next_run_at` for the planned fire and `actual_start_time` for the observed
+start. Display both in the schedule timezone. Label a browser's UTC fallback
+explicitly and leave invalid or offset-free times unavailable. The toggle
+acknowledgement supplies an ID and status. Refresh the schedule for its
+current plan.
+
 Schedule execution history is ordered by `actual_start_time` descending; the
 page requests one row per schedule. The execution response supplies optional
 `error_message`, `error_code` and `skip_reason`, and a Run log link is valid
