@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from actions.server._models import Schedule
+    from actions.server._models import Schedule, ScheduleExecution
 
 schedules_api_router = APIRouter(prefix="/api/schedules")
 schedule_groups_api_router = APIRouter(prefix="/api/schedule-groups")
@@ -25,6 +25,16 @@ schedule_groups_api_router = APIRouter(prefix="/api/schedule-groups")
 # ============================================================================
 # Pydantic Models
 # ============================================================================
+
+
+def _validate_once(schedule_type: str, once_at: Optional[str], zone: str) -> None:
+    from actions.server._scheduler import once_in_utc
+
+    if schedule_type == "once":
+        try:
+            once_in_utc(once_at, zone)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 class ScheduleCreateRequest(BaseModel):
@@ -587,6 +597,7 @@ async def create_schedule(request: ScheduleCreateRequest):
     from actions.server._models import Action, Schedule, ScheduleGroup, get_db
     from actions.server._scheduler import get_scheduler
 
+    _validate_once(request.schedule_type, request.once_at, request.timezone)
     db = get_db()
     now = datetime.now(timezone.utc)
 
@@ -854,6 +865,15 @@ async def update_schedule(schedule_id: str, request: ScheduleUpdateRequest):
             for k in updates.keys()
         )
 
+        if schedule_changed:
+            _validate_once(
+                updates.get("schedule_type", schedule.schedule_type),
+                updates.get("once_at", schedule.once_at),
+                updates.get("timezone", schedule.timezone),
+            )
+            if not updates.get("enabled", schedule.enabled):
+                updates["next_run_at"] = None
+
         with db.transaction():
             db.update_by_id(Schedule, schedule_id, updates)
 
@@ -950,6 +970,15 @@ async def trigger_schedule(schedule_id: str):
             [execution_id],
         )
 
+    return _execution_response(execution)
+
+
+def _execution_response(execution: "ScheduleExecution") -> ExecutionResponse:
+    result = json.loads(execution.result_json) if execution.result_json else None
+    # Previously the scheduler persisted a single ID, without a target kind.
+    # Preserve that value without guessing which resource it identifies.
+    if isinstance(result, str):
+        result = {"id": result}
     return ExecutionResponse(
         id=execution.id,
         schedule_id=execution.schedule_id,
@@ -964,7 +993,7 @@ async def trigger_schedule(schedule_id: str):
         error_message=execution.error_message,
         error_code=execution.error_code,
         skip_reason=execution.skip_reason,
-        result=json.loads(execution.result_json) if execution.result_json else None,
+        result=result,
         notification_sent=execution.notification_sent,
         notification_error=execution.notification_error,
     )
@@ -1138,27 +1167,7 @@ async def list_executions(schedule_id: str, limit: int = 50, offset: int = 0):
             [schedule_id, limit, offset],
         )
 
-    return [
-        ExecutionResponse(
-            id=e.id,
-            schedule_id=e.schedule_id,
-            run_id=e.run_id,
-            work_item_id=e.work_item_id,
-            scheduled_time=e.scheduled_time,
-            actual_start_time=e.actual_start_time,
-            actual_end_time=e.actual_end_time,
-            duration_ms=e.duration_ms,
-            status=e.status,
-            attempt_number=e.attempt_number,
-            error_message=e.error_message,
-            error_code=e.error_code,
-            skip_reason=e.skip_reason,
-            result=json.loads(e.result_json) if e.result_json else None,
-            notification_sent=e.notification_sent,
-            notification_error=e.notification_error,
-        )
-        for e in executions
-    ]
+    return [_execution_response(e) for e in executions]
 
 
 # ============================================================================
@@ -1228,6 +1237,7 @@ async def preview_runs(request: PreviewRunsRequest):
     from actions.server._models import Schedule
     from actions.server._scheduler import SchedulerEngine
 
+    _validate_once(request.schedule_type, request.once_at, request.timezone)
     # Create a temporary schedule object
     schedule = Schedule(
         id="preview",

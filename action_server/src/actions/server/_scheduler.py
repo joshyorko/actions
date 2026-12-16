@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set
 
@@ -64,6 +65,43 @@ class ScheduleType:
     INTERVAL = "interval"
     WEEKDAY = "weekday"
     ONCE = "once"
+
+
+@dataclass(frozen=True)
+class _DispatchOutcome:
+    """Once dispatched, a failed or uncertain effect must not be submitted again."""
+
+    run_id: Optional[str] = None
+    work_item_id: Optional[str] = None
+    error: Optional[str] = None
+
+
+def once_in_utc(once_at: Optional[str], zone_name: str) -> datetime:
+    """Resolve an offset or a unique browser wall time without changing its date."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    if not once_at:
+        raise ValueError("One-time schedules require a date and time")
+    try:
+        local = datetime.fromisoformat(once_at)
+    except ValueError:
+        raise ValueError("Invalid one-time schedule date and time") from None
+    if local.tzinfo is not None:
+        return local.astimezone(timezone.utc)
+    try:
+        zone = ZoneInfo(zone_name)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("Unknown schedule timezone") from None
+    candidates = {
+        local.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
+        for fold in (0, 1)
+    }
+    actual = [t for t in candidates if t.astimezone(zone).replace(tzinfo=None) == local]
+    if len(actual) != 1:
+        raise ValueError(
+            "This local time is missing or ambiguous. Choose a unique time or specify an offset."
+        )
+    return actual[0]
 
 
 class SchedulerEngine:
@@ -280,7 +318,7 @@ class SchedulerEngine:
         if claim is not None:
             claim.ensure_alive()
         execution_id = gen_uuid("schedule_execution")
-        await self._execute_schedule(schedule, execution_id, now, claim)
+        await self._execute_schedule(schedule, execution_id, now, claim, automatic=True)
 
     async def _check_concurrent_limit(self, schedule: "Schedule") -> bool:
         """Check if the schedule's concurrent execution limit allows execution."""
@@ -387,6 +425,38 @@ class SchedulerEngine:
 
         return True
 
+    def _take_due_slot(
+        self, schedule: "Schedule", now: datetime, *, skipped: bool
+    ) -> bool:
+        """Consume the exact observed slot in the same transaction as its receipt."""
+        from actions.server._database import datetime_to_str
+        from actions.server._models import get_db
+
+        next_run = self.compute_next_run(schedule, now)
+        stamp = datetime_to_str(now)
+        db = get_db()
+        with db.cursor() as cursor:
+            db.execute_update_returning(
+                cursor,
+                "UPDATE schedule SET next_run_at=?, enabled=?, updated_at=?, "
+                "last_run_at=CASE WHEN ? OR last_run_at > ? THEN last_run_at ELSE ? END "
+                "WHERE id=? AND enabled=TRUE AND updated_at=? "
+                "AND next_run_at=? AND next_run_at<=? RETURNING id",
+                [
+                    datetime_to_str(next_run) if next_run else None,
+                    schedule.schedule_type != ScheduleType.ONCE,
+                    stamp,
+                    skipped,
+                    stamp,
+                    stamp,
+                    schedule.id,
+                    schedule.updated_at,
+                    schedule.next_run_at,
+                    stamp,
+                ],
+            )
+            return bool(cursor.fetchall())
+
     async def _record_skip(
         self,
         schedule: "Schedule",
@@ -410,6 +480,8 @@ class SchedulerEngine:
 
         with db.connect():
             with db.transaction():
+                if not self._take_due_slot(schedule, now, skipped=True):
+                    return
                 execution = ScheduleExecution(
                     id=execution_id,
                     schedule_id=schedule.id,
@@ -424,18 +496,6 @@ class SchedulerEngine:
                 )
                 db.insert(execution)
 
-                # Update next_run_at even when skipped
-                next_run = self.compute_next_run(schedule, now)
-                if next_run:
-                    db.update_by_id(
-                        type(schedule),
-                        schedule.id,
-                        {
-                            "next_run_at": datetime_to_str(next_run),
-                            "updated_at": datetime_to_str(now),
-                        },
-                    )
-
         log.info(f"Schedule {schedule.id} ({schedule.name}) skipped: {reason}")
 
     async def _execute_schedule(
@@ -444,11 +504,12 @@ class SchedulerEngine:
         execution_id: str,
         now: datetime,
         claim: Any = None,
+        *,
+        automatic: bool = False,
     ) -> None:
         """Execute a schedule with retry support."""
         from actions.server._database import datetime_to_str
         from actions.server._models import (
-            Schedule,
             ScheduleExecution,
             ScheduleExecutionStatus,
             get_db,
@@ -468,12 +529,26 @@ class SchedulerEngine:
             # Create initial execution record
             with db.connect():
                 with db.transaction():
+                    if automatic:
+                        if not self._take_due_slot(schedule, now, skipped=False):
+                            return
+                    else:
+                        # Manual intervention does not move a recurring schedule.
+                        stamp = datetime_to_str(now)
+                        db.execute(
+                            "UPDATE schedule SET last_run_at=?, updated_at=?, "
+                            "enabled=CASE WHEN schedule_type='once' THEN FALSE ELSE enabled END, "
+                            "next_run_at=CASE WHEN schedule_type='once' THEN NULL ELSE next_run_at END "
+                            "WHERE id=? AND (last_run_at IS NULL OR last_run_at<=?)",
+                            [stamp, stamp, schedule.id, stamp],
+                        )
                     execution = ScheduleExecution(
                         id=execution_id,
                         schedule_id=schedule.id,
                         run_id=None,
                         work_item_id=None,
-                        scheduled_time=schedule.next_run_at or datetime_to_str(now),
+                        scheduled_time=(schedule.next_run_at if automatic else None)
+                        or datetime_to_str(now),
                         actual_start_time=datetime_to_str(now),
                         actual_end_time=None,
                         duration_ms=None,
@@ -483,9 +558,9 @@ class SchedulerEngine:
                     db.insert(execution)
 
             # Execute with retry logic
-            success, result, error = await self._execute_with_retry(
-                schedule, execution_id, now, claim
-            )
+            outcome = await self._execute_with_retry(schedule, execution_id, claim)
+            error = outcome.error
+            success = error is None
 
             # Update execution record
             if claim is not None:
@@ -505,30 +580,28 @@ class SchedulerEngine:
                         ),
                     }
 
-                    if result is not None:
-                        update_fields["result_json"] = json.dumps(result)
+                    links = {
+                        name: value
+                        for name, value in (
+                            ("run_id", outcome.run_id),
+                            ("work_item_id", outcome.work_item_id),
+                        )
+                        if value is not None
+                    }
+                    if links:
+                        update_fields.update(links)
+                        update_fields["result_json"] = json.dumps(links)
                     if error:
                         update_fields["error_message"] = str(error)
 
                     db.update_by_id(ScheduleExecution, execution_id, update_fields)
 
-                    # Update schedule timestamps
-                    next_run = self.compute_next_run(schedule, end_time)
-                    schedule_updates: Dict[str, Any] = {
-                        "last_run_at": datetime_to_str(now),
-                        "updated_at": datetime_to_str(end_time),
-                    }
-                    if next_run:
-                        schedule_updates["next_run_at"] = datetime_to_str(next_run)
-                    else:
-                        # One-time schedule or no more runs
-                        schedule_updates["next_run_at"] = None
-                        if schedule.schedule_type == ScheduleType.ONCE:
-                            schedule_updates["enabled"] = False
+                    execution = db.first(
+                        ScheduleExecution,
+                        "SELECT * FROM schedule_execution WHERE id = ?",
+                        [execution_id],
+                    )
 
-                    db.update_by_id(Schedule, schedule.id, schedule_updates)
-
-            # Send notifications
             await self._send_notifications(schedule, execution, success, error)
 
             log.info(
@@ -547,15 +620,9 @@ class SchedulerEngine:
         self,
         schedule: "Schedule",
         execution_id: str,
-        start_time: datetime,
         claim: Any = None,
-    ) -> tuple[bool, Optional[Any], Optional[str]]:
-        """
-        Execute the schedule action with retry logic.
-
-        Returns:
-            Tuple of (success, result, error_message)
-        """
+    ) -> _DispatchOutcome:
+        """Retry pre-dispatch errors only. A submitted operation owns its outcome."""
         from actions.server._models import (
             ScheduleExecution,
             ScheduleExecutionStatus,
@@ -586,8 +653,7 @@ class SchedulerEngine:
                             )
 
                 # Execute the action
-                result = await self._trigger_action(schedule, claim)
-                return True, result, None
+                return await self._trigger_action(schedule, execution_id, claim)
 
             except Exception as e:
                 last_error = str(e)
@@ -603,38 +669,33 @@ class SchedulerEngine:
                     log.info(f"Retrying schedule {schedule.id} in {delay}s...")
                     await asyncio.sleep(delay)
 
-        return False, None, last_error
+        return _DispatchOutcome(error=last_error or "Schedule could not be started")
 
     async def _trigger_action(
-        self, schedule: "Schedule", claim: Any = None
-    ) -> Optional[Any]:
-        """
-        Trigger the action for a schedule.
-
-        Returns the result of the action execution.
-        """
+        self, schedule: "Schedule", execution_id: str, claim: Any = None
+    ) -> _DispatchOutcome:
         if schedule.execution_mode == "run":
-            return await self._create_action_run(schedule, claim)
-        elif schedule.execution_mode == "work_item":
+            return await self._create_action_run(schedule, execution_id, claim)
+        if schedule.execution_mode == "work_item":
             return await self._create_work_item(schedule, claim)
-        else:
-            raise ValueError(f"Unknown execution mode: {schedule.execution_mode}")
+        raise ValueError(f"Unknown execution mode: {schedule.execution_mode}")
 
     async def _create_action_run(
-        self, schedule: "Schedule", claim: Any = None
-    ) -> Optional[str]:
-        """
-        Create and execute an action run for a schedule.
-
-        Returns the run ID.
-        """
+        self, schedule: "Schedule", execution_id: str, claim: Any = None
+    ) -> _DispatchOutcome:
+        """Link the admitted Run before waiting for its outcome."""
         from actions.server._actions_run import (
             _create_run,
             _create_run_artifacts_dir,
             execute_action_for_scheduler,
         )
         from actions.server._gen_ids import gen_uuid
-        from actions.server._models import Action, ActionPackage, get_db
+        from actions.server._models import (
+            Action,
+            ActionPackage,
+            ScheduleExecution,
+            get_db,
+        )
 
         if not schedule.action_id:
             raise ValueError("Schedule has no action_id configured")
@@ -674,13 +735,28 @@ class SchedulerEngine:
         run_id = gen_uuid("run")
         relative_artifacts_dir = _create_run_artifacts_dir(action, run_id)
 
-        with db.connect():
-            _create_run(
-                action=action,
-                run_id=run_id,
-                inputs=inputs,
-                relative_artifacts_dir=relative_artifacts_dir,
-                request_id=f"schedule:{schedule.id}",
+        try:
+            with db.connect():
+                _create_run(
+                    action=action,
+                    run_id=run_id,
+                    inputs=inputs,
+                    relative_artifacts_dir=relative_artifacts_dir,
+                    request_id=f"schedule:{schedule.id}",
+                    schedule_execution_id=execution_id,
+                )
+        except Exception:
+            # Artifact binding and cache notification happen after commit.
+            log.exception("Could not confirm admission for Schedule %s", schedule.id)
+            with db.connect():
+                recorded = db.first(
+                    ScheduleExecution,
+                    "SELECT * FROM schedule_execution WHERE id=?",
+                    [execution_id],
+                )
+            return _DispatchOutcome(
+                run_id=recorded.run_id,
+                error="Run admission unconfirmed. Inspect Run History before retrying.",
             )
 
         log.info(
@@ -691,32 +767,34 @@ class SchedulerEngine:
         try:
             if claim is not None:
                 claim.ensure_alive()
-            success, result = await execute_action_for_scheduler(
+            success, _ = await execute_action_for_scheduler(
                 action=action,
                 action_package=action_package,
                 run_id=run_id,
                 inputs=inputs,
                 relative_artifacts_dir=relative_artifacts_dir,
             )
-            if success:
-                log.info(f"Schedule {schedule.id}: run {run_id} completed successfully")
-            else:
-                log.warning(f"Schedule {schedule.id}: run {run_id} failed: {result}")
-        except Exception as e:
-            log.error(f"Schedule {schedule.id}: run {run_id} execution error: {e}")
-
-        return run_id
+        except Exception:
+            log.exception("Schedule %s could not confirm Run %s", schedule.id, run_id)
+            return _DispatchOutcome(
+                run_id=run_id,
+                error="Run outcome unconfirmed. Inspect the Run before retrying.",
+            )
+        return _DispatchOutcome(
+            run_id=run_id,
+            error=None if success else "Run did not succeed. Inspect the linked Run.",
+        )
 
     async def _create_work_item(
         self, schedule: "Schedule", claim: Any = None
-    ) -> Optional[str]:
+    ) -> _DispatchOutcome:
         """
         Create a work item for a schedule.
 
         Uses the actions-work-items package to create work items that can be
         consumed by producer-consumer workflows.
 
-        Returns the work item ID.
+        Report a failed submission when no Work Item ID was confirmed.
         """
         inputs = json.loads(schedule.inputs_json) if schedule.inputs_json else {}
         queue_name = schedule.work_item_queue or "default"
@@ -747,21 +825,16 @@ class SchedulerEngine:
             )
             work_item_id = adapter.seed_input(payload=inputs, queue_name=queue_name)
 
-            log.info(
-                f"Schedule {schedule.id}: created work item {work_item_id} "
-                f"in queue '{queue_name}'"
+            if not work_item_id:
+                raise RuntimeError("No Work Item ID received")
+            return _DispatchOutcome(work_item_id=work_item_id)
+        except Exception:
+            log.exception(
+                "Schedule %s could not confirm Work Item creation", schedule.id
             )
-            return work_item_id
-
-        except ImportError:
-            log.warning(
-                f"Schedule {schedule.id}: actions-work-items package not installed, "
-                "cannot create work items. Install with: pip install actions-work-items"
+            return _DispatchOutcome(
+                error="Work Item creation unconfirmed. Inspect the queue before retrying."
             )
-            return None
-        except Exception as e:
-            log.error(f"Schedule {schedule.id}: failed to create work item: {e}")
-            return None
 
     async def _send_notifications(
         self,
@@ -938,8 +1011,13 @@ Duration: {execution.duration_ms}ms
                 after,
             )
         elif schedule_type == ScheduleType.ONCE:
-            # One-time schedules don't have a next run after execution
-            return None
+            try:
+                once = once_in_utc(schedule.once_at, schedule.timezone)
+            except ValueError:
+                # A legacy invalid entry must not block startup of other schedules.
+                log.warning("Cannot resolve one-time schedule %s", schedule.id)
+                return None
+            return once if once > after else None
         else:
             log.warning(f"Unknown schedule type: {schedule_type}")
             return None

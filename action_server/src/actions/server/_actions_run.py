@@ -66,6 +66,8 @@ def _create_run(
     inputs: dict,
     relative_artifacts_dir: str,
     request_id: str,
+    *,
+    schedule_execution_id: str | None = None,
 ) -> "Run":
     from actions.server._models import RUN_ID_COUNTER, Counter
 
@@ -102,6 +104,16 @@ def _create_run(
 
         run = Run(**run_kwargs)
         db.insert(run)
+        if schedule_execution_id is not None:
+            with db.cursor() as cursor:
+                db.execute_update_returning(
+                    cursor,
+                    "UPDATE schedule_execution SET run_id=? "
+                    "WHERE id=? AND run_id IS NULL RETURNING id",
+                    [run_id, schedule_execution_id],
+                )
+                if not cursor.fetchall():
+                    raise RuntimeError("Schedule execution no longer accepts a Run")
 
     # Publish the durable cross-process binding before exposing the run.
     from ._artifact_storage import get_artifact_storage
@@ -913,10 +925,15 @@ async def execute_action_for_scheduler(
                 _set_run_as_finished_failed(run, str(e), time.monotonic())
                 return (False, str(e))
 
-    # Run in thread pool to avoid blocking async loop
-    from concurrent.futures import Future
+    import asyncio
 
     from actions.server._robo_utils import run_in_thread
 
-    future: Future = run_in_thread.run_in_thread(_execute_in_thread)
-    return future.result()
+    worker = run_in_thread.run_in_thread_asyncio(_execute_in_thread)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        # Losing the Schedule claim must also stop the admitted Run.
+        runtime_info.cancel()
+        await asyncio.shield(worker)
+        raise

@@ -8915,6 +8915,22 @@ acknowledgement leaves the outcome uncertain. Submit once, refresh execution
 history after success or error and check the recorded attempt before any
 manual retry. Exercise this interaction with `ScheduleTriggerOffline.test.tsx`.
 
+Compare the trigger response, execution history and terminal Run when testing a
+failing scheduled Action. The execution links the Run at admission, in the Run
+insert transaction. A receipt for a queued Work Item confirms submission only.
+After a dispatch or seed with an uncertain outcome, inspect the linked Run or
+queue before intervening. Automatic retries apply to pre-dispatch errors only.
+Older executions can contain a single result ID without a recorded target kind.
+Do not infer a Run link from that value.
+
+The scheduler consumes the observed due slot in the same transaction as the
+execution record, including a skipped one-time slot. A later edit must survive
+completion of an older Run. Manual triggers leave a recurring plan in place.
+The one-time form sends a local wall time in the selected timezone. A skipped
+or repeated daylight-saving time requires an unambiguous time or an explicit
+offset. Exercise interruption, concurrent edits, post-insert failures and
+wall-time boundaries in `test_schedule_outcomes.py`.
+
 Use `next_run_at` for the planned fire and `actual_start_time` for the observed
 start. Display both in the schedule timezone. Label a browser's UTC fallback
 explicitly and leave invalid or offset-free times unavailable. The toggle
