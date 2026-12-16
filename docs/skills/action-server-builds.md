@@ -27,6 +27,9 @@ exercise provisioning with the actual packaged executable.
 The hook test skips when the extra is absent. It cannot establish hook
 discovery in a built directory. Record the pre- and post-execution package
 tree digests with `scripts/verify_installed_knowledge.py`.
+Use `tests/contract_tests/test_native_knowledge_gate.py` to verify that
+changing only an internal metadata file invalidates the measured tree
+even if the executable is unchanged.
 
 When requested, the Go wrapper packages the PyInstaller output with version and
 asset metadata and produces the final wrapper executable. Native release
