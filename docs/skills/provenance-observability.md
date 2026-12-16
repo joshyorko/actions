@@ -580,3 +580,14 @@ Run `test_retained_knowledge_output_transport.py` for a synthetic published
 corpus with Run, Attempt, Workspace and digest evidence. Its foreign Workspace
 control must fail before provider access. This exercises source transport
 and does not establish an installed host integration.
+
+### Action identity and native catalog evidence
+
+The Actions page shows database Action and package IDs separately from
+the MCP catalog revision. Match both package and Action names from
+`/api/catalog/v1/search`, then pass exact tool names and the observed
+revision to `/api/catalog/v1/describe`. Inspect at most 16 names per
+description. A partial result cannot establish absence. Discard changed
+revisions and mismatched identities. A false `catalog_callable` requires
+the native direct tool for that entry. Catalog membership and schema
+availability do not establish execution health or confer permission.

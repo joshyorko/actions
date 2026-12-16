@@ -3,6 +3,8 @@ import {
   cancelRuntimeRun,
   getRuntimeRun,
   listRuntimeActions,
+  searchNativeMcpCatalog,
+  describeNativeMcpCatalog,
   listRuntimeRuns,
   getRuntimeConsole,
   runRuntimeAction,
@@ -32,6 +34,33 @@ describe("Runtime API", () => {
       "/api/actionPackages",
       "/api/runs/run-1",
     ]);
+  });
+
+  it("searches and describes the native catalog at its returned revision", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ revision: "rev-1", catalog_truncated: false, stale: false, results: [] }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ revision: "rev-1", stale: false, results: [] }), { status: 200 }),
+      );
+
+    const search = await searchNativeMcpCatalog("lookup", "jobs");
+    await describeNativeMcpCatalog(["jobs__lookup"], search.revision);
+
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      "/api/catalog/v1/search",
+      "/api/catalog/v1/describe",
+    ]);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ query: "lookup", package: "jobs", limit: 50 }),
+    });
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ names: ["jobs__lookup"], revision: "rev-1" }),
+    });
   });
 
   it("supports typed list and mutation payloads", async () => {

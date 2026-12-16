@@ -27,6 +27,8 @@ import { prettyPrint, downloadAsJson, copyToClipboard } from '@/shared/utils/hel
 import { cn } from '@/shared/utils/cn';
 import { getStaggerDelay, animationClasses } from '@/shared/utils/animations';
 import { ActionsIcon } from '@/shared/components/Icons';
+import { ActionIdentityDetails } from './ActionIdentityDetails';
+import { NativeCatalogStatus } from './NativeCatalogStatus';
 
 type RunResult = {
   runId: string;
@@ -570,7 +572,18 @@ export const ActionsPage = () => {
                       ? selectedAction.docs.split('\n')[0]
                       : 'No description available.'}
                   </p>
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="space-y-4">
+                    <ActionIdentityDetails
+                      action={selectedAction}
+                      packageId={selectedPackage.id}
+                    />
+                    <NativeCatalogStatus
+                      key={selectedAction.id}
+                      packageName={selectedPackage.name}
+                      actionName={selectedAction.name}
+                    />
+                  </div>
+                  <div className="mt-5 flex flex-wrap items-center gap-3">
                     <Button variant="outline" size="sm" onClick={() => openRunDialog(selectedAction)} disabled={!selectedAction.enabled}>
                       <svg className="h-5 w-5 mr-2" fill="currentColor" viewBox="0 0 20 20">
                         <path d="M6.3 2.841A1.5 1.5 0 004 4.11v11.78a1.5 1.5 0 002.3 1.269l9.344-5.89a1.5 1.5 0 000-2.538L6.3 2.84z" />

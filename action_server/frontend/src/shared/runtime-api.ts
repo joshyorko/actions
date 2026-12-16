@@ -81,6 +81,57 @@ const requestJson = async <T>(
 export const listRuntimeActions = (signal?: AbortSignal) =>
   requestJson<ActionPackage[]>("/api/actionPackages", { signal });
 
+export type NativeMcpCatalogEntry = {
+  name: string;
+  package: string;
+  action: string;
+  catalog_callable: boolean;
+  input_schema_available: boolean;
+  output_schema_available: boolean;
+  schema_truncated?: boolean;
+};
+
+export type NativeMcpCatalogSearch = {
+  revision: string;
+  catalog_truncated: boolean;
+  next_page_token: string | null;
+  stale: boolean;
+  results: NativeMcpCatalogEntry[];
+};
+
+export type NativeMcpCatalogDescribe = {
+  revision: string;
+  stale: boolean;
+  missing: string[];
+  results: Array<NativeMcpCatalogEntry & {
+    input_schema: Record<string, unknown> | null;
+    output_schema: Record<string, unknown> | null;
+    schema_truncated: boolean;
+  }>;
+};
+
+export const searchNativeMcpCatalog = (
+  actionName: string,
+  packageName: string,
+  signal?: AbortSignal,
+) =>
+  requestJson<NativeMcpCatalogSearch>("/api/catalog/v1/search", {
+    method: "POST",
+    signal,
+    body: JSON.stringify({ query: actionName, package: packageName, limit: 50 }),
+  });
+
+export const describeNativeMcpCatalog = (
+  names: string[],
+  revision: string,
+  signal?: AbortSignal,
+) =>
+  requestJson<NativeMcpCatalogDescribe>("/api/catalog/v1/describe", {
+    method: "POST",
+    signal,
+    body: JSON.stringify({ names, revision }),
+  });
+
 export type RuntimeRunListOptions = {
   limit?: number;
   offset?: number;
