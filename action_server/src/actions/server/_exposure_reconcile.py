@@ -175,6 +175,14 @@ class ExposureSession:
     def status(self) -> dict[str, object]:
         """Local inspection only. Connector ownership is not public readiness."""
         record = self._read()
+        local_owner = self._owner is not None and self._owner == record.owner
+        owned_connector = local_owner and self.manager.is_active
+        active = record.phase == "active"
+        expired = active and (
+            record.expires is None
+            or self._clock() >= record.expires
+            or (local_owner and self._monotonic() >= self._deadline)
+        )
         return {
             "schema_version": 1,
             "profile": self.profile,
@@ -184,9 +192,10 @@ class ExposureSession:
             "expires": record.expires,
             "url": record.endpoint,
             "disposable": record.disposable,
-            "cleanup_pending": record.phase in ("stopping", "destroying"),
+            "cleanup_pending": record.phase in ("stopping", "destroying") or expired,
+            "owner_unverified": active and not owned_connector,
             "remaining": [name for name in _REMOVE if name in record.resources],
-            "owned_connector": (record.owner == self._owner and self.manager.is_active),
+            "owned_connector": owned_connector,
         }
 
     def plan(self) -> dict[str, object]:

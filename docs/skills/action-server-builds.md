@@ -319,3 +319,10 @@ Require first-attempt job history. In completed, non-skipped jobs check the
 lookup succeeded, the by-ID download was skipped and the upload never ran.
 A retained download or a missing step record blocks recreation even when
 the current artifact listing is empty.
+
+For private exposure probes, `test_exposure_owner_loss.py` exercises
+process contention and loss of a Linux owner. An active journal alone
+cannot prove the connector is owned by the reader. A foreign observer
+reports `owner_unverified` without claiming the owner died. After the
+recorded expiry it also reports `cleanup_pending`. Neither observation
+allows a new process to destroy resources or claim the connector stopped.
