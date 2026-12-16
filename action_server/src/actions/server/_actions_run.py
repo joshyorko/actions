@@ -355,8 +355,33 @@ class _ActionsRunner:
 
         self.response_handler.set_run_id(self._run_id)
 
-        fut = run_in_thread.run_in_thread(self._run_action)
+        from actions.server._runs_state_cache import get_global_runs_state
+
+        runs_state = get_global_runs_state()
+        runtime_info = runs_state.create_run_runtime_info(self._run_id)
+        self._runtime_info = runtime_info
+        submitted_at = time.monotonic()
+        try:
+            fut = run_in_thread.run_in_thread(self._run_action)
+        except BaseException:
+            try:
+                from ._models import get_db
+
+                with get_db().connect():
+                    _set_run_as_finished_failed(
+                        self._run, "Action worker submission failed", submitted_at
+                    )
+            except Exception:
+                log.exception("Failed to record rejected Run %s", self._run_id)
+            finally:
+                runs_state.discard_run_runtime_info(self._run_id, runtime_info)
+            raise
         self._future = fut
+        fut.add_done_callback(
+            lambda _future: runs_state.discard_run_runtime_info(
+                self._run_id, runtime_info
+            )
+        )
 
         if self.timeout is None:
             # Wait for the future to be resolved.
@@ -436,7 +461,6 @@ class _ActionsRunner:
             ActionsProcessPool,
             ProcessHandle,
         )
-        from actions.server._runs_state_cache import get_global_runs_state
 
         action_package: "ActionPackage" = self.action_package
         action: "Action" = self.action
@@ -454,8 +478,7 @@ class _ActionsRunner:
         settings = get_settings()
         artifact_storage = get_artifact_storage()
 
-        global_runs_state = get_global_runs_state()
-        runtime_info = global_runs_state.create_run_runtime_info(self._run_id)
+        runtime_info = self._runtime_info
 
         db = get_db()
         with db.connect():  # Connection is per-thread, so, we need to create a new one.
@@ -468,6 +491,8 @@ class _ActionsRunner:
                 # This can take some time to complete if multiple actions are
                 # running in parallel (i.e.: the process pool may be full).
                 initial_time = time.monotonic()  # Initial time
+                if runtime_info.is_canceled():
+                    raise CancelledError("Run canceled before process acquisition")
                 process_handle_ctx = actions_process_pool.obtain_process_for_action(
                     action,
                     runtime_info,

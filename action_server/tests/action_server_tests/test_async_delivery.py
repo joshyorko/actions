@@ -15,12 +15,16 @@ from actions.server._robo_utils import run_in_thread
 
 
 @pytest.fixture
-def admission(monkeypatch):
+def admission(monkeypatch, tmp_path):
     artifacts = Mock(return_value="run")
     create = Mock()
     monkeypatch.setattr(runs, "_create_run_artifacts_dir", artifacts)
     monkeypatch.setattr(runs, "_create_run", create)
-    return artifacts, create
+    from actions.server._models import create_db
+    from actions.server._runs_state_cache import use_runs_state_ctx
+
+    with create_db(tmp_path / "runs.db") as db, use_runs_state_ctx(db):
+        yield artifacts, create
 
 
 def runner(timeout=0, callback="http://127.0.0.1/"):
@@ -41,6 +45,33 @@ def runner(timeout=0, callback="http://127.0.0.1/"):
         {},
         0,
     )
+
+
+def test_async_cancellation_is_registered_before_held_worker_runs(
+    admission, monkeypatch
+):
+    from actions.server._runs_state_cache import get_global_runs_state
+
+    action = runner(timeout=0, callback="")
+    state = get_global_runs_state()
+    submitted = {}
+    future = Future()
+
+    def hold_worker(target):
+        submitted["target"] = target
+        return future
+
+    monkeypatch.setattr(run_in_thread, "run_in_thread", hold_worker)
+    monkeypatch.setattr(
+        action, "_run_action_impl", lambda: action._runtime_info.is_canceled()
+    )
+
+    assert action.run_in_thread() == "async-return"
+    assert state.cancel_run(action._run_id)
+    future.set_result(submitted["target"]())
+
+    assert future.result() is True
+    assert action._run_id not in state._run_id_to_runtime_info
 
 
 @pytest.mark.parametrize("status", [200, 201, 202, 204, 299, 302, 400, 429, 500])

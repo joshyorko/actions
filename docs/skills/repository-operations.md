@@ -45,6 +45,12 @@ interpreter child before sending the task.
   alone cannot establish the internal ordering.
   A refused loopback listener exercises the transport budget. Preserve the
   terminal result and keep the callback URL out of failure diagnostics.
+- In `test_async_run_cancellation_admission.py`, hold the Action worker
+  before its first instruction. Cancel the acknowledged Run and release
+  the worker. Verify persisted cancellation without acquiring a process.
+  On submission failure, check the original exception, terminal Run and
+  retirement of that exact registration. Callback delivery and keyed
+  Robot tests cover separate dispatch paths.
 - Pool contexts dispose their own pool and restore the last active context.
   Check exceptional exits with idle and active workers in
   `test_pool_and_import_boundaries.py`. A lease returned after disposal must
