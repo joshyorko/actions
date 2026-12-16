@@ -30,8 +30,10 @@ behavior on Windows.
   A refused loopback listener exercises the transport budget. Preserve the
   terminal result and keep the callback URL out of failure diagnostics.
 - Pool contexts dispose their own pool and restore the last active context.
-  Check exceptional idle-worker exit in `test_pool_and_import_boundaries.py`.
-  Running workers and native shutdown need separate verification. Resolve
+  Check exceptional exits with idle and active workers in
+  `test_pool_and_import_boundaries.py`. A lease returned after disposal must
+  not warm a replacement. Check admission both before and after waiting
+  for capacity, and reject reload of a disposed pool. Resolve
   non-snapshot relative imports against the datadir. Keep escaping symlinks absolute.
 - Acquire a nested SQLite SAVEPOINT before increasing transaction depth.
   Deny creation with a SQLite authorizer and verify the same connection can

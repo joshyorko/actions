@@ -940,6 +940,10 @@ def _get_process_handle_key(settings: Settings, action_package: ActionPackage) -
 
 
 class ActionsProcessPool:
+    # Set once per instance under _lock. Returning an outstanding lease must
+    # never restart workers after the owning context has gone away.
+    _disposed = False
+
     def __init__(
         self,
         settings: Settings,
@@ -1005,6 +1009,8 @@ class ActionsProcessPool:
         staged_to_retire = []
         old_to_retire = []
         with self._lock:
+            if self._disposed:
+                raise RuntimeError("Cannot reload a disposed process pool.")
             old_action_packages = self.action_package_id_to_action_package
             old_actions = self.actions
             old_cycle_actions_iterator = self._cycle_actions_iterator
@@ -1107,6 +1113,7 @@ class ActionsProcessPool:
 
     def dispose(self):
         with self._lock:
+            self._disposed = True
             idle = [
                 process
                 for processes in self._idle_processes.values()
@@ -1222,7 +1229,7 @@ class ActionsProcessPool:
 
     def _warmup_processes_unlocked(self, *, include_running: bool = True):
         assert self._lock.locked(), "Lock must be acquired at this point."
-        if not self.actions:
+        if self._disposed or not self.actions:
             return
 
         while True:
@@ -1279,6 +1286,10 @@ class ActionsProcessPool:
                         f"Action: {action.name} cancelled while waiting for process."
                     )
 
+                with self._lock:
+                    if self._disposed:
+                        raise CancelledError("Action process pool disposed.")
+
                 # Each 2 seconds check again if we can acquire a process.
                 # Important: do it without acquiring `self._lock` (as it could lead
                 # to a deadlock if one depends on the other)
@@ -1301,6 +1312,10 @@ class ActionsProcessPool:
                     continue
 
                 with self._lock:
+                    # Disposal may have raced the semaphore wait. The outer
+                    # exception handler returns this caller's capacity.
+                    if self._disposed:
+                        raise CancelledError("Action process pool disposed.")
                     current_generation = getattr(self, "_generation", 0)
                     # Idle workers belong to the currently routed generation.
                     # A stale route may still run, but it must spawn against

@@ -264,3 +264,144 @@ def test_non_snapshot_import_resolves_relative_to_datadir_not_cwd(
     assert stored == (package.relative_to(datadir) if location == "inside" else package)
     settings = type("Settings", (), {"datadir": datadir})()
     assert get_action_package_cwd(settings, captured[0]).samefile(package)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="uses a FIFO for worker synchronization"
+)
+def test_exceptional_pool_exit_stops_active_worker_without_respawn(tmp_path):
+    import os
+    import time
+
+    from action_server_tests.test_actions_process_pool import _create_run
+
+    from actions.server._settings import Settings
+
+    marker = tmp_path / "active"
+    fifo = tmp_path / "block"
+    os.mkfifo(fifo)
+    action_file = tmp_path / "task.py"
+    action_file.write_text(
+        "from actions import action\n"
+        "from pathlib import Path\n"
+        "@action\n"
+        "def greet(name: str) -> str:\n"
+        f"    Path({str(marker)!r}).write_text('started')\n"
+        f"    with open({str(fifo)!r}) as gate:\n"
+        "        return gate.read()\n"
+    )
+    settings = Settings(datadir=tmp_path, artifacts_dir=tmp_path / "artifacts")
+    settings.min_processes = 1
+    settings.max_processes = 1
+    settings.reuse_processes = True
+    package = _models.ActionPackage(
+        id="package",
+        name="package",
+        directory=str(tmp_path),
+        conda_hash="",
+        env_json=json.dumps({"PYTHON_EXE": sys.executable}),
+    )
+    action = _models.Action(
+        id="action",
+        action_package_id=package.id,
+        name="greet",
+        docs="",
+        file=str(action_file),
+        lineno=0,
+        input_schema="",
+        output_schema="",
+    )
+    error = RuntimeError("serve failed")
+    lease = None
+    pool = None
+    process = None
+    try:
+        with pytest.raises(RuntimeError) as exc:
+            with _actions_process_pool.setup_actions_process_pool(
+                settings, {package.id: package}, [action]
+            ):
+                pool = _actions_process_pool.get_actions_process_pool()
+                lease = _create_run(tmp_path, pool, action, 1)
+                run = lease.__enter__()
+                process = run.process_handle._process
+                deadline = time.monotonic() + 10
+                while (
+                    not marker.exists()
+                    and not run.future.done()
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.01)
+                assert marker.exists(), "worker did not enter the action"
+                assert process.poll() is None
+                assert pool.get_running_processes_count() == 1
+                raise error
+        assert exc.value is error
+        assert process.wait(timeout=10) is not None
+        assert run.future.result(timeout=10) != 0
+        lease.__exit__(None, None, None)
+        lease = None
+        assert pool.get_running_processes_count() == 0
+        assert pool.get_idle_processes_count() == 0
+        with pytest.raises(AssertionError):
+            _actions_process_pool.get_actions_process_pool()
+    finally:
+        if pool is not None:
+            pool.dispose()
+        if lease is not None:
+            lease.__exit__(None, None, None)
+            pool.dispose()
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+@pytest.mark.parametrize("stage", ["before", "acquired", "waiting"])
+def test_disposal_fences_admission_even_if_capacity_becomes_available(
+    monkeypatch, stage, tmp_path
+):
+    from concurrent.futures import CancelledError
+    from types import SimpleNamespace
+
+    from actions.server._settings import Settings
+
+    settings = Settings(datadir=tmp_path, artifacts_dir=tmp_path / "artifacts")
+    settings.min_processes = 0
+    settings.max_processes = 1
+    action = SimpleNamespace(name="owned", action_package_id="pkg", enabled=True)
+    package = object()
+    pool = _actions_process_pool.ActionsProcessPool(
+        settings, {"pkg": package}, [action]
+    )
+    monkeypatch.setattr(_actions_process_pool, "_get_process_handle_key", lambda *_: ())
+    monkeypatch.setattr(
+        pool,
+        "_create_process",
+        lambda *_: pytest.fail("disposed pool created a worker"),
+    )
+    capacity = pool._processes_running_semaphore
+    acquire = capacity.acquire
+    calls = 0
+
+    def crossing(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if stage == "before":
+            pytest.fail("disposed pool tried to acquire capacity")
+        if stage == "waiting" and calls == 1:
+            return False
+        assert acquire(*args, **kwargs)
+        pool.dispose()
+        return True
+
+    if stage == "before":
+        pool.dispose()
+    monkeypatch.setattr(capacity, "acquire", crossing)
+    with pytest.raises(CancelledError, match="disposed"):
+        with pool.obtain_process_for_action(action):
+            pytest.fail("disposed pool admitted work")
+    assert acquire(blocking=False)
+    assert not acquire(blocking=False)
+    capacity.release()
+    pool.dispose()
+    with pytest.raises(RuntimeError, match="disposed"):
+        pool.on_reload({"pkg": package}, [action])
