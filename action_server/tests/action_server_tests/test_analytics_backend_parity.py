@@ -28,11 +28,15 @@ def analytics_database(request, tmp_path):
             yield db
         return
 
-    base_url = os.environ.get("ACTIONS_TEST_DATABASE_URL")
+    base_url = (
+        os.environ.get("ACTIONS_INVOICE_TEST_POSTGRES")
+        or os.environ.get("ACTIONS_TEST_POSTGRES_URL")
+        or os.environ.get("ACTIONS_TEST_DATABASE_URL")
+    )
     if not base_url:
         if os.environ.get("ACTIONS_REQUIRE_INVOICE_PROVIDERS") == "1":
-            pytest.fail("ACTIONS_TEST_DATABASE_URL is required for PostgreSQL parity")
-        pytest.skip("ACTIONS_TEST_DATABASE_URL is not configured")
+            pytest.fail("An owned PostgreSQL fixture is required for Analytics parity")
+        pytest.skip("No PostgreSQL test fixture configured for Analytics parity")
     schema = "actions_analytics_" + uuid4().hex
     owner = Database(base_url)
     with owner.connect():

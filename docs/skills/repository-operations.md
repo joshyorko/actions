@@ -81,6 +81,10 @@ interpreter child before sending the task.
   Action metrics retain their all-time scope. Verify independent query
   failures and freshness in `AnalyticsWindow.test.tsx`. A single success
   rate cannot establish a trend.
+  For PostgreSQL parity, exercise the generated workflow's
+  `ACTIONS_INVOICE_TEST_POSTGRES` and `ACTIONS_TEST_POSTGRES_URL` without
+  relying on the local `ACTIONS_TEST_DATABASE_URL` fallback. Required-mode
+  tests must fail when no owned database is configured.
   Exercise a shared URL on an empty database and keep both filters usable.
   In the product fixture, fail individual metric requests, retry one panel
   and search the resulting Run History after following a daily count.
