@@ -84,6 +84,16 @@ application and deployment revisions; it is not a generic decision receipt.
 A decision adapter must preserve these bindings and cannot treat model
 confidence as the `review` grant.
 
+Native OpenAI Decisions qualification can run locally through the real
+`OpenAIDecisionsProvider` and `DecisionService` while stubbing only
+`requests.Session`. Assert the exact `/v1/decisions` request, project header,
+request ID and usage mapping, then verify the stored `NEEDS_REVIEW` receipt and
+an explicit review decision. Provider refusal, malformed answer evidence and
+input/response/time budget failures are retained as sanitized failed decision
+records; these failures must not invoke another provider or enqueue Work Items.
+This proves local adapter and receipt behavior only; it does not qualify OpenAI
+project credit eligibility or a live hosted request.
+
 `InvoiceReviewService` makes a pending proposal over an already sealed invoice
 result. Merely opening the Canvas or offering a proposal creates no Work Item.
 The app-only MCP tools require a trusted server-supplied Actor and scope;
