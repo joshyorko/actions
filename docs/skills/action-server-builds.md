@@ -283,3 +283,8 @@ substitution, timeout, cancellation, pipe and secret-boundary checks.
 Its synthetic executable and ELF parser checks cannot establish actual
 cloudflared acceptance, remote origin targeting or non-Linux behavior.
 The connector has no automatic installation or service-registration path.
+
+Test the embedded Artifacts console and the read-only Canvas query view
+after rebuilding. A host denial must clear prior rows even if an error
+response carries result metadata. The presence of the static asset alone
+does not exercise that protocol path.
