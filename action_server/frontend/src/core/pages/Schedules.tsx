@@ -75,6 +75,9 @@ function LastExecution({ scheduleId }: { scheduleId: string }) {
       {execution.run_id && (
         <> · <Link className="underline" to={`/logs/${encodeURIComponent(execution.run_id)}`}>View Run logs</Link></>
       )}
+      {execution.error_message && <div>Error: <span>{execution.error_message}</span></div>}
+      {execution.error_code && <div>Error code: <span>{execution.error_code}</span></div>}
+      {execution.skip_reason && <div>Skip reason: <span>{execution.skip_reason}</span></div>}
       {isFetching && <div className="text-xs text-muted-foreground">Refreshing…</div>}
       {dataUpdatedAt > 0 && <div className="text-xs text-muted-foreground">Fetched {new Date(dataUpdatedAt).toLocaleString()}</div>}
     </div>

@@ -8847,3 +8847,10 @@ For read-only Schedule checks, use disabled synthetic schedules and verify
 their enabled flags and Run and execution counts after inspection. Check an
 authenticated failure linked to a Run and an empty history independently.
 An HTTP receipt does not qualify browser focus or sandbox startup.
+Schedule execution history is ordered by `actual_start_time` descending; the
+page requests one row per schedule. The execution response supplies optional
+`error_message`, `error_code` and `skip_reason`, and a Run log link is valid
+only when that response supplies `run_id`. Exercise recorded failure, skipped,
+empty and unavailable history separately in `SchedulesPage.test.tsx`.
+The trigger response reports an execution status; its acknowledgement alone
+does not establish that a Run succeeded.

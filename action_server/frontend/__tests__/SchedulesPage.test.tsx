@@ -27,13 +27,23 @@ describe('schedule execution evidence', () => {
   });
 
   it('shows the latest recorded failure and links only an actual Run ID', async () => {
-    state.executions.data = [{ status: 'failed', actual_start_time: '2026-01-02T09:00:00Z', run_id: 'run-123' }];
+    state.executions.data = [{ status: 'failed', actual_start_time: '2026-01-02T09:00:00Z', run_id: 'run-123', error_message: 'Worker unavailable', error_code: 'worker-error' }];
     render(<SchedulesPage />);
     expect(screen.getByText('failed')).toBeInTheDocument();
+    expect(screen.getByText('Worker unavailable')).toBeInTheDocument();
+    expect(screen.getByText('worker-error')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View Run logs' })).toHaveAttribute('href', '/logs/run-123');
     await waitFor(() => expect(screen.queryByText('No recorded execution')).not.toBeInTheDocument());
   });
 
+
+  it('shows a recorded skip reason without inventing failure details', () => {
+    state.executions.data = [{ status: 'skipped', actual_start_time: '2026-01-02T09:00:00Z', skip_reason: 'Already running' }];
+    render(<SchedulesPage />);
+    expect(screen.getByText('Already running')).toBeInTheDocument();
+    expect(screen.queryByText('Error:')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'View Run logs' })).not.toBeInTheDocument();
+  });
 
   it('keeps the filter available when no schedules match', () => {
     render(<SchedulesPage />);
