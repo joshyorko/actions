@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from action_server_tests.test_community_expose import _FakeProvider
@@ -11,7 +12,13 @@ from actions.server._community_expose import TunnelManager, TunnelProvider
 
 
 def connector():
-    provider = _FakeProvider(TunnelProvider.CLOUDFLARE)
+    class LiveFakeProvider(_FakeProvider):
+        async def start(self, port):
+            tunnel = await super().start(port)
+            tunnel.process = SimpleNamespace(poll=lambda: None)
+            return tunnel
+
+    provider = LiveFakeProvider(TunnelProvider.CLOUDFLARE)
     manager = TunnelManager(preferred_provider=provider.name)
     manager._providers = [provider]
     return manager, provider

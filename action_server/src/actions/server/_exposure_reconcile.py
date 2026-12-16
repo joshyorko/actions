@@ -172,12 +172,23 @@ class ExposureSession:
             path=_actions_home(create=True) / f"exposure-{self.profile}.json",
         )
 
+    def _connector_running(self) -> bool | None:
+        # Keep the manager's handle until owned cleanup, even after the child exits.
+        tunnel = self.manager.active_tunnel
+        if tunnel is None or tunnel.process is None:
+            return None
+        try:
+            return tunnel.process.poll() is None
+        except Exception:
+            return None
+
     def status(self) -> dict[str, object]:
         """Local inspection only. Connector ownership is not public readiness."""
         record = self._read()
         local_owner = self._owner is not None and self._owner == record.owner
         owned_connector = local_owner and self.manager.is_active
         active = record.phase == "active"
+        connector_running = self._connector_running() if local_owner else None
         expired = active and (
             record.expires is None
             or self._clock() >= record.expires
@@ -192,10 +203,13 @@ class ExposureSession:
             "expires": record.expires,
             "url": record.endpoint,
             "disposable": record.disposable,
-            "cleanup_pending": record.phase in ("stopping", "destroying") or expired,
+            "cleanup_pending": record.phase in ("stopping", "destroying")
+            or expired
+            or (active and local_owner and connector_running is not True),
             "owner_unverified": active and not owned_connector,
             "remaining": [name for name in _REMOVE if name in record.resources],
             "owned_connector": owned_connector,
+            "connector_running": connector_running,
         }
 
     def plan(self) -> dict[str, object]:
@@ -206,6 +220,8 @@ class ExposureSession:
         if self._open and not (
             self._clock() < self._expires and self._monotonic() < self._deadline
         ):
+            self._open = False
+        if self._open and self._connector_running() is not True:
             self._open = False
         return self._open and self.manager.is_active
 
@@ -328,7 +344,9 @@ class ExposureSession:
                         raise RuntimeError("Connector target changed")
                     self._open = True
                     if not self.admitted():
-                        raise RuntimeError("Lease expired during activation")
+                        raise RuntimeError(
+                            "Lease or connector unavailable during activation"
+                        )
                     self._watcher = asyncio.create_task(self._watch(self._owner))
                 except BaseException:
                     await self._stop(record)

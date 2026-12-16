@@ -329,3 +329,8 @@ cannot prove the connector is owned by the reader. A foreign observer
 reports `owner_unverified` without claiming the owner died. After the
 recorded expiry it also reports `cleanup_pending`. Neither observation
 allows a new process to destroy resources or claim the connector stopped.
+A locally owned connector retains its cleanup handle after its process exits;
+`connector_running` reports its observed state separately from ownership. A
+dead or unverifiable process closes admission and marks cleanup pending until
+the watcher or explicit stop completes. The local subprocess regression does
+not establish remote provider revocation or public listener behavior.
