@@ -209,12 +209,15 @@ describe("Actions Runtime shell", () => {
   it.each([
     ["/actions", /No actions available yet/],
     ["/runs", /No runs recorded yet/],
-    ["/logs/run-1", /Unknown run id: run-1/],
+    ["/logs/run-1", /Run not found or no longer available/],
     ["/artifacts/run-1", /Unknown run id: run-1/],
   ])("preserves supported deep link %s", async (path, content) => {
     renderRuntimeAt(path);
 
     await waitFor(() => expect(screen.getByText(content)).toBeInTheDocument());
+    if (path === "/logs/run-1") {
+      expect(screen.queryByText(/Unknown run id: run-1/)).not.toBeInTheDocument();
+    }
   });
 
   it("loads run inputs and results from the detail endpoint", async () => {

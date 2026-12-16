@@ -630,3 +630,8 @@ The cockpit Overview takes its last update time from the Run pages query
 and the connection indicator from the WebSocket subscription. A recent
 snapshot can be visible while the subscription is offline. Refresh the
 same query and keep counts scoped to loaded, accessible Runs.
+
+A Logs deep link that receives HTTP 404 must show a bounded unavailable
+state. Check `runtime-shell.test.tsx` and `RunInspectionProjection.test.tsx`
+together to verify that neither metadata nor detail errors display a raw
+upstream denial.
