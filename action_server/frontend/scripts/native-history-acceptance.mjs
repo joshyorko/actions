@@ -73,7 +73,7 @@ try {
         .getByRole("button", { name: "Load older runs", exact: true })
         .click();
     await page
-        .getByText(`Showing all ${input.run_count} runs.`, { exact: true })
+        .getByText(`Loaded ${input.run_count} runs.`, { exact: true })
         .waitFor();
     phase = "reconnect";
     const initialRequests = requests.length;
@@ -97,7 +97,7 @@ try {
     );
     await refreshedPage;
     await page
-        .getByText(`Showing all ${input.run_count} runs.`, { exact: true })
+        .getByText(`Loaded ${input.run_count} runs.`, { exact: true })
         .waitFor();
     assert.ok(
         requests

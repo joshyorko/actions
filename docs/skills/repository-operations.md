@@ -8619,3 +8619,9 @@ Cancellation neither releases a Work Item nor proves an external effect
 did not occur. Inspect the current lease, epoch, delivery and effect
 receipt before reconciliation. Preserve ambiguous effects for review.
 Never automatically repeat a prediction or report after an uncertain exit.
+
+Run `scripts/verify_native_history.py` with an isolated home for each
+qualification. The wrapper must not inherit a prior same-version extraction.
+Assert the loaded row count before and after reconnect, response size, the
+summary WebSocket and explicit detail retrieval. An offset page count is
+not a snapshot of the total.

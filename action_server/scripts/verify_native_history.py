@@ -58,9 +58,33 @@ def main() -> int:
             env = {
                 key: value
                 for key, value in os.environ.items()
-                if key not in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"}
+                if key
+                in {
+                    "PATH",
+                    "LANG",
+                    "LC_ALL",
+                    "LD_LIBRARY_PATH",
+                    "SYSTEMROOT",
+                    "SystemRoot",
+                    "WINDIR",
+                    "COMSPEC",
+                    "PATHEXT",
+                    "PLAYWRIGHT_BROWSERS_PATH",
+                }
             }
-            env["ACTIONS_SKIP_UPDATE_CHECK"] = "1"
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            env.update(
+                HOME=str(home),
+                USERPROFILE=str(home),
+                LOCALAPPDATA=str(home),
+                ACTIONS_HOME=str(home / ".actions"),
+                ROBOTS_HOME=str(home / ".robots"),
+                TMPDIR=str(root),
+                TEMP=str(root),
+                TMP=str(root),
+                ACTIONS_SKIP_UPDATE_CHECK="1",
+            )
             key = secrets.token_urlsafe(32)
             server = NativeServer(binaries[0][1], project, data, env, key, 120)
             with server.running():
