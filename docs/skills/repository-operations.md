@@ -7715,6 +7715,17 @@ and retained bytes. Obtain the pages through the authorized lifecycle.
 The checker alone cannot establish HTTP authorization, installed execution
 or an actual restart.
 
+For a Linux build with DuckDB, run `poetry run python
+scripts/verify_installed_knowledge.py --source-sha "$SHA" --build-manifest
+"$MANIFEST" --prepared-rcc "$PREPARED" --receipt "$NEW_RECEIPT"` from
+`action_server/`. Use the trusted preparation for the exact bytes of
+`scripts/knowledge_fixture/package.yaml`, or replace `--prepared-rcc` with
+`--rcc` and the pinned binary path to prepare a private environment. The
+fixture uses Core 1.1.0 inside the generated Action. It exercises local
+operator setup, two pages, failure, authorized HTTP rereads and a new
+search after restart. Keep the supplied build manifest and the clean-source
+record separately. This is a local frozen Runtime check.
+
 The browser-origin fixture publishes the Node PID through an exclusive
 temporary file and rename. The delayed publication test verifies the PID.
 Use the deadline integration test separately for Chromium descendant cleanup.

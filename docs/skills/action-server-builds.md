@@ -24,6 +24,9 @@ extension can still fail `providers-local` Knowledge provisioning. Check
 the metadata collected by `pyinstaller-hooks/hook-duckdb.py` in
 `test_frozen_duckdb_supplies_its_import_time_distribution_version` and
 exercise provisioning with the actual packaged executable.
+The hook test skips when the extra is absent. It cannot establish hook
+discovery in a built directory. Record the pre- and post-execution package
+tree digests with `scripts/verify_installed_knowledge.py`.
 
 When requested, the Go wrapper packages the PyInstaller output with version and
 asset metadata and produces the final wrapper executable. Native release
