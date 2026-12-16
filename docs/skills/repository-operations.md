@@ -2449,6 +2449,12 @@ tests. Snapshot directories are recorded as absolute paths. Run
 -o tmp_path_retention_policy=failed` to verify the second test can
 still execute the imported Action after the first directory disappears.
 
+Keep in-process listener tests from configuring the global Uvicorn
+loggers. Run the exposure listener cases before the transport credential
+redaction cases in one worker to catch changes to debug delivery. When a
+test changes `ACTIONS_HOME`, clear the cached `get_actions_home` both before
+the first lookup and during teardown.
+
 Action Server's `invoke lint` also runs Ruff check, Ruff format, and isort for
 `src` and `tests`; its `pyproject.toml` sets isort's Black profile. Isort checks
 imports nested inside test functions as well as module-level imports. When a

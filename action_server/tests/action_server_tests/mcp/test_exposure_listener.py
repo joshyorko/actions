@@ -50,9 +50,8 @@ def test_listener_boundary(family, address):
                 occupied.bind((address, port))
         finally:
             occupied.close()
-        server = uvicorn.Server(
-            uvicorn.Config(view, log_level="error", lifespan="on", access_log=False)
-        )
+        # Do not rewrite process-wide logger levels and handlers in this fixture.
+        server = uvicorn.Server(uvicorn.Config(view, log_config=None, lifespan="on"))
         task = asyncio.create_task(server.serve(sockets=[listener]))
         url = (
             f"http://[{address}]:{port}"

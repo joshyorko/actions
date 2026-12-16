@@ -62,6 +62,7 @@ def test_candidate_wheel_tracks_the_project_version_and_identity(tmp_path, name)
 
 def test_artifact_probe_and_runtime_share_only_the_owned_cache(tmp_path, monkeypatch):
     from actions.server._rcc_runtime_adapter import bind_actions_rcc_home
+    from actions.server._settings import get_actions_home
 
     harness = _harness()
     environment = harness.child_environment(
@@ -78,7 +79,11 @@ def test_artifact_probe_and_runtime_share_only_the_owned_cache(tmp_path, monkeyp
         else:
             monkeypatch.delenv(name, raising=False)
     dispatched = {}
-    bind_actions_rcc_home(dispatched)
+    get_actions_home.cache_clear()
+    try:
+        bind_actions_rcc_home(dispatched)
+    finally:
+        get_actions_home.cache_clear()
     assert environment["ROBOCORP_HOME"] == str(tmp_path / "owned")
     assert dispatched["ROBOCORP_HOME"] == environment["ROBOCORP_HOME"]
     assert not (tmp_path / "ambient").exists()
