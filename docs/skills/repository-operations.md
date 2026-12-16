@@ -8565,3 +8565,14 @@ under repeated cancellation. Local admission closes on either deadline.
 Durable state and process identity are different proofs. A new process cannot
 claim another connector based on a journal alone. These controls do not
 qualify a cloud edge, provider entitlement or real client.
+
+### Local OAuth protocol checks
+
+Use `test_loopback_oauth_sdk_fixture.py` for the locked client's discovery,
+resource mismatch, S256, refresh, revocation and token separation. The
+transport is synthetic. This is not an execution of the upstream conformance
+suite. The independent `test_exposure_assertion.py` verifies signed assertions
+with fixed trust, bounded refresh, rotation, stale keys and failures.
+A signed subject or email alone does not establish human enrollment.
+The injected JWKS fetcher does not certify HTTPS, redirect handling or
+streaming limits on a real origin.
