@@ -66,6 +66,11 @@ behavior on Windows.
   In Run History, a measured zero duration is `0 ms`. Missing, negative
   or nonfinite timing has no displayable duration. Keep the cancelled
   Robot case in `RunHistoryFilters.test.tsx` distinct from a legacy null.
+  For installed Analytics checks, bind the installed distribution's direct
+  URL digest to the selected wheel. Seed nonterminal statuses after normal
+  startup recovery. Compare 30 UTC day keys in the HTTP series and bundled
+  dashboard in UTC and America/New_York, then follow a nonzero status count
+  and compare the exact Run identity. Preserve both screenshots.
 - `/api/runs/{run_id}/console` returns a UTF-8 snapshot of the last 256 KiB
   of source bytes with a truncation flag. Refresh to see later output.
   Unstructured text does not establish severity.
@@ -4131,6 +4136,10 @@ digest's metadata first. To test provenance refusal separately, the second
 probe reports only that metadata attachment as absent and returns 503
 for provenance. Require both refusals before crediting the negative cell.
 Neither proves that the offline warm Action executed.
+With the selected provider unavailable, a local acquire can verify the
+same digest while the restarted Runtime still requests metadata and
+refuses execution. Retain the failed warm and zero-request cells. Never
+clear the provider argument or substitute a local trust decision.
 
 The Dakota candidate-wheel harness records separate unauthenticated rejection,
 authenticated Action, SQLite, artifact verification, wrapper exit and process
