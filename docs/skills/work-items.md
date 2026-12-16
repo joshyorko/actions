@@ -2176,3 +2176,13 @@ Managed HTTP capability discovery requires a Workspace ID and a managed
 caller. Each operation rechecks advertised capabilities and permissions.
 Legacy Work Item navigation supplies neither authority. A denied managed
 operation must never fall back to legacy CRUD.
+
+### Host-bound read inspection
+
+`ManagedWorkItems` requires a host-supplied authenticated client, an explicit
+Workspace and a session identity that changes on a grant or principal
+change. Negotiate read permission and validate queue identity before
+display. Reauthorize each operation, clear data after denial, and never
+substitute legacy storage. The legacy page has no production session
+bridge. Exercise the HTTP grant and revocation fixture on both backends
+and check the React contract separately.

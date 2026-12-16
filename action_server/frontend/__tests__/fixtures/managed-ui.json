@@ -1,0 +1,301 @@
+{
+  "workspace": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+  "denied": {
+    "schema_version": "actions.managed-work-items/v1",
+    "error": {
+      "code": "forbidden"
+    }
+  },
+  "capabilities": {
+    "schema_version": "actions.managed-work-items/v1",
+    "runtime_version": "1.3.0",
+    "sdk_version": "0.6.0",
+    "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+    "operations": [
+      "queues.list",
+      "items.list",
+      "items.get",
+      "runs.get",
+      "runs.logs"
+    ],
+    "permissions": [
+      "work_items.read"
+    ],
+    "backend": "sqlite",
+    "time_authority": "database",
+    "modes": [
+      "reviewed"
+    ]
+  },
+  "queues": {
+    "schema_version": "actions.managed-work-items/v1",
+    "operation": "queues.list",
+    "runtime_version": "1.3.0",
+    "result": {
+      "queues": [
+        {
+          "queue": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "deployment": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "deployment_id": "25d06516-1f3e-48f1-adab-fd0cfb96f2ca",
+              "revision_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+            },
+            "queue_id": "c8028e5a5f6ac7201f281deff302daf1b3527f0463fa6d1d04deb9196bc591f0"
+          },
+          "label": "Invoice review",
+          "mode": "reviewed",
+          "counts": {
+            "PENDING": 1,
+            "IN_PROGRESS": 0,
+            "COMPLETED": 0,
+            "FAILED": 0
+          },
+          "permissions": [
+            "work_items.read"
+          ]
+        }
+      ],
+      "next_cursor": null,
+      "server_time_ms": "1797381704194"
+    }
+  },
+  "items": {
+    "schema_version": "actions.managed-work-items/v1",
+    "operation": "items.list",
+    "runtime_version": "1.3.0",
+    "result": {
+      "items": [
+        {
+          "queue": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "deployment": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "deployment_id": "25d06516-1f3e-48f1-adab-fd0cfb96f2ca",
+              "revision_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+            },
+            "queue_id": "c8028e5a5f6ac7201f281deff302daf1b3527f0463fa6d1d04deb9196bc591f0"
+          },
+          "id": "c0ed7aaa-bbd5-47e6-bd24-8d433ea4715b",
+          "parent_id": null,
+          "queue_state": "PENDING",
+          "business_state": "ready",
+          "payload": {
+            "binding": {
+              "handle": "art_OfmiLoP2Rzu8W1rHTJ5_Aw",
+              "input_digest": "sha256:65dd5712a91ce1cc904e2f3a203cb54c2a4ac2630379de1c8c9ff4c04138de65",
+              "request_fingerprint": "207fb66fcb871999de3f9fb99e2d9c25fbb95d94e4f0f5a05fce9e5d9c61e1e9",
+              "result_digest": "sha256:75033fa027af24f73d0fd0779ade6500785010477fce4596c30b6139a5cee700",
+              "run_id": "90b82713-d1bf-4746-be94-c67bf23f06f7",
+              "scope": {
+                "application": {
+                  "app_id": "87e8eed8-5aff-47bb-87c1-846c8ee8042d",
+                  "revision_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc"
+                },
+                "deployment": {
+                  "deployment_id": "25d06516-1f3e-48f1-adab-fd0cfb96f2ca",
+                  "revision_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                  "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc"
+                }
+              },
+              "source_version": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "review_id": "f06795cc-955b-4ae9-8b7d-1cc2427d3801",
+            "schema": "actions.invoice-review/v1"
+          },
+          "protected_input_digest": "sha256:2e3da194272d6b24b221b175073879d908ec1df70427e2be25eaf2dba27c88f1",
+          "snapshot": {
+            "deployment": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "deployment_id": "25d06516-1f3e-48f1-adab-fd0cfb96f2ca",
+              "revision_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+            },
+            "capability": {
+              "package_revision": {
+                "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+                "package_id": "36dc7429-b2bc-40d7-9999-e46aa1a3652e",
+                "revision_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+              },
+              "capability_id": "query"
+            },
+            "runtime_plan": {
+              "package_revision": {
+                "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+                "package_id": "36dc7429-b2bc-40d7-9999-e46aa1a3652e",
+                "revision_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+              },
+              "plan_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+            },
+            "worker": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "worker_profile_id": "cdd4d6ad-fdc1-443c-9d46-72279b94da40",
+              "revision_id": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+            },
+            "policy": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "policy_id": "82d6ac27-7976-4fef-9add-abb8be0b8faf",
+              "revision_id": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+            },
+            "output_provider": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "provider_profile_id": "cdf15eba-a11d-4624-b567-63ba81f2e01f",
+              "revision_id": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+            },
+            "runtime_kind": "test/no-external-effects",
+            "capability_schema_digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+            "action_id": "test-action",
+            "data_binding": {
+              "provider": {
+                "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+                "provider_profile_id": "cdf15eba-a11d-4624-b567-63ba81f2e01f",
+                "revision_id": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+              },
+              "source_version": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "operation": "invoices.overdue/v1",
+              "effect": "read",
+              "limits": {
+                "max_rows": 10000,
+                "max_bytes": 4194304,
+                "timeout_ms": 5000
+              }
+            },
+            "canvas_application": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "app_id": "87e8eed8-5aff-47bb-87c1-846c8ee8042d",
+              "revision_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+          },
+          "delivery_count": 0,
+          "claim": null,
+          "lease_deadline_ms": null,
+          "available_after_ms": "1797381704168",
+          "created_ms": "1797381704168",
+          "run_ids": [],
+          "child_ids": [],
+          "review_id": "f06795cc-955b-4ae9-8b7d-1cc2427d3801"
+        }
+      ],
+      "next_cursor": null,
+      "server_time_ms": "1797381704218"
+    }
+  },
+  "item": {
+    "schema_version": "actions.managed-work-items/v1",
+    "operation": "items.get",
+    "runtime_version": "1.3.0",
+    "result": {
+      "item": {
+        "queue": {
+          "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+          "deployment": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "deployment_id": "25d06516-1f3e-48f1-adab-fd0cfb96f2ca",
+            "revision_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          "queue_id": "c8028e5a5f6ac7201f281deff302daf1b3527f0463fa6d1d04deb9196bc591f0"
+        },
+        "id": "c0ed7aaa-bbd5-47e6-bd24-8d433ea4715b",
+        "parent_id": null,
+        "queue_state": "PENDING",
+        "business_state": "ready",
+        "payload": {
+          "binding": {
+            "handle": "art_OfmiLoP2Rzu8W1rHTJ5_Aw",
+            "input_digest": "sha256:65dd5712a91ce1cc904e2f3a203cb54c2a4ac2630379de1c8c9ff4c04138de65",
+            "request_fingerprint": "207fb66fcb871999de3f9fb99e2d9c25fbb95d94e4f0f5a05fce9e5d9c61e1e9",
+            "result_digest": "sha256:75033fa027af24f73d0fd0779ade6500785010477fce4596c30b6139a5cee700",
+            "run_id": "90b82713-d1bf-4746-be94-c67bf23f06f7",
+            "scope": {
+              "application": {
+                "app_id": "87e8eed8-5aff-47bb-87c1-846c8ee8042d",
+                "revision_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc"
+              },
+              "deployment": {
+                "deployment_id": "25d06516-1f3e-48f1-adab-fd0cfb96f2ca",
+                "revision_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc"
+              }
+            },
+            "source_version": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "review_id": "f06795cc-955b-4ae9-8b7d-1cc2427d3801",
+          "schema": "actions.invoice-review/v1"
+        },
+        "protected_input_digest": "sha256:2e3da194272d6b24b221b175073879d908ec1df70427e2be25eaf2dba27c88f1",
+        "snapshot": {
+          "deployment": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "deployment_id": "25d06516-1f3e-48f1-adab-fd0cfb96f2ca",
+            "revision_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          "capability": {
+            "package_revision": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "package_id": "36dc7429-b2bc-40d7-9999-e46aa1a3652e",
+              "revision_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            },
+            "capability_id": "query"
+          },
+          "runtime_plan": {
+            "package_revision": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "package_id": "36dc7429-b2bc-40d7-9999-e46aa1a3652e",
+              "revision_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            },
+            "plan_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          },
+          "worker": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "worker_profile_id": "cdd4d6ad-fdc1-443c-9d46-72279b94da40",
+            "revision_id": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          },
+          "policy": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "policy_id": "82d6ac27-7976-4fef-9add-abb8be0b8faf",
+            "revision_id": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+          },
+          "output_provider": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "provider_profile_id": "cdf15eba-a11d-4624-b567-63ba81f2e01f",
+            "revision_id": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          "runtime_kind": "test/no-external-effects",
+          "capability_schema_digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "action_id": "test-action",
+          "data_binding": {
+            "provider": {
+              "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+              "provider_profile_id": "cdf15eba-a11d-4624-b567-63ba81f2e01f",
+              "revision_id": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+            },
+            "source_version": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "operation": "invoices.overdue/v1",
+            "effect": "read",
+            "limits": {
+              "max_rows": 10000,
+              "max_bytes": 4194304,
+              "timeout_ms": 5000
+            }
+          },
+          "canvas_application": {
+            "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
+            "app_id": "87e8eed8-5aff-47bb-87c1-846c8ee8042d",
+            "revision_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        "delivery_count": 0,
+        "claim": null,
+        "lease_deadline_ms": null,
+        "available_after_ms": "1797381704168",
+        "created_ms": "1797381704168",
+        "run_ids": [],
+        "child_ids": [],
+        "review_id": "f06795cc-955b-4ae9-8b7d-1cc2427d3801"
+      },
+      "replay": false,
+      "server_time_ms": "1797381704235"
+    }
+  }
+}

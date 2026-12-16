@@ -555,6 +555,17 @@ function ItemDetailDialog({ open, onOpenChange, item }: ItemDetailDialogProps): 
 
 // Main WorkItems Page
 export function WorkItemsPage(): JSX.Element {
+  return (
+    <>
+      <p role="status" className="mx-6 mt-6 rounded-md border border-border p-3 text-sm text-muted-foreground">
+        This page shows legacy Work Items. Managed Work Items require an authenticated managed session from a supported host and are not available in this view.
+      </p>
+      <LegacyWorkItemsPage />
+    </>
+  );
+}
+
+function LegacyWorkItemsPage(): JSX.Element {
   const [selectedQueue, setSelectedQueue] = useState<string>('');
   const [queueToOpen, setQueueToOpen] = useState('');
   const [stateFilter, setStateFilter] = useState<WorkItemState | 'all'>('all');
