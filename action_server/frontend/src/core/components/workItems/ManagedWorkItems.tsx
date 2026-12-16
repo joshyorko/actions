@@ -22,6 +22,7 @@ type Queue = {
   label: string;
   mode: string;
   permissions: string[];
+  counts: Record<string, number>;
 };
 type Item = {
   id: string;
@@ -36,6 +37,26 @@ type Item = {
   lease_deadline_ms: string | null;
   delivery_count: number;
 };
+type RunSummary = {
+  id: string;
+  state: string;
+  attempts: { id: string; epoch: number; state: string }[];
+};
+const counts = (value: unknown): value is Record<string, number> =>
+  record(value) &&
+  Object.keys(value).length > 0 &&
+  Object.keys(value).length <= 100 &&
+  Object.entries(value).every(
+    ([key, count]) =>
+      bounded(key) &&
+      typeof count === "number" &&
+      Number.isSafeInteger(count) &&
+      count >= 0,
+  );
+const cursor = (value: unknown): value is string | null =>
+  value === null || bounded(value);
+const timestamp = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9]{1,20}$/.test(value);
 const schema = "actions.managed-work-items/v1";
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -155,7 +176,10 @@ function ManagedView({
   const [operations, setOperations] = useState<string[]>([]);
   const [message, setMessage] = useState("Loading managed Work Items…");
   const [failed, setFailed] = useState(false);
-  const [more, setMore] = useState(false);
+  const [queueMore, setQueueMore] = useState(false);
+  const [itemMore, setItemMore] = useState(false);
+  const [queueTime, setQueueTime] = useState<string | null>(null);
+  const [run, setRun] = useState<RunSummary | null>(null);
   const active = useRef<AbortController | null>(null);
   function begin() {
     active.current?.abort();
@@ -169,7 +193,10 @@ function ManagedView({
     setItems([]);
     setSelected(null);
     setOperations([]);
-    setMore(false);
+    setQueueMore(false);
+    setItemMore(false);
+    setQueueTime(null);
+    setRun(null);
     setFailed(true);
     setMessage("Managed Work Items unavailable or not authorized.");
   }
@@ -179,7 +206,10 @@ function ManagedView({
     setItems([]);
     setSelected(null);
     setOperations([]);
-    setMore(false);
+    setQueueMore(false);
+    setItemMore(false);
+    setQueueTime(null);
+    setRun(null);
     setFailed(false);
     setMessage("Loading managed Work Items…");
     void (async () => {
@@ -208,13 +238,17 @@ function ManagedView({
         );
         if (
           !Array.isArray(page.queues) ||
-          page.queues.length > 100 ||
+          page.queues.length > 50 ||
+          !cursor(page.next_cursor) ||
+          (page.queues.length === 0 && page.next_cursor !== null) ||
+          !timestamp(page.server_time_ms) ||
           !page.queues.every(
             (entry) =>
               record(entry) &&
               queueRef(entry.queue, workspaceId) &&
               bounded(entry.label) &&
               bounded(entry.mode) &&
+              counts(entry.counts) &&
               strings(entry.permissions) &&
               entry.permissions.includes("work_items.read"),
           )
@@ -223,7 +257,8 @@ function ManagedView({
         if (controller.signal.aborted) return;
         setOperations(caps.operations);
         setQueues(page.queues as Queue[]);
-        setMore(Boolean(page.next_cursor));
+        setQueueMore(page.next_cursor !== null);
+        setQueueTime(page.server_time_ms);
         setMessage(page.queues.length ? "" : "No managed queues visible.");
       } catch {
         deny(controller);
@@ -236,7 +271,8 @@ function ManagedView({
     const controller = begin();
     setItems([]);
     setSelected(null);
-    setMore(false);
+    setItemMore(false);
+    setRun(null);
     setMessage("Loading items…");
     try {
       const page = result(
@@ -248,13 +284,16 @@ function ManagedView({
       );
       if (
         !Array.isArray(page.items) ||
-        page.items.length > 100 ||
+        page.items.length > 50 ||
+        !cursor(page.next_cursor) ||
+        (page.items.length === 0 && page.next_cursor !== null) ||
+        !timestamp(page.server_time_ms) ||
         !page.items.every((entry) => item(entry, queue.queue))
       )
         throw new Error("invalid items");
       if (controller.signal.aborted) return;
       setItems(page.items as Item[]);
-      setMore(Boolean(page.next_cursor));
+      setItemMore(page.next_cursor !== null);
       setMessage(page.items.length ? "" : "No items visible in this queue.");
     } catch {
       deny(controller);
@@ -264,6 +303,7 @@ function ManagedView({
     if (!operations.includes("items.get")) return;
     const controller = begin();
     setSelected(null);
+    setRun(null);
     setMessage("Loading item…");
     try {
       const data = result(
@@ -286,11 +326,77 @@ function ManagedView({
       deny(controller);
     }
   }
+  async function inspectRun(entry: Item, runId: string) {
+    if (!operations.includes("runs.get") || !entry.run_ids.includes(runId))
+      return;
+    const controller = begin();
+    setRun(null);
+    setMessage("Loading Run…");
+    try {
+      const data = result(
+        await client.operation(
+          { operation: "runs.get", queue: entry.queue, run_id: runId },
+          controller.signal,
+        ),
+        "runs.get",
+      );
+      const value = data.run;
+      if (
+        !record(value) ||
+        value.id !== runId ||
+        !record(value.snapshot) ||
+        !record(value.snapshot.deployment) ||
+        value.snapshot.deployment.workspace_id !==
+          entry.queue.deployment.workspace_id ||
+        value.snapshot.deployment.deployment_id !==
+          entry.queue.deployment.deployment_id ||
+        value.snapshot.deployment.revision_id !==
+          entry.queue.deployment.revision_id ||
+        typeof value.state !== "string" ||
+        ![
+          "pending",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled",
+          "blocked",
+        ].includes(value.state) ||
+        !Array.isArray(value.attempts) ||
+        value.attempts.length > 100 ||
+        !value.attempts.every(
+          (attempt) =>
+            record(attempt) &&
+            canonicalId(attempt.id) &&
+            Number.isSafeInteger(attempt.epoch) &&
+            (attempt.epoch as number) > 0 &&
+            (attempt.epoch as number) <= 2147483647 &&
+            typeof attempt.state === "string" &&
+            [
+              "running",
+              "lost",
+              "aborted",
+              "succeeded",
+              "failed",
+              "cancelled",
+            ].includes(attempt.state),
+        )
+      )
+        throw new Error("invalid Run");
+      if (controller.signal.aborted) return;
+      setRun(value as unknown as RunSummary);
+      setMessage("");
+    } catch {
+      deny(controller);
+    }
+  }
   return (
     <section aria-label="Managed Work Items">
       <h2>Managed Work Items</h2>
       <p>Workspace: {workspaceId}</p>
       {message && <p role={failed ? "alert" : "status"}>{message}</p>}
+      {queueTime && (
+        <p>Queue counts as of {deadlineText(queueTime)} (server time).</p>
+      )}
       {queues.map((q) => (
         <div
           key={`${q.queue.deployment.deployment_id}:${q.queue.deployment.revision_id}:${q.queue.queue_id}`}
@@ -302,8 +408,17 @@ function ManagedView({
           >
             {q.label} ({q.mode})
           </button>
+          <p>
+            Queue state counts:{" "}
+            {Object.entries(q.counts)
+              .map(([state, count]) => `${state}: ${count}`)
+              .join(" · ")}
+          </p>
         </div>
       ))}
+      {queueMore && (
+        <p>More queues exist; this view shows only the first page.</p>
+      )}
       {items.map((entry) => (
         <div key={entry.id}>
           <button
@@ -345,7 +460,14 @@ function ManagedView({
               <p>
                 Run IDs:{" "}
                 {selected.run_ids.map((id) => (
-                  <code key={id}>{id} </code>
+                  <button
+                    type="button"
+                    key={id}
+                    disabled={!operations.includes("runs.get")}
+                    onClick={() => void inspectRun(selected, id)}
+                  >
+                    Inspect Run {id}
+                  </button>
                 ))}
               </p>
             )}
@@ -353,7 +475,14 @@ function ManagedView({
               <p>
                 Child item IDs:{" "}
                 {selected.child_ids.map((id) => (
-                  <code key={id}>{id} </code>
+                  <button
+                    type="button"
+                    key={id}
+                    disabled={!operations.includes("runs.get")}
+                    onClick={() => void inspectRun(selected, id)}
+                  >
+                    Inspect Run {id}
+                  </button>
                 ))}
               </p>
             )}
@@ -364,9 +493,27 @@ function ManagedView({
                 <p>No linked review, Run, parent, or child references.</p>
               )}
           </section>
+          {run && (
+            <section aria-label="Run metadata">
+              <h3>Run {run.id}</h3>
+              <p>Run state: {run.state}</p>
+              {run.attempts.length === 0 ? (
+                <p>No attempts recorded.</p>
+              ) : (
+                run.attempts.map((attempt) => (
+                  <p key={attempt.id}>
+                    Attempt {attempt.id} · epoch {attempt.epoch} ·{" "}
+                    {attempt.state}
+                  </p>
+                ))
+              )}
+            </section>
+          )}
         </div>
       )}
-      {more && <p>More results exist; this view shows only the first page.</p>}
+      {itemMore && (
+        <p>More items exist; this view shows only the first page.</p>
+      )}
     </section>
   );
 }

@@ -206,3 +206,233 @@ describe("observing a managed claim", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("managed queue totals and linked Runs", () => {
+  it("shows backend counts and preserves independent page truncation", async () => {
+    const managed = client();
+    const queues = structuredClone(fixture.queues);
+    queues.result.next_cursor = "more-queues" as never;
+    const items = structuredClone(fixture.items);
+    items.result.next_cursor = "more-items" as never;
+    managed.operation.mockImplementation(async (c: { operation: string }) =>
+      c.operation === "queues.list" ? queues : items,
+    );
+    render(
+      <ManagedWorkItems
+        workspaceId={fixture.workspace}
+        sessionKey="counts"
+        client={managed}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        /PENDING: 1.*IN_PROGRESS: 0.*COMPLETED: 0.*FAILED: 0/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Queue counts as of/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Invoice review/ }));
+    expect(await screen.findByText(/More items exist/)).toBeInTheDocument();
+    expect(screen.getByText(/More queues exist/)).toBeInTheDocument();
+  });
+  it("honestly displays an empty granted workspace", async () => {
+    const managed = client();
+    const queues = structuredClone(fixture.queues);
+    queues.result.queues = [];
+    managed.operation.mockResolvedValue(queues);
+    render(
+      <ManagedWorkItems
+        workspaceId={fixture.workspace}
+        sessionKey="empty"
+        client={managed}
+      />,
+    );
+    expect(
+      await screen.findByText("No managed queues visible."),
+    ).toBeInTheDocument();
+  });
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects invalid count %s",
+    async (bad) => {
+      const managed = client();
+      const queues = structuredClone(fixture.queues);
+      queues.result.queues[0].counts.PENDING = bad;
+      managed.operation.mockResolvedValue(queues);
+      render(
+        <ManagedWorkItems
+          workspaceId={fixture.workspace}
+          sessionKey="bad"
+          client={managed}
+        />,
+      );
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.queryByText(/Queue state counts/)).not.toBeInTheDocument();
+    },
+  );
+  it.each([false, true])(
+    "inspects only the exact linked Run and rejects mismatch=%s",
+    async (mismatch) => {
+      const managed = client();
+      const linked = "1430bd05-eacf-41b5-ab65-a85d0a2787e7";
+      const item = structuredClone(fixture.item);
+      item.result.item.run_ids = [linked] as never;
+      managed.operation.mockImplementation(async (c: { operation: string }) => {
+        if (c.operation === "queues.list") return fixture.queues;
+        if (c.operation === "items.list") return fixture.items;
+        if (c.operation === "items.get") return item;
+        if (c.operation === "runs.get")
+          return {
+            schema_version: fixture.capabilities.schema_version,
+            operation: "runs.get",
+            result: {
+              run: {
+                id: mismatch ? fixture.workspace : linked,
+                state: "succeeded",
+                snapshot: { deployment: item.result.item.queue.deployment },
+                attempts: [
+                  { id: fixture.workspace, epoch: 2, state: "succeeded" },
+                ],
+              },
+            },
+          };
+        throw new Error("unexpected operation");
+      });
+      render(
+        <ManagedWorkItems
+          workspaceId={fixture.workspace}
+          sessionKey="run"
+          client={managed}
+        />,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: /Invoice review/ }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: new RegExp(item.result.item.id),
+        }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: `Inspect Run ${linked}` }),
+      );
+      if (mismatch)
+        expect(await screen.findByRole("alert")).toBeInTheDocument();
+      else
+        expect(await screen.findByLabelText("Run metadata")).toHaveTextContent(
+          "epoch 2 · succeeded",
+        );
+      expect(managed.operation.mock.calls.at(-1)?.[0]).toEqual({
+        operation: "runs.get",
+        queue: item.result.item.queue,
+        run_id: linked,
+      });
+    },
+  );
+  it("does not inspect Runs when not advertised", async () => {
+    const managed = client();
+    const caps = structuredClone(fixture.capabilities);
+    caps.operations = caps.operations.filter((x) => x !== "runs.get");
+    managed.capabilities.mockResolvedValue(caps);
+    const item = structuredClone(fixture.item);
+    item.result.item.run_ids = [fixture.workspace] as never;
+    managed.operation.mockImplementation(
+      async (c: { operation: string }) =>
+        (
+          ({
+            "queues.list": fixture.queues,
+            "items.list": fixture.items,
+            "items.get": item,
+          }) as Record<string, unknown>
+        )[c.operation],
+    );
+    render(
+      <ManagedWorkItems
+        workspaceId={fixture.workspace}
+        sessionKey="no-run"
+        client={managed}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Invoice review/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: new RegExp(item.result.item.id),
+      }),
+    );
+    expect(
+      await screen.findByRole("button", { name: /Inspect Run/ }),
+    ).toBeDisabled();
+    expect(
+      managed.operation.mock.calls.some(([c]) => c.operation === "runs.get"),
+    ).toBe(false);
+  });
+});
+
+describe("managed visible boundaries", () => {
+  it("shows zero counts and empty item page without claiming more", async () => {
+    const managed = client();
+    const queues = structuredClone(fixture.queues);
+    queues.result.queues[0].counts = {
+      PENDING: 0,
+      IN_PROGRESS: 0,
+      COMPLETED: 0,
+      FAILED: 0,
+    };
+    const empty = structuredClone(fixture.items);
+    empty.result.items = [];
+    managed.operation.mockImplementation(async (c: { operation: string }) =>
+      c.operation === "queues.list" ? queues : empty,
+    );
+    render(
+      <ManagedWorkItems
+        workspaceId={fixture.workspace}
+        sessionKey="empty-queue"
+        client={managed}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        /PENDING: 0.*IN_PROGRESS: 0.*COMPLETED: 0.*FAILED: 0/,
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Invoice review/ }));
+    expect(
+      await screen.findByText("No items visible in this queue."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/More items exist/)).not.toBeInTheDocument();
+  });
+  it("clears visible counts on a denied linked Run", async () => {
+    const managed = client();
+    const item = structuredClone(fixture.item);
+    item.result.item.run_ids = [fixture.workspace] as never;
+    managed.operation.mockImplementation(async (c: { operation: string }) => {
+      if (c.operation === "runs.get") throw new Error("forbidden");
+      return (
+        {
+          "queues.list": fixture.queues,
+          "items.list": fixture.items,
+          "items.get": item,
+        } as Record<string, unknown>
+      )[c.operation];
+    });
+    render(
+      <ManagedWorkItems
+        workspaceId={fixture.workspace}
+        sessionKey="revoked"
+        client={managed}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Invoice review/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: new RegExp(item.result.item.id),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect Run/ }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText(/Queue state counts/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Run metadata")).not.toBeInTheDocument();
+  });
+});

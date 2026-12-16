@@ -50,6 +50,7 @@ def _ui_contract(workspace, capabilities, queues, items, item):
             {
                 "label": row["label"],
                 "mode": row["mode"],
+                "counts": row["counts"],
                 "permissions": row["permissions"],
                 "workspace_bound": (
                     row["queue"]["workspace_id"] == workspace

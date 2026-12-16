@@ -2221,3 +2221,11 @@ values without inferring live ownership from the browser clock. Parent,
 child, Run and review references identify records. They grant no permission
 to act on them. Use `test_managed_ui_fixture.py` with both SQL backends
 and the managed session and item component tests.
+
+For the host-bound reader, use the exact per-state counts and server time
+from `queues.list`. Queue and item pages can have independent continuation
+cursors. Never add up a bounded page as a queue total. Offer `runs.get` only
+when advertised and only for an ID on the selected item. Verify the Run
+and Deployment identities before showing bounded Attempt metadata. Clear
+the projection on denial or invalid data. The real linked-Run control is
+`test_native_work_item_run_projects_pinned_run_logs_and_artifacts`.

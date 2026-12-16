@@ -372,6 +372,39 @@ def test_native_work_item_run_projects_pinned_run_logs_and_artifacts(
     assert run["state"] == "succeeded"
     assert run["artifacts"] == []  # READ alone does not grant artifact access.
 
+    # Exercise the same linked-Run selection that the managed reader sends.
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from actions.server.managed_work_items.api import create_router
+    from actions.server.managed_work_items.authorization import bearer_authenticator
+    from actions.server.managed_work_items.contracts import API_PREFIX
+
+    app = FastAPI()
+    app.include_router(
+        create_router(service, bearer_authenticator("reader", _caller(actor)))
+    )
+    with TestClient(app, headers={"Authorization": "Bearer reader"}) as browser:
+        capabilities = browser.get(
+            API_PREFIX + "/capabilities",
+            params={"workspace_id": str(queue.workspace_id.root)},
+        )
+        assert capabilities.status_code == 200
+        assert "runs.get" in capabilities.json()["operations"]
+        response = browser.post(
+            API_PREFIX + "/operations",
+            json={
+                "operation": "runs.get",
+                "queue": item["queue"],
+                "run_id": item["run_ids"][0],
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["result"]["run"] == run
+        assert any(
+            attempt["id"] == ticket.fence.attempt_id for attempt in run["attempts"]
+        )
+
     logs = _run_in_worker_thread(
         lambda: service.call(
             _caller(actor),
