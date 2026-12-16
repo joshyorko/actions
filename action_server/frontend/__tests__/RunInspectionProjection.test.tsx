@@ -50,11 +50,12 @@ describe('Run inspection projection', () => {
       const path = String(input);
       if (path.includes('/fields?')) return Response.json(metadata);
       if (path.endsWith('/console')) return Response.json({ text: '', truncated: false });
-      return Response.json({ detail: 'Denied' }, { status: 403 });
+      return Response.json({ detail: 'Private upstream denial' }, { status: 403 });
     });
     mount('/logs/run-1');
     fireEvent.click(await screen.findByText('Show run inputs and result'));
-    expect(await screen.findByText(/Denied/)).toBeInTheDocument();
+    expect(await screen.findByText('Access denied for this Run.')).toBeInTheDocument();
+    expect(screen.queryByText(/Private upstream denial/)).not.toBeInTheDocument();
     expect(screen.queryByText('No inputs recorded.')).not.toBeInTheDocument();
   });
 });

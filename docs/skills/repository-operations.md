@@ -8771,3 +8771,15 @@ Scope artifact inventory responses to the selected Run and latest refresh.
 Discard earlier responses after navigation or a newer request. Remove the
 console preview when its inventory entry disappears and indicate metadata
 refresh failures. Cover these cases in `ArtifactsIsolation.test.tsx`.
+
+For Logs, use the keyboard to switch between Console and Full Log. Test
+queued and terminal empty snapshots separately. A transient network error
+may leave a labelled previous snapshot visible. A 401, 403 or 404 must
+not expose cached output. Check the full-log response separately, including
+the configured-key middleware's plain-text refusal and the log route's
+missing-file JSON. Never parse the execution log itself to infer Run state.
+
+For read-only Schedule checks, use disabled synthetic schedules and verify
+their enabled flags and Run and execution counts after inspection. Check an
+authenticated failure linked to a Run and an empty history independently.
+An HTTP receipt does not qualify browser focus or sandbox startup.

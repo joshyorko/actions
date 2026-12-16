@@ -16,11 +16,17 @@ const api = vi.hoisted(() => ({
     metadata: vi.fn(),
 }));
 vi.mock("@/shared/runtime-api", () => ({
+    RuntimeApiError: class RuntimeApiError extends Error {
+        constructor(public readonly status: number, message: string) {
+            super(message);
+        }
+    },
     getRuntimeConsole: api.console,
     getRuntimeRun: api.detail,
 }));
 vi.mock("@/queries/runMetadata", () => ({ useRunMetadata: api.metadata }));
-import { LogsPage } from "@/core/pages/Logs";
+import { classifyFullLogDocument, LogsPage } from "@/core/pages/Logs";
+import { RuntimeApiError } from "@/shared/runtime-api";
 import { RunStatus } from "@/shared/types";
 
 afterEach(() => {
@@ -114,5 +120,138 @@ it("follows bounded snapshots, refreshes on cancellation, and resets on selectio
     expect(screen.queryByText("secret a")).not.toBeInTheDocument();
     expect(screen.queryByText("output a")).not.toBeInTheDocument();
     expect(api.detail).toHaveBeenCalledTimes(1);
+    client.clear();
+});
+
+const mountLogs = () => {
+    const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+        <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={["/logs/empty"]}>
+                <Routes>
+                    <Route path="/logs/:runId" element={<LogsPage />} />
+                </Routes>
+            </MemoryRouter>
+        </QueryClientProvider>,
+    );
+    return client;
+};
+
+it("switches log tabs with arrow and Home keyboard controls and retains focus", async () => {
+    api.metadata.mockReturnValue({
+        data: { id: "empty", numbered_id: 9, start_time: "2026-01-01T00:00:00Z", status: RunStatus.RUNNING },
+        refetch: vi.fn(),
+    });
+    api.console.mockResolvedValue({ text: "known console line", truncated: false });
+    api.detail.mockResolvedValue({ inputs: "{}", result: null });
+    const client = mountLogs();
+
+    expect(await screen.findByText("known console line")).toBeInTheDocument();
+    const consoleTab = screen.getByRole("tab", { name: "Console Output" });
+    const fullLogTab = screen.getByRole("tab", { name: "Full Log (HTML)" });
+    expect(consoleTab).toHaveAttribute("aria-selected", "true");
+    consoleTab.focus();
+    fireEvent.keyDown(consoleTab, { key: "ArrowRight" });
+    expect(fullLogTab).toHaveFocus();
+    expect(fullLogTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Full Log (HTML)" })).toBeInTheDocument();
+    fireEvent.keyDown(fullLogTab, { key: "Home" });
+    expect(consoleTab).toHaveFocus();
+    expect(consoleTab).toHaveAttribute("aria-selected", "true");
+    client.clear();
+});
+
+it.each([
+    [RunStatus.RUNNING, "Run is active; no console output has been captured yet."],
+    [RunStatus.PASSED, "Run completed with no console output."],
+])("describes empty console honestly for status %s", async (status, message) => {
+    api.metadata.mockReturnValue({
+        data: { id: "empty", numbered_id: 9, start_time: "2026-01-01T00:00:00Z", status },
+        refetch: vi.fn(),
+    });
+    api.console.mockResolvedValue({ text: "", truncated: false });
+    api.detail.mockResolvedValue({ inputs: "{}", result: null });
+    const client = mountLogs();
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    client.clear();
+});
+
+it.each([
+    [404, "Console output is not available for this Run."],
+    [403, "Console output is not authorized."],
+])("keeps console API errors safe for HTTP %s", async (status, message) => {
+    api.metadata.mockReturnValue({
+        data: { id: "empty", numbered_id: 9, start_time: "2026-01-01T00:00:00Z", status: RunStatus.PASSED },
+        refetch: vi.fn(),
+    });
+    api.console.mockRejectedValue(new RuntimeApiError(status, "private provider path"));
+    api.detail.mockResolvedValue({ inputs: "{}", result: null });
+    const client = mountLogs();
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText("private provider path")).not.toBeInTheDocument();
+    client.clear();
+});
+
+it("reports a missing Run without exposing the raw 404 response", async () => {
+    api.metadata.mockReturnValue({
+        data: undefined,
+        error: new RuntimeApiError(404, "Unknown run id: private-id"),
+        refetch: vi.fn(),
+    });
+    const client = mountLogs();
+    expect(await screen.findByText("Run not found or no longer available.")).toBeInTheDocument();
+    expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
+    client.clear();
+});
+
+it("classifies missing, denied, and available same-origin full log documents", () => {
+    expect(classifyFullLogDocument("text/plain", "Invalid or missing API Key")).toBe("denied");
+    expect(classifyFullLogDocument("application/json", " ".repeat(4097))).toBe("unavailable");
+    expect(classifyFullLogDocument("application/json", JSON.stringify({ detail: "log.html not available for requested run." }))).toBe("missing");
+    expect(classifyFullLogDocument("application/json", JSON.stringify({ detail: "Not authenticated" }))).toBe("denied");
+    expect(classifyFullLogDocument("text/html", "<html><body>log</body></html>")).toBe("available");
+    expect(classifyFullLogDocument("application/json", JSON.stringify({ detail: "storage unavailable" }))).toBe("unavailable");
+});
+
+it("retains the last console snapshot during a reconnect error", async () => {
+    api.metadata.mockReturnValue({
+        data: { id: "empty", numbered_id: 9, start_time: "2026-01-01T00:00:00Z", status: RunStatus.RUNNING },
+        refetch: vi.fn(),
+    });
+    api.console
+        .mockResolvedValueOnce({ text: "last safe snapshot", truncated: false })
+        .mockRejectedValueOnce(new RuntimeApiError(0, "private socket detail"));
+    api.detail.mockResolvedValue({ inputs: "{}", result: null });
+    const client = mountLogs();
+    expect(await screen.findByText("last safe snapshot")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(/Runtime connection lost/)).toBeInTheDocument();
+    expect(screen.getByText("last safe snapshot")).toBeInTheDocument();
+    expect(screen.queryByText("private socket detail")).not.toBeInTheDocument();
+    client.clear();
+});
+
+it("renders a safe missing state for the same-origin full-log 404", async () => {
+    api.metadata.mockReturnValue({
+        data: { id: "empty", numbered_id: 9, start_time: "2026-01-01T00:00:00Z", status: RunStatus.PASSED },
+        refetch: vi.fn(),
+    });
+    api.console.mockResolvedValue({ text: "console line", truncated: false });
+    api.detail.mockResolvedValue({ inputs: "{}", result: null });
+    const client = mountLogs();
+    fireEvent.click(await screen.findByRole("tab", { name: "Full Log (HTML)" }));
+    const iframe = await screen.findByTitle("Run Log");
+    const document = (iframe as HTMLIFrameElement).contentDocument;
+    if (!document) throw new Error("same-origin test frame document missing");
+    Object.defineProperty(document, "contentType", { configurable: true, value: "application/json" });
+    document.open();
+    document.write(`<html><body>${JSON.stringify({ detail: "log.html not available for requested run." })}</body></html>`);
+    document.close();
+    fireEvent.load(iframe);
+    expect(await screen.findByText("Full HTML log is not available for this Run.")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).not.toHaveTextContent("log.html not available");
+    expect(screen.getByRole("button", { name: "Open in new tab" })).toBeDisabled();
     client.clear();
 });
