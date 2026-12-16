@@ -53,7 +53,7 @@ def _reload_action_generation(
         old_helper_state = {
             key: copy(value)
             for key, value in helper.__dict__.items()
-            if key.startswith("_")
+            if key.startswith("_") and key != "_admission_lock"
         }
         pool_committed = False
 

@@ -8630,3 +8630,9 @@ When reusing fixtures from other test modules, bind the fixture objects
 directly and keep only the shared fixture module in `pytest_plugins`.
 Collect the original and dependent modules together with xdist. Selecting
 a single file can hide collection-order errors.
+
+A reload snapshot must not copy the process-local admission lock.
+If rollback restores a distinct catalog object with the same generation
+identifier, rebuild guarded callbacks for that object. Exercise
+`test_actual_reload_closure_compensates_nondurable_sqlite_commit` alongside
+the scoped alias tests.

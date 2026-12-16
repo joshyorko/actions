@@ -285,6 +285,7 @@ class ExposureView:
         )
         self._app = McpRequestMetadataMiddleware(sdk)
         self._revision: tuple[Any, ...] | None = None
+        self._generation: _McpCatalog | None = None
         self.observed_at: float | None = None
 
     def revoke(self):
@@ -349,7 +350,7 @@ class ExposureView:
             catalog.discovery_tool_names,
             *(key for _, _, _, key in selected),
         )
-        if self._revision == revision:
+        if self._revision == revision and self._generation is catalog:
             return
         subset = _McpCatalog(
             [],
@@ -393,6 +394,7 @@ class ExposureView:
         subset.resource_routing_history = (*catalog.resource_routing_history, routing)
         self._view._catalog = subset
         self._revision = revision
+        self._generation = catalog
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         if scope["type"] == "lifespan":
