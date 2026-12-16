@@ -168,6 +168,13 @@ process. Other absolute references and external stores require separate
 qualification. Unit and SDK readback evidence does not establish installed
 whole-Runtime recovery.
 
+Run `test_offline_runtime_recovery.py` for a detached local backup with a
+completed SDK input, an attachment, a sealed Run output and a recorded
+Robot launch intent. Reopen the SDK at the relocated root. Confirm the
+attachment is readable and the completed item cannot be reserved again.
+Change each pinned database, the attachment and the sealed object in
+separate cases. Each rejected restore must leave the target absent.
+
 The datadir capture and offline authorization APIs rely on POSIX filesystem
 contracts. Capture requires explicit offline acknowledgement and `O_NOFOLLOW`;
 local authorization rejects non-POSIX hosts before inspecting owned paths.

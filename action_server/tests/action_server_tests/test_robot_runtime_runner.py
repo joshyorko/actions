@@ -109,6 +109,10 @@ class SyntheticAdapter:
 
 @pytest.fixture
 def case(admitted, tmp_path):
+    return standalone_robot(admitted, tmp_path)
+
+
+def standalone_robot(admitted, tmp_path):
     db, refs, actor, registry, evidence, provider = admitted
     package = registry.admit_robot(actor, refs.workspace, evidence)
     cap = registry.capability_refs(package)[0]
@@ -192,7 +196,7 @@ def case(admitted, tmp_path):
         tmp_path / "execution",
         adapter_factory=SyntheticAdapter,
     )
-    yield SimpleNamespace(
+    return SimpleNamespace(
         db=db,
         refs=refs,
         actor=actor,

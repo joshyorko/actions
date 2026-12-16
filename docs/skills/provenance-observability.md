@@ -606,6 +606,13 @@ stopped observer leaves the outcome unconfirmed. Closing the dialog stops
 observation only. The Run detail link identifies the observed Run and
 does not imply a delegation relationship.
 
+After a quiesced local restore, check application and Run read grants
+together. In `test_offline_runtime_recovery.py`, the authorized caller can
+resolve the published object after relocation and a foreign caller cannot.
+The second Run has a durable launch intent without a terminal receipt.
+Reopening its SQL state must require reconciliation before another launch.
+The fixture uses a synthetic Robot adapter and local storage.
+
 Run summaries shorten Robot package paths longer than 256 Unicode code
 points. A 256-character value ending in an ellipsis is ambiguous, even
 when a literal path matches it. Show unconfirmed linkage in either case.
