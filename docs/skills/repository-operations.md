@@ -14,7 +14,12 @@ secret files out of the package before building.
 ZIP applies `package.yaml` exclusions, native snapshots apply Core defaults
 and Runtime state exclusions, and generated revisions require explicit bounded
 inputs. Check actual bytes using `test_package_build_boundary.py`,
-`test_rcc_runtime_source_snapshots.py` and `test_source_staging.py`.
+`test_rcc_runtime_source_snapshots.py` and `tests/contract_tests/test_source_staging.py`.
+Compare timestamps before and after a read through the same interface.
+On Windows, path stat can expose creation time as ctime while descriptor
+stat reports metadata change time. Check both timelines independently and
+retain file identity and byte-count checks. Exercise this distinction with
+`test_package_timestamps.py`.
 ZIP commits a completed archive by replacement. Check that a source change
 during open leaves the previous archive intact. Recheck Windows reparse
 behavior on Windows.

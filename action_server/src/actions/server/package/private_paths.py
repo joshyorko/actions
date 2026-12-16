@@ -87,11 +87,19 @@ def read_member(root: Path, path: Path, excluded: set[Path]) -> tuple[bytes, int
                 raise error
             payload = stream.read()
             after = os.fstat(stream.fileno())
+            # On Windows stat may expose creation time as ctime while
+            # fstat reports change time. Compare each to its own baseline.
+            current = path.stat()
             if (
-                not os.path.samestat(after, path.stat())
+                not os.path.samestat(after, current)
                 or path.resolve(strict=True) != target
                 or before.st_mtime_ns != after.st_mtime_ns
-                or before.st_ctime_ns != after.st_ctime_ns
+                or before.st_ctime_ns != current.st_ctime_ns
+                or opened.st_ctime_ns != after.st_ctime_ns
+                or opened.st_mtime_ns != after.st_mtime_ns
+                or current.st_mtime_ns != before.st_mtime_ns
+                or current.st_size != before.st_size
+                or current.st_nlink != 1
                 or len(payload) != before.st_size
             ):
                 raise error
