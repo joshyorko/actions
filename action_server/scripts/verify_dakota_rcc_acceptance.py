@@ -17,6 +17,9 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
+import zipfile
+from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -886,13 +889,46 @@ class UnavailableProviderProbe:
             raise RuntimeError("provider request probe did not stop")
 
 
+def candidate_wheel(
+    project: Path, wheelhouse: Path, distribution: str
+) -> tuple[Path, str]:
+    """Bind one newly produced pure Python wheel to its Poetry project."""
+    with (project / "pyproject.toml").open("rb") as stream:
+        declared = tomllib.load(stream)["tool"]["poetry"]
+    version = declared["version"]
+    if declared["name"] != distribution or not isinstance(version, str):
+        raise RuntimeError("candidate project identity differs")
+    prefix = distribution.replace("-", "_")
+    wheels = list(wheelhouse.glob(f"{prefix}-*.whl"))
+    stem = f"{prefix}-{version}"
+    if (
+        len(wheels) != 1
+        or wheels[0].name != f"{stem}-py3-none-any.whl"
+        or wheels[0].is_symlink()
+        or not wheels[0].is_file()
+    ):
+        raise RuntimeError(f"expected one matching candidate wheel for {distribution}")
+    with zipfile.ZipFile(wheels[0]) as archive:
+        names = [
+            name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+        ]
+        if names != [f"{stem}.dist-info/METADATA"]:
+            raise RuntimeError("candidate wheel metadata inventory differs")
+        metadata = BytesParser().parsebytes(archive.read(names[0]), headersonly=True)
+    if metadata.get_all("Name") != [distribution] or metadata.get_all("Version") != [
+        version
+    ]:
+        raise RuntimeError("candidate wheel metadata differs from project")
+    return wheels[0], version
+
+
 def build_candidate_wheels(
     root: Path,
     *,
     source_env: dict[str, str],
     poetry: Path,
     deadline: Deadline,
-) -> tuple[Path, Path]:
+) -> tuple[tuple[Path, str], tuple[Path, str]]:
     repo_root = Path(__file__).resolve().parents[2]
     wheelhouse = root / "candidate-wheelhouse"
     wheelhouse.mkdir()
@@ -920,11 +956,12 @@ def build_candidate_wheels(
                 "pinned Poetry candidate wheel build failed: "
                 f"{(result.stderr or result.stdout)[-1000:]}"
             )
-    core = wheelhouse / "actions_core-1.0.2-py3-none-any.whl"
-    helper = wheelhouse / "actions_http_helper-1.0.3-py3-none-any.whl"
-    if not core.is_file() or not helper.is_file():
-        raise RuntimeError("Poetry did not produce the expected candidate wheels")
-    return core, helper
+    return (
+        candidate_wheel(repo_root / "actions", wheelhouse, "actions-core"),
+        candidate_wheel(
+            repo_root / "actions-http-helper", wheelhouse, "actions-http-helper"
+        ),
+    )
 
 
 def sha256_file(path: Path) -> str:
@@ -1157,7 +1194,10 @@ def _run(receipt_path: Path) -> dict[str, object]:
             source_env, task_root=root / "source-inspection", extra=tool_extra
         )
         source_sha = source_revision(repo_root, env=tool_env, deadline=deadline)
-        core_wheel, helper_wheel = build_candidate_wheels(
+        (
+            (core_wheel, core_version),
+            (helper_wheel, helper_version),
+        ) = build_candidate_wheels(
             root, source_env=source_env, poetry=poetry, deadline=deadline
         )
         wheel_records = {
@@ -1293,8 +1333,8 @@ dependencies:
             response.raise_for_status()
             expected_result = {
                 "result": "dakota-rcc-local-acceptance",
-                "actions_core": "1.0.2",
-                "actions_http_helper": "1.0.3",
+                "actions_core": core_version,
+                "actions_http_helper": helper_version,
                 "server_integration": "ManagedParameters",
             }
             candidate_result = json.loads(response.json())
@@ -1806,8 +1846,8 @@ dependencies:
             "source_sha": source_sha,
             "rcc": {"version": runtime["rcc_version"], "sha256": rcc_sha256},
             "candidate_wheels": wheel_records,
-            "actions_core": "1.0.2",
-            "actions_http_helper": "1.0.3",
+            "actions_core": core_version,
+            "actions_http_helper": helper_version,
             "server_integration": candidate_result["server_integration"],
             "artifact_digest": digest,
             "run_id": run_id,

@@ -7,6 +7,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,37 @@ def _harness():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("name", ["actions-core", "actions-http-helper"])
+def test_candidate_wheel_tracks_the_project_version_and_identity(tmp_path, name):
+    harness = _harness()
+    package = tmp_path / "project"
+    package.mkdir()
+    wheelhouse = tmp_path / "dist"
+    wheelhouse.mkdir()
+    manifest = package / "pyproject.toml"
+    manifest.write_text(f'[tool.poetry]\nname="{name}"\nversion="2.1.3a2"\n')
+    stem = name.replace("-", "_") + "-2.1.3a2"
+    wheel = wheelhouse / f"{stem}-py3-none-any.whl"
+
+    def build(version):
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr(
+                f"{stem}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            )
+
+    with pytest.raises(RuntimeError, match="candidate wheel"):
+        harness.candidate_wheel(package, wheelhouse, name)
+    build("2.1.3")
+    with pytest.raises(RuntimeError, match="metadata"):
+        harness.candidate_wheel(package, wheelhouse, name)
+    build("2.1.3a2")
+    assert harness.candidate_wheel(package, wheelhouse, name) == (wheel, "2.1.3a2")
+    (wheelhouse / f"{stem}-py2-none-any.whl").write_bytes(wheel.read_bytes())
+    with pytest.raises(RuntimeError, match="candidate wheel"):
+        harness.candidate_wheel(package, wheelhouse, name)
 
 
 def test_dakota_acceptance_harness_describes_candidate_wheel_proof():

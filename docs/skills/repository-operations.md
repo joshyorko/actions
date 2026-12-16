@@ -4112,6 +4112,13 @@ environment keys or creating CLI supervisor state. The worker retains its
 `O_EXCL` receipt creation check to close the later race; rejected reruns preserve
 the existing receipt byte-for-byte and must use a fresh path for a new attempt.
 
+The Dakota candidate-wheel gate builds Core and HTTP Helper from the
+selected checkout. It matches each wheel filename and its distribution
+metadata to the corresponding Poetry project, then checks both reported
+versions in the executed Action. A retained Robot preparation does not
+replace this gate's fresh RCC home. Check available space before starting
+the cold build and keep provider refusal separate from warm execution.
+
 The Dakota candidate-wheel harness records separate unauthenticated rejection,
 authenticated Action, SQLite, artifact verification, wrapper exit and process
 cleanup cells. Every cell must pass for overall acceptance. Preserve the exact
