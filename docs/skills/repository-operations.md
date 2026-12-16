@@ -33,7 +33,12 @@ behavior on Windows.
   Check exceptional exits with idle and active workers in
   `test_pool_and_import_boundaries.py`. A lease returned after disposal must
   not warm a replacement. Check admission both before and after waiting
-  for capacity, and reject reload of a disposed pool. Resolve
+  for capacity, and reject reload of a disposed pool. Initial warmup must
+  retire workers registered before a later startup error and retain the
+  original exception. Active disposal shares a ten-second retirement
+  budget, skips graceful exit frames and reports pending workers. The
+  separate RCC kill path bounds its final wrapper wait to five seconds.
+  Run `test_pool_shutdown.py` with the real worker tests. Resolve
   non-snapshot relative imports against the datadir. Keep escaping symlinks absolute.
 - Acquire a nested SQLite SAVEPOINT before increasing transaction depth.
   Deny creation with a SQLite authorizer and verify the same connection can

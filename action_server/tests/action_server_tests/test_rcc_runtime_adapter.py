@@ -1328,7 +1328,8 @@ def test_force_killing_wrapper_preserves_failed_receipt(monkeypatch, tmp_path):
         def poll(self):
             return self.returncode
 
-        def wait(self):
+        def wait(self, timeout=None):
+            assert timeout == 5.0
             self.returncode = -9
             return self.returncode
 

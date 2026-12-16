@@ -696,7 +696,7 @@ class RccProcessHandle:
             from actions.server._common.process import kill_process_and_subprocesses
 
             kill_process_and_subprocesses(self.process.pid)
-        self.process.wait()
+        self.process.wait(timeout=5.0)
 
     def wait(self, timeout: float | None = None) -> int:
         return self.process.wait(timeout=timeout)

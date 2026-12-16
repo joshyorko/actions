@@ -991,7 +991,23 @@ class ActionsProcessPool:
         # Semaphore used to track running processes.
         self._processes_running_semaphore = threading.Semaphore(self.max_processes)
 
-        self._warmup_processes()
+        try:
+            self._warmup_processes()
+        except BaseException:
+            try:
+                self.dispose()
+                with self._lock:
+                    pending = len(self._pending_retirements)
+                if pending:
+                    log.error(
+                        "Initial worker cleanup remains unconfirmed (%s workers).",
+                        pending,
+                    )
+            except BaseException:
+                log.exception(
+                    "Initial worker cleanup remains unconfirmed after warmup failure."
+                )
+            raise
 
     def on_reload(
         self,
@@ -1112,6 +1128,8 @@ class ActionsProcessPool:
         return process_handle
 
     def dispose(self):
+        import time
+
         with self._lock:
             self._disposed = True
             idle = [
@@ -1126,12 +1144,22 @@ class ActionsProcessPool:
             ]
             for process_handle in running:
                 process_handle.can_reuse = False
+                # A returning lease and disposal must both skip graceful exit.
+                process_handle._kill_called = True
             self._idle_processes.clear()
             self._running_processes.clear()
+        # Divide the remaining time among the active workers. Each lease still
+        # owns its capacity until its normal finalizer confirms retirement.
+        deadline = time.monotonic() + 10.0
+        for index, process_handle in enumerate(running):
+            now = time.monotonic()
+            self._retire_detached(
+                process_handle,
+                retained_capacity=False,
+                deadline=now + max(0.0, deadline - now) / (len(running) - index),
+            )
         for process_handle in idle:
             self._retire_detached(process_handle, retained_capacity=False)
-        for process_handle in running:
-            process_handle.kill()
 
     def get_idle_processes_count(self) -> int:
         with self._lock:
@@ -1192,10 +1220,18 @@ class ActionsProcessPool:
                         log.exception("Unable to warm up after pending retirement.")
 
     def _retire_detached(
-        self, process_handle: ProcessHandle, *, retained_capacity: bool
+        self,
+        process_handle: ProcessHandle,
+        *,
+        retained_capacity: bool,
+        deadline: float | None = None,
     ) -> bool:
         try:
-            complete = bool(process_handle.retire())
+            complete = bool(
+                process_handle.retire()
+                if deadline is None
+                else process_handle.retire(deadline)
+            )
         except Exception:
             log.exception("Detached worker retirement failed.")
             complete = False
@@ -1203,7 +1239,8 @@ class ActionsProcessPool:
             with self._lock:
                 if not hasattr(self, "_pending_retirements"):
                     self._pending_retirements = {}
-                self._pending_retirements[process_handle] = retained_capacity
+                # Do not overwrite capacity retained by a concurrent finalizer.
+                self._pending_retirements.setdefault(process_handle, retained_capacity)
         return complete
 
     def _add_to_idle_processes(self, process_handle: ProcessHandle):
