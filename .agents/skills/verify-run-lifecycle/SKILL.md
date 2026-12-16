@@ -32,8 +32,11 @@ Python/SQL/OS behavior.
    produce their named safety counterexamples. These scratch configurations
    deliberately disable guards; never change Runtime to make them pass.
 4. `retained-launch-progress.cfg` still exposes missing uncertain-launch
-   settlement. Keep that finding; do not weaken it or label safe refusal as
-   successful recovery. The claimed progress config assumes a genuinely fresh
+   settlement. Its progress property includes an authorized expired Attempt
+   with a retained intent even if no spawn is observed: the model permits a
+   delayed spawn after the intent, so an opaque recovery receipt cannot prove
+   that replay is safe. Keep that finding; do not weaken it or label safe refusal
+   as successful recovery. The claimed progress config assumes a genuinely fresh
    live claim which remains live while dispatch is attempted.
 5. Restore the non-mutant config and rerun it after any model change. Preserve
    TLC output, report, counterexample and chart; a missing chart above the skill's
