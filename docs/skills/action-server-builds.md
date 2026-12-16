@@ -281,6 +281,12 @@ and compare them again after embedding. The browser gate and the Invoke
 task each rebuild the entrypoints. An exact match ties the screenshots
 to the HTML packaged in the Runtime.
 
+Preserve the original frozen directory inventory before exercising an
+ordinary Action. Its worker can create bytecode under
+`_internal/actions/server/_preload_actions/__pycache__`. Record additions
+and compare all original entries separately. A later directory digest
+including those files cannot be reported as the original build digest.
+
 For history acceptance, open `/runs` on an isolated Runtime with more than
 two pages of synthetic Runs and large result canaries. Load an older page,
 then search for a Run outside the loaded rows. Inspect network requests and
