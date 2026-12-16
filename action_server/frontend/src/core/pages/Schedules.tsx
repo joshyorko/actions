@@ -119,6 +119,7 @@ export function SchedulesPage() {
   const status = searchParams.get('status');
   const statusFilter = status === 'enabled' || status === 'disabled' ? status : 'all';
   const [feedback, setFeedback] = useState<string | null>(null);
+  const triggering = useRef(false);
 
   const { data: schedules, isLoading, error } = useSchedules();
   const toggleSchedule = useToggleSchedule();
@@ -170,12 +171,16 @@ export function SchedulesPage() {
   };
 
   const handleTrigger = async (scheduleId: string) => {
-    if (!confirm('Trigger this schedule now?')) return;
+    if (triggering.current || !confirm('Trigger this schedule now?')) return;
+    triggering.current = true;
+    setFeedback('Trigger request in progress.');
     try {
       const execution = await triggerSchedule.mutateAsync(scheduleId);
       setFeedback(`Trigger acknowledged. Execution status: ${execution.status}.`);
-    } catch (error) {
-      setFeedback(`Trigger failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    } catch {
+      setFeedback('Trigger response unavailable. The execution may have started. Check history before retrying.');
+    } finally {
+      triggering.current = false;
     }
   };
 
@@ -397,7 +402,7 @@ export function SchedulesPage() {
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
-                            <DropdownMenuItem onClick={() => handleTrigger(schedule.id)}>
+                            <DropdownMenuItem disabled={triggerSchedule.isPending} onClick={() => handleTrigger(schedule.id)}>
                               Trigger Now
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => handleEdit(schedule)}>

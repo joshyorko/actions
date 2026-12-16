@@ -188,6 +188,8 @@ export const useTriggerSchedule = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
+    retry: false,
+    networkMode: 'always',
     mutationFn: async (scheduleId: string): Promise<ScheduleExecution> => {
       const response = await fetch(`${API_BASE}/schedules/${scheduleId}/trigger`, {
         method: 'POST',
@@ -197,7 +199,7 @@ export const useTriggerSchedule = () => {
       }
       return response.json();
     },
-    onSuccess: (_, scheduleId) => {
+    onSettled: (_data, _error, scheduleId) => {
       queryClient.invalidateQueries({ queryKey: ['schedules'] });
       queryClient.invalidateQueries({ queryKey: ['schedule', scheduleId] });
       queryClient.invalidateQueries({ queryKey: ['schedule-executions', scheduleId] });

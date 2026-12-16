@@ -8880,6 +8880,11 @@ For read-only Schedule checks, use disabled synthetic schedules and verify
 their enabled flags and Run and execution counts after inspection. Check an
 authenticated failure linked to a Run and an empty history independently.
 An HTTP receipt does not qualify browser focus or sandbox startup.
+A manual trigger waits for the scheduler before responding. A missing
+acknowledgement leaves the outcome uncertain. Submit once, refresh execution
+history after success or error and check the recorded attempt before any
+manual retry. Exercise this interaction with `ScheduleTriggerOffline.test.tsx`.
+
 Use `next_run_at` for the planned fire and `actual_start_time` for the observed
 start. Display both in the schedule timezone. Label a browser's UTC fallback
 explicitly and leave invalid or offset-free times unavailable. The toggle
