@@ -270,6 +270,11 @@ hosted reruns, protected approval or publication.
 
 ### Verify the embedded admin and Canvas assets
 
+The native browser jobs install Chromium into a job-specific
+`PLAYWRIGHT_BROWSERS_PATH` before running any acceptance steps. Keep this
+absolute path when isolating the Runtime's home for the history check.
+The browser profile and Runtime data still belong to the individual test.
+
 After `npm ci` in the prepared frontend environment, run
 `poetry run invoke build-frontend --no-install` in `action_server`.
 Compare both entries in `_static_contents.FILE_CONTENTS` byte for byte with

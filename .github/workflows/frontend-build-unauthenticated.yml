@@ -220,6 +220,11 @@ jobs:
           path: action_server/output/native-artifact-provenance.tar
           retention-days: 7
 
+      - name: Share the job's Chromium installation across isolated Runtime homes
+        shell: bash
+        run: |
+          printf 'PLAYWRIGHT_BROWSERS_PATH=%s\n' "$RUNNER_TEMP/actions-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+
       - name: Install Chromium for native acceptance
         working-directory: action_server/frontend
         run: npx playwright install chromium
