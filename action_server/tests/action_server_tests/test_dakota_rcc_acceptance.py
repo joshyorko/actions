@@ -450,6 +450,52 @@ def test_wrapper_exit_accepts_only_completed_numeric_zero():
     )
 
 
+def test_direct_probes_preserve_runtime_materialization_identity(tmp_path):
+    harness = _harness()
+    runtime = harness.child_environment(
+        {"PATH": os.environ["PATH"]},
+        task_root=tmp_path / "runtime",
+        extra={
+            "ACTIONS_REAL_RCC_ARTIFACT_TEST": "1",
+            "ROBOCORP_HOME": str(tmp_path / "private-store"),
+            "ACTIONS_RUNTIME_RCC_PROVIDER": "http://127.0.0.1:12345",
+        },
+    )
+    probes = harness.lifecycle_environment(runtime)
+    for name in ("HOME", "ROBOCORP_HOME", "ACTIONS_HOME"):
+        assert probes[name] == runtime[name]
+    assert "ACTIONS_RUNTIME_RCC_PROVIDER" not in probes
+    assert "ACTIONS_RUNTIME_RCC_PROVIDER" in runtime
+    with pytest.raises(ValueError, match="cache"):
+        harness.lifecycle_environment(
+            dict(runtime, ACTIONS_HOME=str(tmp_path / "other"))
+        )
+
+
+def test_outage_probe_targets_each_trust_layer_without_serving_content():
+    harness = _harness()
+    probe = harness.UnavailableProviderProbe("127.0.0.1", 0)
+    digest = "sha256:" + "1" * 64
+    metadata = f"/{digest}/metadata.json"
+    provenance = f"/{digest}/provenance.json"
+
+    def status(path):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(probe.url + path, timeout=3)
+        return error.value.code
+
+    try:
+        assert status(metadata) == 503
+        with probe.metadata_absent(digest):
+            assert status(metadata) == 404
+            assert status(metadata.replace("1111", "2222")) == 503
+            assert status(provenance) == 503
+        assert status(metadata) == 503
+        assert [r["status"] for r in probe.requests] == [503, 404, 503, 503, 503]
+    finally:
+        probe.close()
+
+
 def test_unavailable_provider_probe_counts_and_rejects_attempted_requests():
     harness = _harness()
     probe = harness.UnavailableProviderProbe("127.0.0.1", 0)

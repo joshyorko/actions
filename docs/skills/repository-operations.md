@@ -4123,6 +4123,15 @@ to the same private directory. Otherwise the probes can report an absent
 artifact after a successful Run. Both success and failure receipts must
 identify the verified candidate wheel versions.
 
+RCC 18.20.0 includes the OS home and controller in its materialization
+identity. Keep `HOME` unchanged between Runtime and direct probes even
+when both share the same RCC store. A ready record alone cannot establish
+reuse by another identity. An unavailable provider returns 503 for the
+digest's metadata first. To test provenance refusal separately, the second
+probe reports only that metadata attachment as absent and returns 503
+for provenance. Require both refusals before crediting the negative cell.
+Neither proves that the offline warm Action executed.
+
 The Dakota candidate-wheel harness records separate unauthenticated rejection,
 authenticated Action, SQLite, artifact verification, wrapper exit and process
 cleanup cells. Every cell must pass for overall acceptance. Preserve the exact

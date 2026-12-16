@@ -19,6 +19,7 @@ import threading
 import time
 import tomllib
 import zipfile
+from contextlib import contextmanager
 from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -156,6 +157,20 @@ def child_environment(
             # The Action adapter derives ROBOCORP_HOME from ACTIONS_HOME.
             # Inspect the same private store from the direct RCC probes.
             env["ACTIONS_HOME"] = extra["ROBOCORP_HOME"]
+    return env
+
+
+def lifecycle_environment(runtime: dict[str, str]) -> dict[str, str]:
+    """Keep RCC's user-home identity and cache identical across the probes."""
+    if (
+        not runtime.get("HOME")
+        or not runtime.get("ACTIONS_HOME")
+        or (runtime["ACTIONS_HOME"] != runtime.get("ROBOCORP_HOME"))
+    ):
+        raise ValueError("Runtime and lifecycle probes require the same private cache")
+    env = runtime.copy()
+    # The direct probes select the provider on the RCC command line.
+    env.pop("ACTIONS_RUNTIME_RCC_PROVIDER", None)
     return env
 
 
@@ -821,21 +836,27 @@ class UnavailableProviderProbe:
         self._count = 0
         self._requests: list[dict[str, object]] = []
         self._count_lock = threading.Lock()
+        self._absent: str | None = None
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def _reject(self) -> None:
                 with owner._count_lock:
+                    status = (
+                        404
+                        if self.command == "GET" and self.path == owner._absent
+                        else 503
+                    )
                     owner._count += 1
                     owner._requests.append(
                         {
                             "method": self.command,
                             "path": urlsplit(self.path).path[:512],
-                            "status": 503,
+                            "status": status,
                         }
                     )
                 body = b'{"error":"provider unavailable"}'
-                self.send_response(503)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -867,6 +888,19 @@ class UnavailableProviderProbe:
             daemon=True,
         )
         self._thread.start()
+
+    @contextmanager
+    def metadata_absent(self, digest: str):
+        """Exercise the next trust attachment without returning any content."""
+        with self._count_lock:
+            if self._absent is not None:
+                raise RuntimeError("another trust probe is running")
+            self._absent = f"/{digest}/metadata.json"
+        try:
+            yield
+        finally:
+            with self._count_lock:
+                self._absent = None
 
     @property
     def request_count(self) -> int:
@@ -1439,95 +1473,107 @@ dependencies:
         lifecycle_requests = []
         warm_provider_requests = []
         provider_backed_exec = None
-        provider_backed_exec_requests = []
         try:
             offline_env = dict(runtime_env)
             offline_env["ACTIONS_RUNTIME_RCC_PROVIDER"] = provider_probe.url
             os.environ["ACTIONS_RUNTIME_RCC_PROVIDER"] = provider_probe.url
-            rcc_env = child_environment(
-                source_env,
-                task_root=root / "offline-lifecycle",
-                extra={
-                    "ACTIONS_RUNTIME_RCC_BINARY": rcc_binary,
-                    "ROBOCORP_HOME": runtime_env["ROBOCORP_HOME"],
-                },
-            )
+            rcc_env = lifecycle_environment(runtime_env)
             descriptor = RccRuntimeDescriptor.from_dict({"runtime": runtime})
             if descriptor.provider_reference != provider_probe.url:
                 raise AssertionError(
                     "persisted runtime lost its selected provider trust context"
                 )
             initial_receipt_bytes = initial_receipt_path.read_bytes()
-            child_marker = root / "provider-unavailable-child-ran"
-            child_receipt_path = new_receipt_path(datadir)
-            child_command = build_exec_command(
-                Path(rcc_binary),
-                descriptor,
-                [
-                    "python",
-                    "-c",
-                    "from pathlib import Path; Path("
-                    + repr(str(child_marker))
-                    + ").write_text('executed')",
-                ],
-                receipt_file=child_receipt_path,
-            )
-            # The initial Action already proved successful acquire and saved its
-            # terminal receipt. The same configured provider now rejects trust
-            # attachment requests before RCC is allowed to start this child.
-            provider_probe.reset_requests()
-            child_result = run_owned_process(
-                child_command,
-                timeout_seconds=deadline.remaining(cap=30),
-                env=rcc_env,
-            )
-            provider_backed_exec_requests = provider_probe.reset_requests()
-            child_receipt = None
-            if child_receipt_path.is_file():
-                try:
-                    child_receipt = json.loads(
-                        child_receipt_path.read_text(encoding="utf-8")
-                    )
-                except (OSError, json.JSONDecodeError):
-                    child_receipt = None
-            successful_child_receipt = (
-                isinstance(child_receipt, dict)
-                and child_receipt.get("status") == "completed"
-                and type(child_receipt.get("exitCode")) is int  # noqa: E721 - reject bool
-                and child_receipt.get("exitCode") == 0
-            )
-            expected_provenance_request = f"/{digest}/provenance.json"
-            provider_arg_matches = (
-                "--provider" in child_command
-                and child_command[child_command.index("--provider") + 1]
-                == descriptor.provider_reference
-            )
+
+            def denied_execution(attachment: str) -> dict[str, object]:
+                child_marker = root / f"provider-unavailable-{attachment}-child-ran"
+                child_receipt_path = new_receipt_path(datadir)
+                child_command = build_exec_command(
+                    Path(rcc_binary),
+                    descriptor,
+                    [
+                        "python",
+                        "-c",
+                        "from pathlib import Path; Path("
+                        + repr(str(child_marker))
+                        + ").write_text('executed')",
+                    ],
+                    receipt_file=child_receipt_path,
+                )
+                # The initial Action already proved successful acquire and saved its
+                # terminal receipt. The same configured provider now rejects trust
+                # attachment requests before RCC is allowed to start this child.
+                provider_probe.reset_requests()
+                child_result = run_owned_process(
+                    child_command,
+                    timeout_seconds=deadline.remaining(cap=30),
+                    env=rcc_env,
+                )
+                observed_requests = provider_probe.reset_requests()
+                child_receipt = None
+                if child_receipt_path.is_file():
+                    try:
+                        child_receipt = json.loads(
+                            child_receipt_path.read_text(encoding="utf-8")
+                        )
+                    except (OSError, json.JSONDecodeError):
+                        child_receipt = None
+                successful_child_receipt = (
+                    isinstance(child_receipt, dict)
+                    and child_receipt.get("status") == "completed"
+                    and type(child_receipt.get("exitCode")) is int  # noqa: E721 - reject bool
+                    and child_receipt.get("exitCode") == 0
+                )
+                expected_request = f"/{digest}/{attachment}.json"
+                provider_arg_matches = (
+                    "--provider" in child_command
+                    and child_command[child_command.index("--provider") + 1]
+                    == descriptor.provider_reference
+                )
+                cell = {
+                    "exit_code": child_result.returncode,
+                    "provider_reference_matches_persisted": (
+                        descriptor.provider_reference == provider_probe.url
+                    ),
+                    "provider_argument_matches_descriptor": provider_arg_matches,
+                    "provider_requests": observed_requests,
+                    f"{attachment}_503_observed": any(
+                        event.get("method") == "GET"
+                        and event.get("path") == expected_request
+                        and event.get("status") == 503
+                        for event in observed_requests
+                    ),
+                    "child_side_effect_observed": child_marker.exists(),
+                    "successful_child_receipt": successful_child_receipt,
+                    "initial_receipt_unchanged": (
+                        initial_receipt_path.read_bytes() == initial_receipt_bytes
+                    ),
+                }
+                cell["passed"] = (
+                    child_result.returncode != 0
+                    and provider_arg_matches
+                    and cell[f"{attachment}_503_observed"] is True
+                    and cell["child_side_effect_observed"] is False
+                    and successful_child_receipt is False
+                    and cell["initial_receipt_unchanged"] is True
+                )
+                return cell
+
+            metadata_denial = denied_execution("metadata")
             provider_backed_exec = {
-                "exit_code": child_result.returncode,
-                "provider_reference_matches_persisted": (
-                    descriptor.provider_reference == provider_probe.url
-                ),
-                "provider_argument_matches_descriptor": provider_arg_matches,
-                "provider_requests": provider_backed_exec_requests,
-                "provenance_503_observed": any(
-                    event.get("path") == expected_provenance_request
-                    and event.get("status") == 503
-                    for event in provider_backed_exec_requests
-                ),
-                "child_side_effect_observed": child_marker.exists(),
-                "successful_child_receipt": successful_child_receipt,
-                "initial_receipt_unchanged": (
-                    initial_receipt_path.read_bytes() == initial_receipt_bytes
-                ),
+                **metadata_denial,
+                "provenance_503_observed": False,
+                "passed": False,
             }
-            provider_backed_exec["passed"] = (
-                child_result.returncode != 0
-                and provider_arg_matches
-                and provider_backed_exec["provenance_503_observed"] is True
-                and provider_backed_exec["child_side_effect_observed"] is False
-                and successful_child_receipt is False
-                and provider_backed_exec["initial_receipt_unchanged"] is True
-            )
+            if metadata_denial["passed"]:
+                # A full provider outage stops at metadata in RCC 18.20.0.
+                # A second independent case must reach the provenance gate.
+                with provider_probe.metadata_absent(digest):
+                    provenance_denial = denied_execution("provenance")
+                provider_backed_exec = {
+                    **provenance_denial,
+                    "metadata": metadata_denial,
+                }
             inspect = run_owned_process(
                 [
                     rcc_binary,
