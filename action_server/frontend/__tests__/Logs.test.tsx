@@ -221,7 +221,7 @@ it("retains the last console snapshot during a reconnect error", async () => {
         refetch: vi.fn(),
     });
     api.console
-        .mockResolvedValueOnce({ text: "last safe snapshot", truncated: false })
+        .mockResolvedValueOnce({ text: "last safe snapshot", truncated: true })
         .mockRejectedValueOnce(new RuntimeApiError(0, "private socket detail"));
     api.detail.mockResolvedValue({ inputs: "{}", result: null });
     const client = mountLogs();
@@ -230,6 +230,7 @@ it("retains the last console snapshot during a reconnect error", async () => {
     expect(await screen.findByText(/Runtime connection lost/)).toBeInTheDocument();
     expect(screen.getByText("last safe snapshot")).toBeInTheDocument();
     expect(screen.queryByText("private socket detail")).not.toBeInTheDocument();
+    expect(screen.getByText(/earlier output is omitted/i)).toBeInTheDocument();
     client.clear();
 });
 

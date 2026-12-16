@@ -445,7 +445,7 @@ const RunLogs = ({ runId }: { runId: string | undefined }) => {
                     </Button>
                   </div>
                 )}
-                {!consoleQuery.error && consoleQuery.data?.truncated && (
+                {(!consoleQuery.error || preserveConsoleSnapshot) && consoleQuery.data?.truncated && (
                   <p>Showing the last 256 KiB; earlier output is omitted. <a className="underline" href={`/artifacts/${encodeURIComponent(runId)}`}>Open artifacts</a> to download the complete output.</p>
                 )}
                 {logContent ? (

@@ -8774,7 +8774,8 @@ refresh failures. Cover these cases in `ArtifactsIsolation.test.tsx`.
 
 For Logs, use the keyboard to switch between Console and Full Log. Test
 queued and terminal empty snapshots separately. A transient network error
-may leave a labelled previous snapshot visible. A 401, 403 or 404 must
+may leave a labelled previous snapshot visible. Preserve its truncation
+warning while the tail remains visible. A 401, 403 or 404 must
 not expose cached output. Check the full-log response separately, including
 the configured-key middleware's plain-text refusal and the log route's
 missing-file JSON. Never parse the execution log itself to infer Run state.
