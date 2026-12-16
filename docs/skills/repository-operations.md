@@ -2408,6 +2408,14 @@ address the first failure before treating lint as green. The configured
 `devutils` gates in `developer/toolkit.py` run `pytest tests` and `ruff check
 src tests`.
 
+Use the `release_task` fixture in `devutils/tests/test_invoke_utils.py` for
+mocked release commands. The Invoke helper changes the process working
+directory before calling the mock. Without restoration, pytest can remove
+the current directory at teardown and later publisher tests fail in
+`os.getcwd()`. Check isolation from `devutils/` with `poetry run pytest
+-o tmp_path_retention_policy=failed tests/test_invoke_utils.py
+tests/test_runtime_release_workflows.py`.
+
 Action Server's `invoke lint` also runs Ruff check, Ruff format, and isort for
 `src` and `tests`; its `pyproject.toml` sets isort's Black profile. Isort checks
 imports nested inside test functions as well as module-level imports. When a
