@@ -208,6 +208,47 @@ def test_actions_process_pool_run(actions_process_pool: ActionsProcessPool, tmpd
             assert run_info.result_json.exists()
 
 
+def test_small_console_line_is_readable_while_worker_runs(
+    actions_process_pool: ActionsProcessPool, tmpdir
+):
+    import time
+
+    action = next(iter(actions_process_pool.actions))
+    release = Path(tmpdir) / "release"
+    Path(action.file).write_text(
+        f"""
+import time
+from pathlib import Path
+from actions import action
+
+@action
+def greet(name: str) -> str:
+    print("still working", flush=True)
+    deadline = time.monotonic() + 20
+    while not Path({str(release)!r}).exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("waiting for console read")
+        time.sleep(0.02)
+    return name
+"""
+    )
+    with _create_run(tmpdir, actions_process_pool, action, 1) as run:
+        try:
+            deadline = time.monotonic() + 10
+            while not run.future.done() and time.monotonic() < deadline:
+                if (
+                    run.output_file.exists()
+                    and b"still working" in run.output_file.read_bytes()
+                ):
+                    break
+                time.sleep(0.02)
+            assert not run.future.done()
+            assert b"still working" in run.output_file.read_bytes()
+        finally:
+            release.touch()
+            assert run.future.result(timeout=10) == 0
+
+
 def test_actions_process_pool_process_crash(
     actions_process_pool: ActionsProcessPool, tmpdir
 ):

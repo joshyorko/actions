@@ -907,6 +907,8 @@ class ProcessHandle:
 
             def on_output(line_bytes: bytes):
                 stream.write(line_bytes)
+                # A console snapshot may be requested before the worker exits.
+                stream.flush()
 
             with self._on_output.register(on_output):
                 # stdout is now used for communicating, so, don't hear on it.

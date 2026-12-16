@@ -79,6 +79,10 @@ behavior on Windows.
   and compare the exact Run identity. Preserve both screenshots.
 - `/api/runs/{run_id}/console` returns a UTF-8 snapshot of the last 256 KiB
   of source bytes with a truncation flag. Refresh to see later output.
+  The Action worker reader flushes each complete line to the console file.
+  Check a short line while the worker waits for release in
+  `test_small_console_line_is_readable_while_worker_runs`. A terminal file
+  or an entry in `output.robolog` alone cannot prove live visibility.
   Unstructured text does not establish severity.
   Logs follows queued and running snapshots every five seconds. Pausing
   console follow leaves status checks active. A terminal transition fetches
