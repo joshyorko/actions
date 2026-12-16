@@ -17,6 +17,14 @@ MCP runtime modules and bundled RCC data; `_download_rcc.py` downloads the
 version-pinned RCC release asset and verifies its expected SHA-256 before the
 spec packages it. PyInstaller currently builds an onedir distribution.
 
+When the build environment includes the `data-duckdb` extra, keep the
+DuckDB distribution metadata in the frozen bundle. DuckDB 1.4.1 looks up
+its version during import. A bundle with the Python modules and native
+extension can still fail `providers-local` Knowledge provisioning. Check
+the metadata collected by `pyinstaller-hooks/hook-duckdb.py` in
+`test_frozen_duckdb_supplies_its_import_time_distribution_version` and
+exercise provisioning with the actual packaged executable.
+
 When requested, the Go wrapper packages the PyInstaller output with version and
 asset metadata and produces the final wrapper executable. Native release
 workflows are generated from `.github/workflows/_gen_workflows.py`; the

@@ -169,6 +169,23 @@ def test_binary_spec_preserves_work_items_python_sources_for_private_loader():
     assert '"actions/__init__.py"' not in spec_path.read_text(encoding="utf-8")
 
 
+def test_frozen_duckdb_supplies_its_import_time_distribution_version(tmp_path):
+    """Resolve metadata only from the files collected for the frozen program."""
+    import runpy
+    import shutil
+    from importlib.metadata import Distribution, version
+    from importlib.util import find_spec
+
+    if find_spec("duckdb") is None:
+        pytest.skip("The optional data-duckdb extra is not installed")
+    hooks = Path(__file__).parents[2] / "pyinstaller-hooks"
+    collected = runpy.run_path(str(hooks / "hook-duckdb.py"))["datas"]
+    for source, destination in collected:
+        shutil.copytree(source, tmp_path / destination)
+    installed = Distribution.discover(name="duckdb", path=[str(tmp_path)])
+    assert [dist.version for dist in installed] == [version("duckdb")]
+
+
 def test_work_items_pyinstaller_data_hook_keeps_only_child_package_sources():
     """The hook resolves source under actions/work_items, never the core root."""
     from PyInstaller.utils.hooks import collect_data_files
