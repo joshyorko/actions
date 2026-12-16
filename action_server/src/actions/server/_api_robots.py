@@ -1345,12 +1345,13 @@ async def run_robot_task(
             # terminal status. The collector uses the configured storage key.
             from actions.server._robot_artifacts import collect_robot_artifacts
 
-            collect_robot_artifacts(
-                package_path,
-                robot_config_file,
-                get_artifact_storage(),
-                run.relative_artifacts_dir,
-            )
+            if runtime_info.launch_count > before_task:
+                collect_robot_artifacts(
+                    package_path,
+                    robot_config_file,
+                    get_artifact_storage(),
+                    run.relative_artifacts_dir,
+                )
 
             if result.success:
                 run.status = RunStatus.PASSED

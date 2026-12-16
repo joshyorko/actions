@@ -8636,3 +8636,9 @@ If rollback restores a distinct catalog object with the same generation
 identifier, rebuild guarded callbacks for that object. Exercise
 `test_actual_reload_closure_compensates_nondurable_sqlite_commit` alongside
 the scoped alias tests.
+
+A non-cancellation RCC error before task spawn can leave a Runtime
+diagnostic. It must not copy an earlier package output. Exercise the
+`refused` case of `test_legacy_robot_background_cancellation_and_event_loop`.
+After a spawn, collection snapshots the configured directory and does not
+prove per-file creation provenance. Keep outputs isolated per worker.

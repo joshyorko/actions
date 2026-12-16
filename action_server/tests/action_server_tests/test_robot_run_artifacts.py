@@ -105,7 +105,8 @@ def test_completed_robot_artifacts_are_retrievable_after_restart(
             return SimpleNamespace(success=True, result=SimpleNamespace(env={}))
 
         def _run_rcc(self, *args, **kwargs):
-            output = package / output_name
+            with kwargs["progress_reporter"].launch_guard():
+                output = package / output_name
             output.mkdir(parents=True, exist_ok=True)
             (output / name).write_bytes(payload)
             (output / "log.html").write_bytes(b"<html>owned robot log</html>")

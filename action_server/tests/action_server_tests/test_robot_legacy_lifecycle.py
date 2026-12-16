@@ -7,7 +7,7 @@ import pytest
 from fastapi import BackgroundTasks, Request
 
 
-@pytest.mark.parametrize("cancel_when", ["queued", "prelaunch", "running"])
+@pytest.mark.parametrize("cancel_when", ["queued", "prelaunch", "running", "refused"])
 def test_legacy_robot_background_cancellation_and_event_loop(
     tmp_path: Path, monkeypatch, cancel_when: str
 ):
@@ -70,14 +70,17 @@ def test_legacy_robot_background_cancellation_and_event_loop(
                             break
                         await asyncio.sleep(0.01)
                     assert started.is_set()
-                    assert state.cancel_run(response.run_id)
+                    if cancel_when != "refused":
+                        assert state.cancel_run(response.run_id)
                 release.set()
                 await worker
             finally:
                 release.set()
                 await worker
             run = db.first(Run, "SELECT * FROM run WHERE id = ?", [response.run_id])
-            assert run.status == RunStatus.CANCELLED
+            assert run.status == (
+                RunStatus.FAILED if cancel_when == "refused" else RunStatus.CANCELLED
+            )
             assert run.run_time is not None and run.run_time >= 0
             assert not state.cancel_run(response.run_id)
             assert run.result is None
@@ -90,6 +93,11 @@ def test_legacy_robot_background_cancellation_and_event_loop(
                 assert b"stopped" in storage.read_bytes(
                     run.relative_artifacts_dir, "__action_server_output.txt"
                 )
+            elif cancel_when == "refused":
+                assert {
+                    name for name, _ in storage.list_files(run.relative_artifacts_dir)
+                } == {"__action_server_output.txt"}
+                assert freeze.read_bytes() == b"unrelated previous task"
             else:
                 assert not storage.list_files(run.relative_artifacts_dir)
             if cancel_when == "queued":
@@ -168,6 +176,8 @@ def test_legacy_robot_cancel_and_terminal_commit_are_ordered(
             return SimpleNamespace(success=True, result=SimpleNamespace(env={}))
 
         def _run_rcc(self, *args, **kwargs):
+            with kwargs["progress_reporter"].launch_guard():
+                pass
             return SimpleNamespace(success=True, result="ok", message="")
 
     monkeypatch.setattr(_api_robots, "get_rcc_robots", Rcc)
