@@ -83,7 +83,7 @@ def require_prior_upload_skipped(repository: str, run_id: str, name: str) -> Non
         if name == "runtime-release-plan"
         else ("assemble", "Upload artifact: release-bundle/")
     )
-    observed = False
+    label = name.removeprefix("runtime-release-")
     for previous in range(1, int(attempt)):
         endpoint = f"repos/{repository}/actions/runs/{run_id}/attempts/{previous}/jobs?per_page=100"
         response = subprocess.run(
@@ -110,8 +110,9 @@ def require_prior_upload_skipped(repository: str, run_id: str, name: str) -> Non
             )
             matches = [job for job in jobs if job.get("name") == job_name]
             release.require(len(matches) <= 1, "duplicate earlier job identity")
+            if previous == 1:
+                release.require(matches, "first producer attempt missing")
             for job in matches:
-                observed = True
                 release.require(
                     job.get("status") == "completed", "earlier job is not complete"
                 )
@@ -123,6 +124,21 @@ def require_prior_upload_skipped(repository: str, run_id: str, name: str) -> Non
                     and all(isinstance(step, dict) for step in steps),
                     "malformed job steps",
                 )
+                # The upload is also skipped when a retained object was
+                # selected. Omitting that evidence must never authorize a rebuild.
+                for required, conclusion in (
+                    (f"Find retained {label}", "success"),
+                    (f"Download retained {label} by ID", "skipped"),
+                ):
+                    outcomes = [
+                        step.get("conclusion")
+                        for step in steps
+                        if step.get("name") == required
+                    ]
+                    release.require(
+                        outcomes == [conclusion],
+                        "prior artifact selection unavailable or ambiguous",
+                    )
                 uploads = [step for step in steps if step.get("name") == step_name]
                 release.require(
                     len(uploads) == 1 and uploads[0].get("conclusion") == "skipped",
@@ -132,8 +148,6 @@ def require_prior_upload_skipped(repository: str, run_id: str, name: str) -> Non
             raise release.ReleaseError(
                 "unable to validate earlier job attempts"
             ) from error
-    if int(attempt) > 1:
-        release.require(observed, "previous job attempt not found")
 
 
 def reuse_plan(current: Path, retained: Path) -> None:

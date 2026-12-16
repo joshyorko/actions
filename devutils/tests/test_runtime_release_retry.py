@@ -189,10 +189,15 @@ def test_missing_retry_artifact_requires_proof_upload_never_started(
                             "name": "resolve",
                             "status": "completed",
                             "steps": [
+                                {"name": "Find retained plan", "conclusion": "success"},
+                                {
+                                    "name": "Download retained plan by ID",
+                                    "conclusion": "skipped",
+                                },
                                 {
                                     "name": "Upload artifact: release-plan.json",
                                     "conclusion": conclusion,
-                                }
+                                },
                             ],
                         }
                     ]
@@ -375,4 +380,45 @@ def test_native_retry_requires_coherent_attempt_and_retains_prior_receipts(
             tmp_path / "no-rebind",
             require_attempt_names=True,
             retained_bundle=retained,
+        )
+
+
+@pytest.mark.parametrize("kind", ["plan", "bundle"])
+@pytest.mark.parametrize(
+    "unknown", ["missing-first", "reused", "uncertain-lookup", "missing-steps"]
+)
+def test_skipped_upload_cannot_erase_retained_identity(monkeypatch, kind, unknown):
+    retry = load_retry()
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "3")
+    job, upload = (
+        ("resolve", "Upload artifact: release-plan.json")
+        if kind == "plan"
+        else ("assemble", "Upload artifact: release-bundle/")
+    )
+
+    def api(command, **kwargs):
+        first = "/attempts/1/" in command[-1]
+        steps = [
+            {"name": f"Find retained {kind}", "conclusion": "success"},
+            {"name": f"Download retained {kind} by ID", "conclusion": "skipped"},
+            {"name": upload, "conclusion": "skipped"},
+        ]
+        if not first:
+            if unknown == "reused":
+                steps[1]["conclusion"] = "success"
+            elif unknown == "uncertain-lookup":
+                steps[0]["conclusion"] = "cancelled"
+            elif unknown == "missing-steps":
+                steps = steps[2:]
+        jobs = [{"name": job, "status": "completed", "steps": steps}]
+        if first and unknown == "missing-first":
+            jobs = []
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps([{"jobs": jobs}]), stderr=""
+        )
+
+    monkeypatch.setattr(retry.subprocess, "run", api)
+    with pytest.raises(retry.release.ReleaseError):
+        retry.require_prior_upload_skipped(
+            "joshyorko/actions", "123", f"runtime-release-{kind}"
         )

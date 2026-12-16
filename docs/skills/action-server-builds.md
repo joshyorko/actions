@@ -298,3 +298,9 @@ whose archive marker differs. Preserve that installation and use a fresh
 private home for an independent candidate. Never delete a shared installation
 to force the comparison to pass. Run `TestRejectStaleReleaseExtraction` and
 repeat the conflicting-home check with the built executable.
+
+A skipped upload can also indicate reuse of an earlier artifact.
+Require first-attempt job history. In completed, non-skipped jobs check the
+lookup succeeded, the by-ID download was skipped and the upload never ran.
+A retained download or a missing step record blocks recreation even when
+the current artifact listing is empty.
