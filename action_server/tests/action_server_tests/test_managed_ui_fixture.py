@@ -63,6 +63,10 @@ def _ui_contract(workspace, capabilities, queues, items, item):
                 "business_state": row["business_state"],
                 "queue_state": row["queue_state"],
                 "visible_queue_matches": row["queue"] in queue_refs,
+                "parent_present": row["parent_id"] is not None,
+                "run_count": len(row["run_ids"]),
+                "child_count": len(row["child_ids"]),
+                "review_present": row["review_id"] is not None,
             }
             for row in item_rows
         ],
@@ -72,6 +76,10 @@ def _ui_contract(workspace, capabilities, queues, items, item):
             "same_list_item": item["id"]
             == next((row["id"] for row in item_rows), None),
             "visible_queue_matches": item["queue"] in queue_refs,
+            "parent_present": item["parent_id"] is not None,
+            "run_count": len(item["run_ids"]),
+            "child_count": len(item["child_ids"]),
+            "review_present": item["review_id"] is not None,
         },
     }
 
@@ -157,6 +165,28 @@ def test_frontend_fixture_matches_real_granted_and_revoked_handler_contract(revi
         fixture["items"],
         fixture["item"]["result"]["item"],
     )
+
+    # A separate worker owns the claim. The browser reader has no worker ID
+    # or claim authority and only reads the same item again.
+    worker = str(uuid4())
+    claim = reviews.queue(scope).reserve_item_fenced(item_id, worker, lease_seconds=60)
+    observed = client.post(
+        API_PREFIX + "/operations",
+        json={"operation": "items.get", "queue": queue_ref, "item_id": item_id},
+    )
+    assert observed.status_code == 200
+    current = observed.json()["result"]["item"]
+    assert current["queue_state"] == "IN_PROGRESS"
+    assert current["claim"] == {
+        "queue": queue_ref,
+        "item_id": item_id,
+        "owner_id": worker,
+        "epoch": claim.epoch,
+    }
+    assert current["delivery_count"] == claim.epoch
+    assert int(current["lease_deadline_ms"]) > 0
+    assert current["review_id"] == item["review_id"]
+    assert "items.claim" not in capabilities["operations"]
 
     with db.transaction():
         db.delete_where(FoundryAccessGrant, "principal_id = ?", [actor.principal_id])

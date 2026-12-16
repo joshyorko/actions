@@ -28,6 +28,13 @@ type Item = {
   queue: QueueRef;
   queue_state: string;
   business_state: string;
+  parent_id: string | null;
+  run_ids: string[];
+  child_ids: string[];
+  review_id: string | null;
+  claim: { epoch: number } | null;
+  lease_deadline_ms: string | null;
+  delivery_count: number;
 };
 const schema = "actions.managed-work-items/v1";
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -36,6 +43,13 @@ const bounded = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 4096;
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length <= 100 && value.every(bounded);
+const canonicalId = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+const optionalId = (value: unknown): value is string | null =>
+  value === null || canonicalId(value);
+const ids = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length <= 100 && value.every(canonicalId);
 function queueRef(value: unknown, workspace: string): value is QueueRef {
   if (!record(value) || !record(value.deployment)) return false;
   return (
@@ -65,12 +79,45 @@ function result(value: unknown, operation: string): Record<string, unknown> {
     throw new Error("invalid managed response");
   return value.result;
 }
+function claimMatches(value: Record<string, unknown>, queue: QueueRef) {
+  const claim = value.claim;
+  const deadline = value.lease_deadline_ms;
+  if (claim === null) return deadline === null;
+  return (
+    record(claim) &&
+    claim.item_id === value.id &&
+    canonicalId(claim.owner_id) &&
+    queueRef(claim.queue, queue.workspace_id) &&
+    sameQueue(claim.queue, queue) &&
+    typeof claim.epoch === "number" &&
+    Number.isInteger(claim.epoch) &&
+    claim.epoch > 0 &&
+    claim.epoch <= 2147483647 &&
+    typeof deadline === "string" &&
+    /^[0-9]{1,20}$/.test(deadline)
+  );
+}
+function deadlineText(value: string) {
+  const date = new Date(Number(value));
+  return Number.isNaN(date.valueOf())
+    ? `${value} ms since epoch`
+    : date.toISOString();
+}
 function item(value: unknown, queue: QueueRef): value is Item {
   return (
     record(value) &&
-    bounded(value.id) &&
+    canonicalId(value.id) &&
+    claimMatches(value, queue) &&
+    typeof value.delivery_count === "number" &&
+    Number.isInteger(value.delivery_count) &&
+    value.delivery_count >= 0 &&
+    value.delivery_count <= 2147483647 &&
     bounded(value.queue_state) &&
     bounded(value.business_state) &&
+    optionalId(value.parent_id) &&
+    optionalId(value.review_id) &&
+    ids(value.run_ids) &&
+    ids(value.child_ids) &&
     queueRef(value.queue, queue.workspace_id) &&
     sameQueue(value.queue, queue)
   );
@@ -150,7 +197,11 @@ function ManagedView({
           throw new Error("not authorized");
         const page = result(
           await client.operation(
-            { operation: "queues.list", workspace_id: workspaceId, limit: 50 },
+            {
+              operation: "queues.list",
+              workspace_id: workspaceId,
+              limit: 50,
+            },
             controller.signal,
           ),
           "queues.list",
@@ -217,7 +268,11 @@ function ManagedView({
     try {
       const data = result(
         await client.operation(
-          { operation: "items.get", queue: entry.queue, item_id: entry.id },
+          {
+            operation: "items.get",
+            queue: entry.queue,
+            item_id: entry.id,
+          },
           controller.signal,
         ),
         "items.get",
@@ -265,6 +320,50 @@ function ManagedView({
           <p>Item: {selected.id}</p>
           <p>Queue state: {selected.queue_state}</p>
           <p>Business state: {selected.business_state}</p>
+          <p>Deliveries recorded: {selected.delivery_count}</p>
+          {selected.claim && selected.lease_deadline_ms ? (
+            <p>
+              Claim epoch {selected.claim.epoch} · Recorded deadline{" "}
+              {deadlineText(selected.lease_deadline_ms)}
+            </p>
+          ) : (
+            <p>No claim in this snapshot.</p>
+          )}
+          <section aria-label="Work Item references">
+            <h3>Workflow references</h3>
+            {selected.review_id && (
+              <p>
+                Review ID: <code>{selected.review_id}</code>
+              </p>
+            )}
+            {selected.parent_id && (
+              <p>
+                Parent item ID: <code>{selected.parent_id}</code>
+              </p>
+            )}
+            {selected.run_ids.length > 0 && (
+              <p>
+                Run IDs:{" "}
+                {selected.run_ids.map((id) => (
+                  <code key={id}>{id} </code>
+                ))}
+              </p>
+            )}
+            {selected.child_ids.length > 0 && (
+              <p>
+                Child item IDs:{" "}
+                {selected.child_ids.map((id) => (
+                  <code key={id}>{id} </code>
+                ))}
+              </p>
+            )}
+            {!selected.review_id &&
+              !selected.parent_id &&
+              selected.run_ids.length === 0 &&
+              selected.child_ids.length === 0 && (
+                <p>No linked review, Run, parent, or child references.</p>
+              )}
+          </section>
         </div>
       )}
       {more && <p>More results exist; this view shows only the first page.</p>}

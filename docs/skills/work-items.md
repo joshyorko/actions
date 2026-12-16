@@ -2207,3 +2207,11 @@ old claim cannot renew or finish with outputs through the fenced SQL queue.
 Require the original review to survive without an extra Work Item, Run or Attempt.
 An unlaunched claim is distinct from a mid-effect cancellation. The latter
 requires reconciliation before retry.
+
+A host-injected reader may observe a claim in `items.get` without receiving
+`items.claim`. Verify the claim belongs to the selected queue and item and
+that its epoch and lease deadline are present together. Display recorded
+values without inferring live ownership from the browser clock. Parent,
+child, Run and review references identify records. They grant no permission
+to act on them. Use `test_managed_ui_fixture.py` with both SQL backends
+and the managed session and item component tests.
