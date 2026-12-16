@@ -68,6 +68,10 @@ class LegacyRobotUnavailable(RuntimeError):
         )
 
 
+class LegacyRobotPackageBusy(RuntimeError):
+    """A keyed launch needs an independent package output directory."""
+
+
 class LegacyRobotInfo(RunRuntimeInfo):
     """Order an accepted cancellation against each preparation and task spawn."""
 
@@ -75,6 +79,8 @@ class LegacyRobotInfo(RunRuntimeInfo):
         super().__init__(run_id)
         self._launch_lock = threading.Lock()
         self.launch_count = 0
+        self.package_root: str | None = None
+        self.keyed = False
 
     @property
     def cancelled(self) -> bool:
@@ -118,11 +124,39 @@ class RunsState:
         self._db = db
         self._run_id_to_runtime_info: dict[str, RunRuntimeInfo] = {}
         self._robots_stopping = False
+        # Serialize only keyed lookup and admission, never RCC execution.
+        self.robot_dispatch_lock = threading.Lock()
+
+    def robot_dispatch_receipt(self, run_id: str) -> tuple[str, int, bool] | None:
+        """Read the small durable receipt and the local worker's ownership together."""
+        with self.semaphore, self._db.connect(), self._db.cursor() as cursor:
+            self._db.execute_query(
+                cursor,
+                "SELECT request_id, status FROM run WHERE id=? AND run_type='robot' "
+                "AND NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)",
+                [run_id],
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            owned = isinstance(
+                self._run_id_to_runtime_info.get(run_id), LegacyRobotInfo
+            )
+            return row[0], row[1], owned
 
     @contextmanager
-    def admit_legacy_robot(self, run_id: str, limit: int):
+    def admit_legacy_robot(
+        self,
+        run_id: str,
+        limit: int,
+        *,
+        package_root: str | None = None,
+        keyed: bool = False,
+    ):
         """Reserve an existing Run slot until rollback or terminal commit."""
         info = LegacyRobotInfo(run_id)
+        info.package_root = package_root
+        info.keyed = keyed
         with self.semaphore:
             if (
                 self._robots_stopping
@@ -133,6 +167,15 @@ class RunsState:
                 >= limit
             ):
                 raise LegacyRobotUnavailable(shutting_down=self._robots_stopping)
+            if package_root is not None and any(
+                isinstance(other, LegacyRobotInfo)
+                and (keyed or other.keyed)
+                and other.package_root == package_root
+                for other in self._run_id_to_runtime_info.values()
+            ):
+                raise LegacyRobotPackageBusy(
+                    "Use a separate package directory for each active Robot."
+                )
             if run_id in self._run_id_to_runtime_info or self.is_scoped_run(run_id):
                 raise RuntimeError("Run identity is already in use")
             self._run_id_to_runtime_info[run_id] = info

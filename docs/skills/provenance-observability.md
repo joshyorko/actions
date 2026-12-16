@@ -606,11 +606,36 @@ HTTP error must still fail the browser gate.
 
 The Robot launch acknowledgement supplies a Run ID. Poll the bounded Run
 fields projection for queued, running, passed, failed or cancelled status.
-Fetch the full result only on explicit inspection. If the launch response
-is lost, check Run History before submitting again. A polling error or a
+Fetch the full result only on explicit inspection. For unkeyed launches,
+check Run History after a lost response before submitting again. A polling error or a
 stopped observer leaves the outcome unconfirmed. Closing the dialog stops
 observation only. The Run detail link identifies the observed Run and
 does not imply a delegation relationship.
+
+For a Runtime verified to support it, send one canonical UUID in
+`X-Actions-Robot-Dispatch-Id` on `POST /api/robots/run`. Persist it before
+the initial request. Give each logical worker a different UUID and a separate
+package and output directory. Workers may share `X-Workitem-Queue`.
+The listener's `--max-processes` limit includes reserved and running Robot
+slots. A fresh request at capacity returns 429. Admission closes during drain.
+An older Runtime can ignore an unknown header, so verify support before enabling
+retries. Keep a single-worker fallback for older installations.
+
+To recover a response, repeat the identical request with the same UUID on
+the same retained database. Matching requests return the original Run without
+another background task, even at capacity. Object key order is immaterial.
+Omitted, null and empty input maps are equivalent. Changing the package
+path, task, inputs, secrets option or queue returns 409. Overlapping keyed
+launches from one package directory also conflict. A retained nonterminal
+Run without local ownership returns `RECONCILIATION_REQUIRED`. Do not use
+a new UUID to force a retry. Reconcile the queue claim and any external
+effect separately. A terminal Run alone does not settle a Work Item.
+
+The retained Run is the receipt. Its unique ID is derived from the UUID.
+The request ID column records a versioned request fingerprint. Neither
+freezes mutable package contents. Deleting Run history or restoring an older
+database can remove the receipt. Stop automatic retries across that boundary.
+This contract assumes one listener. It does not coordinate separate hosts.
 
 After a quiesced local restore, check application and Run read grants
 together. In `test_offline_runtime_recovery.py`, the authorized caller can

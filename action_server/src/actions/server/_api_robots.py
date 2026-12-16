@@ -1060,10 +1060,106 @@ async def run_robot_task(
     The task is executed asynchronously and the run status can be monitored
     via the /api/runs/{run_id} endpoint.
     """
+    import hashlib
+    import json
+
+    from starlette.concurrency import run_in_threadpool
+
+    from actions.server._models import RunStatus, get_db
+
+    header = "x-actions-robot-dispatch-id"
+    queue = http_request.headers.get("x-workitem-queue", "")
+    if header not in http_request.headers:
+        return _submit_robot_task(
+            request, background_tasks, queue, f"run-{uuid.uuid4()}", ""
+        )
+
+    identifiers = http_request.headers.getlist(header)
+    try:
+        if len(identifiers) != 1 or str(uuid.UUID(identifiers[0])) != identifiers[0]:
+            raise ValueError
+    except ValueError:
+        raise fastapi.HTTPException(
+            status_code=422, detail="Supply one canonical Robot dispatch UUID."
+        ) from None
+    if len(http_request.headers.getlist("x-workitem-queue")) > 1:
+        raise fastapi.HTTPException(
+            status_code=422, detail="Supply only one Work Item queue."
+        )
+
+    # Run.id is the unique key. request_id only compares launch parameters.
+    run_id = (
+        f"run-{uuid.uuid5(uuid.NAMESPACE_URL, 'actions:robot:v1:' + identifiers[0])}"
+    )
+    payload = json.dumps(
+        [
+            run_id,
+            request.robot_package_path,
+            request.task_name,
+            request.inputs or {},
+            request.use_secrets,
+            queue,
+        ],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    fingerprint = "robot-v1-" + hashlib.sha256(payload.encode()).hexdigest()
+    state = get_global_runs_state()
+    db = get_db()
+    owned_tasks = fastapi.BackgroundTasks()
+
+    def submit_or_replay():
+        with state.robot_dispatch_lock, db.connect():
+            previous = state.robot_dispatch_receipt(run_id)
+            if previous is None:
+                return _submit_robot_task(
+                    request, owned_tasks, queue, run_id, fingerprint
+                )
+            stored, status, owned = previous
+            if stored != fingerprint:
+                raise fastapi.HTTPException(
+                    status_code=409,
+                    detail="Robot dispatch ID was used with a different request.",
+                )
+            terminal = {
+                RunStatus.PASSED: "PASSED",
+                RunStatus.FAILED: "FAILED",
+                RunStatus.CANCELLED: "CANCELLED",
+            }
+            label = terminal.get(status, "RECONCILIATION_REQUIRED")
+            if owned and status in (RunStatus.NOT_RUN, RunStatus.RUNNING):
+                label = "REQUESTED" if status == RunStatus.NOT_RUN else "RUNNING"
+            return RobotRunResponseAPI(
+                run_id=run_id,
+                status=label,
+                message="Existing Robot dispatch. No new task scheduled.",
+            )
+
+    # The request can disappear before FastAPI has a response to send. Keep
+    # ownership of the single callback until it is handed to the response.
+    admission = asyncio.create_task(run_in_threadpool(submit_or_replay))
+    try:
+        receipt = await asyncio.shield(admission)
+    except asyncio.CancelledError:
+        from anyio import CancelScope
+
+        with CancelScope(shield=True):
+            await admission
+            await owned_tasks()
+        raise
+    background_tasks.tasks.extend(owned_tasks.tasks)
+    return receipt
+
+
+def _submit_robot_task(
+    request: RobotRunRequestAPI,
+    background_tasks: fastapi.BackgroundTasks,
+    workitem_queue: str,
+    run_id: str,
+    request_id: str,
+) -> RobotRunResponseAPI:
     import datetime
     import json
-    import uuid
-    from pathlib import Path
 
     from actions.server._models import RUN_ID_COUNTER, Counter, Run, RunStatus, get_db
 
@@ -1078,21 +1174,21 @@ async def run_robot_task(
     settings = get_settings()
     db = get_db()
 
-    # Extract work item queue header if present
-    workitem_queue = http_request.headers.get("x-workitem-queue", "")
-
-    run_id = f"run-{uuid.uuid4()}"
     relative_artifacts_path = f"runs/{run_id}"
     from actions.server._artifact_storage import get_artifact_storage
-    from actions.server._runs_state_cache import LegacyRobotUnavailable
+    from actions.server._runs_state_cache import (
+        LegacyRobotPackageBusy,
+        LegacyRobotUnavailable,
+    )
 
     state = get_global_runs_state()
     try:
-        with state.admit_legacy_robot(run_id, settings.max_processes) as runtime_info:
-            artifacts_dir = get_artifact_storage().create_run_artifacts_dir(
-                relative_artifacts_path
-            )
-
+        with state.admit_legacy_robot(
+            run_id,
+            settings.max_processes,
+            package_root=os.path.normcase(os.path.realpath(request.robot_package_path)),
+            keyed=bool(request_id),
+        ) as runtime_info:
             # Create initial run record
             run_kwargs = dict(
                 id=run_id,
@@ -1106,7 +1202,7 @@ async def run_robot_task(
                 result=None,
                 error_message=None,
                 relative_artifacts_dir=relative_artifacts_path,
-                request_id="",  # No request ID for robot runs yet
+                request_id=request_id,
                 run_type="robot",
                 robot_package_path=request.robot_package_path,
                 robot_task_name=request.task_name,
@@ -1130,10 +1226,15 @@ async def run_robot_task(
                     run = Run(**run_kwargs)  # type: ignore[arg-type]
                     db.insert(run)
 
+                artifacts_dir = get_artifact_storage().create_run_artifacts_dir(
+                    relative_artifacts_path
+                )
                 get_artifact_storage().bind_run(
                     run.id, run.relative_artifacts_dir, run.__dict__
                 )
 
+    except LegacyRobotPackageBusy as exc:
+        raise fastapi.HTTPException(status_code=409, detail=str(exc)) from None
     except LegacyRobotUnavailable as exc:
         raise fastapi.HTTPException(
             status_code=503 if exc.shutting_down else 429, detail=str(exc)

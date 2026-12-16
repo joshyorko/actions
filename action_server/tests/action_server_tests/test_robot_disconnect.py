@@ -1,11 +1,14 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
-from fastapi import FastAPI
+import pytest
+from fastapi import BackgroundTasks, FastAPI, Request
 
 
-def test_response_send_failure_does_not_abandon_robot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("keyed", [False, True])
+def test_response_send_failure_does_not_abandon_robot(tmp_path, monkeypatch, keyed):
     from actions.server import _api_robots, _artifact_storage
     from actions.server._models import Run, RunStatus, create_db
     from actions.server._runs_state_cache import use_runs_state_ctx
@@ -40,6 +43,8 @@ def test_response_send_failure_does_not_abandon_robot(tmp_path, monkeypatch):
         "client": ("127.0.0.1", 12345),
         "server": ("127.0.0.1", 80),
     }
+    if keyed:
+        scope["headers"].append((b"x-actions-robot-dispatch-id", str(uuid4()).encode()))
     with create_db(tmp_path / "runs.db") as db, use_runs_state_ctx(db) as state:
 
         async def exercise():
@@ -70,5 +75,16 @@ def test_response_send_failure_does_not_abandon_robot(tmp_path, monkeypatch):
             assert len(runs) == 1
             assert runs[0].status not in (RunStatus.NOT_RUN, RunStatus.RUNNING)
             assert runs[0].id not in state._run_id_to_runtime_info
+            if keyed:
+                replay = BackgroundTasks()
+                receipt = await _api_robots.run_robot_task(
+                    _api_robots.RobotRunRequestAPI.model_validate_json(body),
+                    replay,
+                    Request(scope),
+                )
+                assert receipt.run_id == runs[0].id
+                assert receipt.status == "FAILED"
+                assert not replay.tasks
+                assert len(db.all(Run)) == 1
 
         asyncio.run(exercise())
