@@ -8576,3 +8576,21 @@ with fixed trust, bounded refresh, rotation, stale keys and failures.
 A signed subject or email alone does not establish human enrollment.
 The injected JWKS fetcher does not certify HTTPS, redirect handling or
 streaming limits on a real origin.
+
+### Private MCP feasibility boundary
+
+`ExposureView` borrows ordinary catalog callbacks. It is never registered
+by default. The test listener accepts only the exact MCP path, method,
+host and allowed origin. The protocol wrapper does not confer installation
+owner, native app, managed worker or Tasks authority. Deny before metadata
+and body access. Keep the caller separate from headers and recheck at
+Run admission after validation, including under revocation and reload.
+
+Use the same scoped catalog for compact and direct discovery and dispatch.
+Preserve historical builtin reservations and reject changed contracts,
+guessed aliases, stale revisions and newly added capabilities. Exercise
+separate profiles, competing signed subjects and expiry between request
+authentication and dispatch. Check IPv4 and IPv6 listener refusal after stop
+and sample administrative routes. An OS bind conflict does not verify a
+live managed edge. Keep the real ChatGPT and Codex steps in the Gate 0
+authorization draft open.

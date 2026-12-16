@@ -3,6 +3,8 @@ import json
 import logging
 import time
 import typing
+from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, Callable, Dict, Protocol, Tuple
 
@@ -23,6 +25,12 @@ if typing.TYPE_CHECKING:
     from ._models import Action, ActionPackage, Run
 
 log = logging.getLogger(__name__)
+
+# Private listener admission is server-owned. Neither HTTP headers nor an
+# invocation envelope may supply this commit guard.
+_run_admission: ContextVar[Callable[[], typing.ContextManager[None]]] = ContextVar(
+    "run_admission", default=nullcontext
+)
 
 
 # Note: for pydantic models, the following APIs are used:
@@ -293,23 +301,24 @@ class _ActionsRunner:
                 ]
             )
 
-        self._run_id = gen_uuid("run")
-        self._run_status: Optional[int] = None
+        with _run_admission.get()():
+            self._run_id = gen_uuid("run")
+            self._run_status: Optional[int] = None
 
-        self._relative_artifacts_path: str = _create_run_artifacts_dir(
-            action, self._run_id
-        )
+            self._relative_artifacts_path: str = _create_run_artifacts_dir(
+                action, self._run_id
+            )
 
-        # The run is created right away so that new queries related to
-        # this run will be able to find it (for instance, to cancel it
-        # or get the run id from the request id).
-        self._run: Run = _create_run(
-            action,
-            self._run_id,
-            inputs,
-            self._relative_artifacts_path,
-            request_id=self.request_id,
-        )
+            # The run is created right away so that new queries related to
+            # this run will be able to find it (for instance, to cancel it
+            # or get the run id from the request id).
+            self._run: Run = _create_run(
+                action,
+                self._run_id,
+                inputs,
+                self._relative_artifacts_path,
+                request_id=self.request_id,
+            )
 
     def run_in_thread(self) -> Any:
         """

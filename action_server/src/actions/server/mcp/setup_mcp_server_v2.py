@@ -104,9 +104,12 @@ class McpServerSetupHelper:
         task_service: "TaskService | None" = None,
         compact_discovery: bool = False,
     ) -> None:
+        from threading import RLock
+
         from mcp.server import Server
         from mcp.server.transport_security import TransportSecuritySettings
 
+        self._admission_lock = RLock()
         self._init_state()
         self._invoice_canvas = invoice_canvas
         self._canvas_foundry = canvas_foundry
@@ -1063,7 +1066,8 @@ class McpServerSetupHelper:
     def publish_validated_catalog(self, replacement: "McpServerSetupHelper") -> None:
         """Publish the private catalog already validated during preparation."""
         catalog = replacement._catalog
-        self._catalog = catalog
+        with self._admission_lock:
+            self._catalog = catalog
         self._catalog_projection_cache_catalog = None
         self._catalog_projection_cache = None
         self._tools = catalog.tools
