@@ -63,6 +63,9 @@ behavior on Windows.
   Offset pagination can shift while Runs change. Unknown statuses cannot
   drill down through the bounded model. Success rate counts passed and failed Runs. Duration averages exclude
   missing durations. Verify with `test_api_analytics.py` on each backend.
+  In Run History, a measured zero duration is `0 ms`. Missing, negative
+  or nonfinite timing has no displayable duration. Keep the cancelled
+  Robot case in `RunHistoryFilters.test.tsx` distinct from a legacy null.
 - `/api/runs/{run_id}/console` returns a UTF-8 snapshot of the last 256 KiB
   of source bytes with a truncation flag. Refresh to see later output.
   Unstructured text does not establish severity.

@@ -28,7 +28,7 @@ const statusLabel: Record<RunStatus, string> = {
 };
 
 const formatDuration = (run: RunSummary) => {
-  if (!run.run_time) {
+  if (run.run_time == null || !Number.isFinite(run.run_time) || run.run_time < 0) {
     return '—';
   }
   if (run.run_time < 1) {
