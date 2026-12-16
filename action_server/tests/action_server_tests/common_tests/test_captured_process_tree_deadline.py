@@ -1,4 +1,7 @@
+import selectors
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
 
 import psutil
@@ -218,3 +221,84 @@ def test_zero_remaining_budget_cannot_signal_or_wait_longer(monkeypatch):
     assert not result.execution_stopped
     assert not tree.signals
     assert tree.now == 0.0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process identity regression")
+@pytest.mark.parametrize("wrapper_exits_first", [False, True])
+def test_owned_linux_descendant_cleanup_after_capture(wrapper_exits_first):
+    child_code = (
+        "import signal; signal.alarm(15); signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print('ready', flush=True); signal.pause()"
+    )
+    wrapper_code = """
+import subprocess, sys
+detach = False
+child = subprocess.Popen([sys.executable, '-c', sys.argv[1]],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+try:
+    if child.stdout.readline().strip() != b'ready':
+        raise RuntimeError('child did not become ready')
+    print(child.pid, flush=True)
+    detach = sys.stdin.readline().strip() == 'detach'
+finally:
+    if not detach:
+        child.kill()
+        child.wait()
+"""
+    wrapper = subprocess.Popen(
+        [sys.executable, "-c", wrapper_code, child_code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    captured = []
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(wrapper.stdout, selectors.EVENT_READ)
+            assert selector.select(timeout=5), "owned child did not report readiness"
+            child_pid = int(wrapper.stdout.readline())
+        captured = process_module.snapshot_process_descendants(wrapper.pid)
+        assert len(captured) == 1
+        child = captured[0]
+        assert child.pid == child_pid
+        identity = (child.pid, child.create_time())
+        assert child.is_running() and child.status() != psutil.STATUS_ZOMBIE
+
+        if wrapper_exits_first:
+            wrapper.stdin.write(b"detach\n")
+            wrapper.stdin.flush()
+            assert wrapper.wait(timeout=5) == 0
+            assert child.is_running() and (child.pid, child.create_time()) == identity
+
+        start = time.monotonic()
+        deadline = start + 3
+        result = process_module.force_kill_process_tree_until(
+            wrapper, captured, deadline
+        )
+        elapsed = time.monotonic() - start
+        assert elapsed < 5  # Includes scheduler slack beyond the shared 3 s budget.
+        assert result.wrapper_reaped
+        assert result.descendant_snapshot_complete
+        assert result.execution_stopped, result
+        assert not result.live_descendant_pids
+        assert wrapper.poll() is not None
+        assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+        if wrapper_exits_first:
+            assert wrapper.returncode == 0
+    finally:
+        if wrapper.poll() is None:
+            wrapper.stdin.close()
+            try:
+                wrapper.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                wrapper.kill()
+                wrapper.wait(timeout=5)
+        for child in captured:
+            try:
+                if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+                    child.kill()  # Captured psutil handle retains PID/create-time identity.
+            except psutil.NoSuchProcess:
+                pass
+        wrapper.stdin.close()
+        wrapper.stdout.close()
+        wrapper.stderr.close()

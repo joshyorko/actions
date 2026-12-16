@@ -3915,6 +3915,12 @@ recovery does not prove descendant coverage. A controlled retirement whose
 snapshot fails remains pending. Process ownership created after the last
 successful snapshot can still escape observation.
 
+On Linux, run `test_owned_linux_descendant_cleanup_after_capture` with
+both wrapper lifetimes. It records a SIGTERM-resistant child's PID and
+creation time before detaching or terminating the wrapper. The real-clock
+check allows scheduler overhead. Use the controlled-clock cases in the
+same file for the exact remaining wait budget.
+
 The preloaded worker treats JSON-RPC `method: "exit"` as an orderly consumer
 stop. Because command execution is synchronous in that consumer, an active
 Action completes before exit is observed; commands queued after the exit frame
