@@ -316,6 +316,10 @@ whose archive marker differs. Preserve that installation and use a fresh
 private home for an independent candidate. Never delete a shared installation
 to force the comparison to pass. Run `TestRejectStaleReleaseExtraction` and
 repeat the conflicting-home check with the built executable.
+The native Work Items consumer test uses a private `HOME` on POSIX or
+`LOCALAPPDATA` on Windows for wrapper extraction. Changing only
+`DAKOTA_WORKITEMS_RCC_HOME` selects a different RCC cache and leaves
+the wrapper's same-version conflict in place.
 
 A skipped upload can also indicate reuse of an earlier artifact.
 Require first-attempt job history. In completed, non-skipped jobs check the

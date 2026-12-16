@@ -243,6 +243,15 @@ def test_packaged_runtime_executes_work_item_consumer_lifecycle(
     ), f"Run the {runtime_kind} acceptance with its built executable selected explicitly"
     rcc_home = os.environ.get("DAKOTA_WORKITEMS_RCC_HOME")
     assert rcc_home and Path(rcc_home).is_dir(), "Use the task-owned RCC home"
+    # The wrapper uses the OS cache location independently of RCC. A previous
+    # candidate may have the same version and a different embedded archive.
+    if runtime_kind == "go-wrapper":
+        wrapper_home = tmp_path / "wrapper-home"
+        wrapper_home.mkdir(mode=0o700)
+        monkeypatch.setenv(
+            "LOCALAPPDATA" if os.name == "nt" else "HOME", str(wrapper_home)
+        )
+        monkeypatch.setenv("ACTIONS_SKIP_UPDATE_CHECK", "1")
     monkeypatch.setenv("ACTIONS_HOME", rcc_home)
     monkeypatch.setenv("ROBOCORP_HOME", rcc_home)
     monkeypatch.setenv("SEMA4AI_INTEGRATION_TEST_ACTION_SERVER_EXECUTABLE", executable)
