@@ -135,33 +135,7 @@ export const RunHistoryPage = () => {
     document.body.removeChild(link);
   };
 
-  if (!runsQuery.isPending && !runsQuery.error && allRuns.length === 0 && !currentSearch && !day && status === 'all' && !action && !packageName && typeFilter === 'all') {
-    return (
-      <div className="h-full space-y-4 p-6 animate-fadeInUp">
-        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-12 text-center min-h-[400px]">
-          <div className="mb-4 rounded-full bg-primary/10 p-4">
-            <svg className="h-8 w-8 text-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="8" x2="21" y1="6" y2="6" />
-              <line x1="8" x2="21" y1="12" y2="12" />
-              <line x1="8" x2="21" y1="18" y2="18" />
-              <line x1="3" x2="3.01" y1="6" y2="6" />
-              <line x1="3" x2="3.01" y1="12" y2="12" />
-              <line x1="3" x2="3.01" y1="18" y2="18" />
-            </svg>
-          </div>
-          <h2 className="text-lg font-semibold text-foreground">
-            No runs recorded yet
-          </h2>
-          <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-            Trigger an Action or Robot run to populate the history. Use the Actions page to test your automation flows.
-          </p>
-          <Button className="mt-6" onClick={() => navigate('/actions')}>
-            Go to actions
-          </Button>
-        </div>
-      </div>
-    );
-  }
+  const isUnfiltered = !currentSearch && !day && status === 'all' && !action && !packageName && typeFilter === 'all';
 
   return (
     <div className="h-full space-y-6 p-6 animate-fadeInUp">
@@ -235,7 +209,16 @@ export const RunHistoryPage = () => {
         <div className="p-6">
           {runsQuery.isPending && <Loading text="Loading run history…" />}
           {runsQuery.error && <ErrorBanner message={`Unable to load run history: ${runsQuery.error.message}`} />}
-          {!runsQuery.isPending && !runsQuery.error && allRuns.length === 0 && <p role="status" className="mb-4">No runs match these filters.</p>}
+          {!runsQuery.isPending && !runsQuery.error && allRuns.length === 0 && (
+            <div role="status" className="mb-4">
+              {isUnfiltered ? (
+                <>
+                  <p>No runs recorded yet</p>
+                  <Button variant="ghost" onClick={() => navigate('/actions')}>Go to actions</Button>
+                </>
+              ) : <p>No runs match these filters.</p>}
+            </div>
+          )}
           <div className="rounded-md border border-border">
             <Table>
               <TableHeader>

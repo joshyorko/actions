@@ -8633,6 +8633,11 @@ should request the four-field header on entry. Only explicit inspection
 on Logs should request complete inputs and results. Check the metadata,
 console and detail requests independently in Chromium.
 
+An empty Run History still needs its live connection status, filters and
+manual refresh. Use `RunHistoryEmpty.test.tsx` to distinguish an empty
+loaded history from a filtered search with no matches. An offline snapshot
+cannot establish that there are no Runs on the server.
+
 ### Interpreting a full Runtime run
 
 For a non-snapshot import check, run the datadir, external and escaping-link
