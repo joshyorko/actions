@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from action_server_tests import test_invoice_review as fixture_source
 from action_server_tests.test_managed_work_items_sql_service import _queue
 
 from actions.server._models import Run
@@ -24,7 +25,10 @@ from actions.server.managed_work_items.contracts import (
 from actions.server.managed_work_items.sql_service import SQLManagedWorkItemsService
 from actions.server.run_outputs.models import RunAttempt
 
-pytest_plugins = ["action_server_tests.test_invoice_review"]
+pytest_plugins = ["action_server_tests.foundry_fixtures"]
+provider = fixture_source.provider
+postgresql_database = fixture_source.postgresql_database
+reviewed = fixture_source.reviewed
 
 
 @pytest.mark.parametrize("reviewed", ["sqlite"], indirect=True)

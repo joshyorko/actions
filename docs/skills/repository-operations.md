@@ -8625,3 +8625,8 @@ qualification. The wrapper must not inherit a prior same-version extraction.
 Assert the loaded row count before and after reconnect, response size, the
 summary WebSocket and explicit detail retrieval. An offset page count is
 not a snapshot of the total.
+
+When reusing fixtures from other test modules, bind the fixture objects
+directly and keep only the shared fixture module in `pytest_plugins`.
+Collect the original and dependent modules together with xdist. Selecting
+a single file can hide collection-order errors.

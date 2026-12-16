@@ -4,6 +4,7 @@ import time
 from hashlib import sha256
 from uuid import uuid4
 
+from action_server_tests import test_generated_knowledge as fixture_source
 from action_server_tests.test_generated_knowledge import admit_search, publish_generated
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,12 +18,11 @@ from actions.server.run_outputs.service import _one
 from actions.server.run_outputs.transport import install_run_output_transport
 from actions.server.run_outputs.types import output_id_from_handle
 
-pytest_plugins = [
-    "action_server_tests.test_local_authorization",
-    "action_server_tests.test_local_provider_setup",
-    "action_server_tests.test_local_knowledge_setup",
-    "action_server_tests.test_generated_knowledge",
-]
+pytest_plugins = ["action_server_tests.foundry_fixtures"]
+provider = fixture_source.provider
+knowledge = fixture_source.knowledge
+local = fixture_source.local
+generated_knowledge = fixture_source.generated_knowledge
 
 OWNER = {"Authorization": "Bearer u12-synthetic-owner"}
 
