@@ -12,6 +12,9 @@ from starlette.responses import FileResponse
 
 from actions.server._models import Run, RunDetailModel, RunListItemModel
 
+from ._artifact_response import ArtifactFileResponse
+from ._artifact_storage import ArtifactStorageError, open_artifact
+
 log = logging.getLogger(__name__)
 run_api_router = APIRouter(prefix="/api/runs")
 
@@ -316,7 +319,7 @@ def get_run_log_html(run_id: str = fastapi.Path(title="ID for run")):
         raise HTTPException(
             status_code=404, detail="log.html not available for requested run."
         )
-    return FileResponse(log_html)
+    return ArtifactFileResponse(log_html)
 
 
 def _write_index_updating_sample(stream, contents, robolog_files):
@@ -359,7 +362,7 @@ def _write_updating_sample(stream, contents, start_index, end_index, robolog_fil
             # We are reading contents that may change, so, it's not impossible that the
             # file was there but now it's gone (if there is too much logging and it starts
             # rotating the files).
-            with open(f, "rb") as fsrc:
+            with open_artifact(f) as fsrc:
                 while True:
                     try:
                         chunk = fsrc.read(1024 * 8)
@@ -489,20 +492,20 @@ def get_run_console(run_id: str = fastapi.Path(title="ID for run")):
     """Return a bounded tail snapshot of the Runtime console artifact."""
     from fastapi import HTTPException
 
-    from ._artifact_storage import ArtifactStorageNotFoundError, get_artifact_storage
+    from ._artifact_storage import get_artifact_storage
 
     run = get_run_by_id(run_id)
     try:
         path = get_artifact_storage().read_path(
             run.relative_artifacts_dir, "__action_server_output.txt"
         )
-        with path.open("rb") as stream:
+        with open_artifact(path) as stream:
             stream.seek(0, os.SEEK_END)
             size = stream.tell()
             limit = 256 * 1024
             stream.seek(max(0, size - limit))
             content = stream.read(limit)
-    except (ArtifactStorageNotFoundError, FileNotFoundError):
+    except (ArtifactStorageError, FileNotFoundError):
         raise HTTPException(
             status_code=404, detail="Console output unavailable"
         ) from None
@@ -534,7 +537,7 @@ def get_run_artifact_binary(
             status_code=404, detail="Artifact unavailable"
         ) from None
     media_type = mimetypes.guess_type(artifact_name)[0] or "application/octet-stream"
-    return FileResponse(
+    return ArtifactFileResponse(
         path,
         media_type=media_type,
         filename=path.name,

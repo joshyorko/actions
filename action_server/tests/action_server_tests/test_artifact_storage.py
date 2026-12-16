@@ -36,6 +36,20 @@ def test_static_artifacts_preserve_file_and_range_responses(tmp_path):
     assert response.status_code == 206
     assert response.content == b"2345"
     assert response.headers["content-range"] == "bytes 2-5/10"
+    path = "/artifacts/run-a/payload.bin"
+    etag = response.headers["etag"]
+    assert client.get(path, headers={"If-None-Match": etag}).status_code == 304
+    assert client.get(path, headers={"If-Modified-Since": response.headers["last-modified"]}).status_code == 304
+    assert client.get(path, headers={"Range": "bytes=2-5", "If-Range": etag}).content == b"2345"
+    assert client.get(path, headers={"Range": "bytes=2-5", "If-Range": '"stale"'}).content == b"0123456789"
+    assert client.get(path, headers={"Range": "bytes=100-"}).status_code == 416
+    assert client.get(path, headers={"Range": "invalid"}).status_code == 400
+    multipart = client.get(path, headers={"Range": "bytes=0-1,8-9"})
+    assert multipart.status_code == 206
+    assert multipart.headers["content-type"].startswith("multipart/byteranges;")
+    assert b"01" in multipart.content and b"89" in multipart.content
+    assert len(multipart.content) == int(multipart.headers["content-length"])
+    assert not client.head(path).content
 
 
 def test_configured_static_artifacts_require_auth_and_are_run_scoped(tmp_path):
@@ -390,6 +404,90 @@ def test_storage_normalizes_equivalent_root_spelling_without_following_links(tmp
     )
     assert storage.root == root.resolve()
     assert storage.create_run_artifacts_dir("run-a") == root.resolve() / "run-a"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux descriptor handoff")
+@pytest.mark.parametrize("ranges", [False, True])
+@pytest.mark.parametrize("route", ["static", "binary"])
+def test_download_keeps_the_selected_file_across_replacement(
+    tmp_path, monkeypatch, ranges, route
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from actions.server import _api_run, _artifact_storage
+
+    storage = create_artifact_storage("local", tmp_path)
+    directory = storage.create_run_artifacts_dir("run-a")
+    selected = directory / "data.bin"
+    selected.write_bytes(b"selected")
+    replacement = directory / "replacement.bin"
+    replacement.write_bytes(b"replaced")
+    monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
+    monkeypatch.setattr(
+        _api_run,
+        "get_run_by_id",
+        lambda _: SimpleNamespace(relative_artifacts_dir="run-a"),
+    )
+    bodies = []
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == (206 if ranges else 200)
+            replacement.replace(selected)
+        else:
+            bodies.append(message["body"])
+
+    async def receive():
+        return {"type": "http.request"}
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "headers": [(b"range", b"bytes=0-2")] if ranges else [],
+    }
+    if route == "static":
+        from actions.server._server import _ArtifactStaticFiles
+
+        static = _ArtifactStaticFiles(directory=directory)
+        response = asyncio.run(static.get_response("data.bin", scope))
+    else:
+        response = _api_run.get_run_artifact_binary("run-a", "data.bin")
+    scope["extensions"] = {"http.response.pathsend": {}}
+    asyncio.run(response(scope, receive, send))
+    assert b"".join(bodies) == (b"sel" if ranges else b"selected")
+
+
+def test_static_metadata_rechecked_before_conditional_response(tmp_path):
+    import asyncio
+
+    from actions.server._server import _ArtifactStaticFiles
+
+    file = tmp_path / "output.txt"
+    file.write_bytes(b"first")
+    static = _ArtifactStaticFiles(directory=tmp_path)
+    old = _static_client(tmp_path).get("/artifacts/output.txt")
+    assert old.status_code == 200
+    scope = {
+        "type": "http", "method": "GET",
+        "headers": [(b"if-none-match", old.headers["etag"].encode())],
+    }
+    response = asyncio.run(static.get_response("output.txt", scope))
+    file.write_bytes(b"second")
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    async def receive():
+        return {"type": "http.request"}
+
+    asyncio.run(response(scope, receive, send))
+    assert messages[0]["status"] == 200
+    headers = dict(messages[0]["headers"])
+    assert headers[b"content-length"] == b"6"
+    assert headers[b"etag"] != old.headers["etag"].encode()
+    assert b"".join(m["body"] for m in messages[1:]) == b"second"
 
 
 def test_storage_rejects_symlink_in_root_ancestor(tmp_path):

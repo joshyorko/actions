@@ -176,6 +176,21 @@ class _ConfiguredAPIKeyMiddleware:
 
 
 class _ArtifactStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        from starlette.responses import FileResponse
+
+        from ._artifact_response import ArtifactFileResponse
+
+        response = await super().get_response(path, scope)
+        if isinstance(response, FileResponse):
+            return ArtifactFileResponse(
+                response.path,
+                status_code=response.status_code,
+                headers=response.headers,
+                stat_result=response.stat_result,
+            )
+        return response
+
     def get_path(self, scope) -> str:
         from starlette._utils import get_route_path
         from starlette.exceptions import HTTPException

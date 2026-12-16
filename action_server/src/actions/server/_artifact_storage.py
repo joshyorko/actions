@@ -6,9 +6,9 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 
 class ArtifactStorageError(Exception):
@@ -87,6 +87,45 @@ def _is_link_or_reparse_point(path: Path) -> bool:
         getattr(info, "st_file_attributes", 0)
         & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     )
+
+
+@contextmanager
+def open_artifact(path: Path) -> Iterator[BinaryIO]:
+    """Open a previously scoped artifact without following a substituted link."""
+    if not path.is_absolute() or ".." in path.parts:
+        raise ArtifactStorageConfigurationError("Invalid artifact path")
+    with ExitStack() as handles:
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            if os.name == "posix":
+                flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+                directory = os.open(path.anchor, flags | os.O_DIRECTORY)
+                handles.callback(os.close, directory)
+                for part in path.parts[1:-1]:
+                    directory = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+                    handles.callback(os.close, directory)
+                fd = os.open(path.name, flags, dir_fd=directory)
+            else:
+                if any(_is_link_or_reparse_point(p) for p in (path, *path.parents)):
+                    raise ArtifactStorageConfigurationError("Linked artifact")
+                fd = os.open(path, flags)
+            stream = handles.enter_context(os.fdopen(fd, "rb"))
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or not os.path.samestat(info, path.lstat())
+                or (
+                    os.name != "posix"
+                    and any(_is_link_or_reparse_point(p) for p in (path, *path.parents))
+                )
+            ):
+                raise ArtifactStorageConfigurationError("Unsafe artifact")
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise ArtifactStorageNotFoundError("Artifact unavailable") from None
+            raise
+        yield stream
 
 
 @contextmanager
@@ -245,10 +284,15 @@ class FilesystemArtifactStorage:
         return self._file(relative_artifacts_dir, name)
 
     def read_text(self, relative_artifacts_dir: str, name: str) -> str:
-        return self._file(relative_artifacts_dir, name).read_text("utf-8", "replace")
+        import io
+
+        with open_artifact(self._file(relative_artifacts_dir, name)) as stream:
+            with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as reader:
+                return reader.read()
 
     def read_bytes(self, relative_artifacts_dir: str, name: str) -> bytes:
-        return self._file(relative_artifacts_dir, name).read_bytes()
+        with open_artifact(self._file(relative_artifacts_dir, name)) as stream:
+            return stream.read()
 
     def _write(self, relative_artifacts_dir: str, name: str, content: bytes) -> None:
         run_dir = self.run_artifacts_dir(relative_artifacts_dir)
