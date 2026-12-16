@@ -24,6 +24,12 @@ ZIP commits a completed archive by replacement. Check that a source change
 during open leaves the previous archive intact. Recheck Windows reparse
 behavior on Windows.
 
+For Windows snapshot qualification, include an equivalent spelling of the
+datadir in addition to a deep working directory. Keep the same generation
+identity across path spellings. When checking an actual worker PID from a
+Windows virtual environment, distinguish a Python launcher from its one
+interpreter child before sending the task.
+
 ## Runtime failure and recovery controls
 
 - Reject invalid legacy Action input before creating a Run or artifact directory.

@@ -71,6 +71,17 @@ def test_exposure_credentials_do_not_reach_real_action_worker(
         ):
             pool = get_actions_process_pool()
             handle = next(iter(next(iter(pool._idle_processes.values()))))
+            worker_pid = handle._process.pid
+            if sys.platform == "win32":
+                # A Windows venv interpreter can be a launcher with one
+                # long-lived Python child. Capture it before dispatch.
+                import psutil
+
+                children = psutil.Process(worker_pid).children()
+                if children:
+                    (child,) = children
+                    assert child.name().lower() == "python.exe"
+                    worker_pid = child.pid
             sent = []
             original_write = handle._writer.write
 
@@ -119,7 +130,7 @@ def test_exposure_credentials_do_not_reach_real_action_worker(
             assert not result.get("isError", False)
             worker_result = result["structuredContent"]
             assert worker_result == {
-                "pid": handle._process.pid,
+                "pid": worker_pid,
                 "headers": {},
                 "cookies": {},
                 "env_canary": False,

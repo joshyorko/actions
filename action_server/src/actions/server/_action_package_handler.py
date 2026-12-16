@@ -158,7 +158,9 @@ class ActionPackageHandler:
         )
 
         source_root = self._import_path.resolve(strict=True)
-        source_store = self._datadir / ".rcc-runtime-sources"
+        # Windows temporary paths may use a short alias. Compare members
+        # against the same spelling returned by Path.resolve().
+        source_store = self._datadir.resolve() / ".rcc-runtime-sources"
         package_key = hashlib.sha256(
             self._action_package_name.encode("utf-8")
         ).hexdigest()
