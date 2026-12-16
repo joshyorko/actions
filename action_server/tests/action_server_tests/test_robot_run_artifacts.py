@@ -191,6 +191,8 @@ def test_completed_robot_artifacts_are_retrievable_after_restart(
         result = client.get(url, params={"artifact_name": name}, headers=headers)
         assert result.status_code == 200
         assert result.content == payload
+        assert result.headers["content-disposition"] == f'attachment; filename="{name}"'
+        assert result.headers["x-content-type-options"] == "nosniff"
         ranged = client.get(
             url,
             params={"artifact_name": name},
@@ -198,4 +200,10 @@ def test_completed_robot_artifacts_are_retrievable_after_restart(
         )
         assert ranged.status_code == 206
         assert ranged.content == payload[:4]
+        for unavailable in ("missing.txt", "../other/report.json"):
+            missing = client.get(
+                url, params={"artifact_name": unavailable}, headers=headers
+            )
+            assert missing.status_code == 404
+            assert unavailable not in missing.text
         assert get_artifact_storage().run_storage_key(run_id) == key

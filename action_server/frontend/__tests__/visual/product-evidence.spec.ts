@@ -326,7 +326,10 @@ test("rejects drifted Runtime and legacy client requests", async ({
     await request.get("/api/runs?unexpected=1"),
     await request.post("/api/actionPackages"),
     await request.get("/api/runs/run-passed/artifacts/text-content"),
-    await request.get("/api/runs/run-passed/artifacts/result.json?download=1"),
+    await request.get("/api/runs/run-passed/artifacts/result.json"),
+    await request.get("/api/runs/run-unknown/artifacts/binary-content?artifact_name=result.json"),
+    await request.get("/api/runs/run-passed/artifacts/binary-content?artifact_name=missing"),
+    await request.get("/api/runs/run-passed/artifacts/binary-content?artifact_name=result.json&download=1"),
   ]) {
     expect(response.status()).toBe(404);
     expect((await response.json()).detail).toContain(
@@ -532,19 +535,27 @@ test("captures loaded desktop and mobile product routes", async ({
     height: 844,
   });
   const artifactLink = page.getByRole("link", { name: "Download" }).first();
-  await expect(artifactLink).toHaveAttribute(
-    "href",
-    "/api/runs/run-passed/artifacts/result.json",
-  );
+  const url = "/api/runs/run-passed/artifacts/binary-content?artifact_name=result.json";
+  await expect(artifactLink).toHaveAttribute("href", url);
   const [download, response] = await Promise.all([
     page.waitForEvent("download"),
-    request.get("/api/runs/run-passed/artifacts/result.json"),
+    request.get(url),
     artifactLink.click({ noWaitAfter: true }),
   ]);
   expect(download.suggestedFilename()).toBe("result.json");
   expect(response.status()).toBe(200);
-  expect(response.headers()["content-type"]).toBe("application/octet-stream");
-  expect((await response.body()).toString()).toBe('{"result":5}\n');
+  expect(response.headers()["content-type"]).toBe("application/json");
+  expect(await response.json()).toEqual({ result: 5 });
+  const nested = page.getByRole("link", { name: "Download nested/trace.txt" });
+  await expect(nested).toHaveAttribute(
+    "href",
+    "/api/runs/run-passed/artifacts/binary-content?artifact_name=nested%2Ftrace.txt",
+  );
+  const [trace] = await Promise.all([
+    page.waitForEvent("download"),
+    nested.click({ noWaitAfter: true }),
+  ]);
+  expect(trace.suggestedFilename()).toBe("trace.txt");
 });
 
 test("captures empty and API error product states", async ({

@@ -518,15 +518,25 @@ def get_run_artifact_binary(
 ):
     import mimetypes
 
-    from ._artifact_storage import ArtifactStorageNotFoundError, get_artifact_storage
+    from ._artifact_storage import (
+        ArtifactStorageConfigurationError,
+        ArtifactStorageNotFoundError,
+        get_artifact_storage,
+    )
 
     run = get_run_by_id(run_id)
     try:
         path = get_artifact_storage().read_path(
             run.relative_artifacts_dir, artifact_name
         )
-    except ArtifactStorageNotFoundError:
-        log.critical("Unable to get missing artifact: %s", artifact_name)
-        return None
+    except (ArtifactStorageNotFoundError, ArtifactStorageConfigurationError):
+        raise fastapi.HTTPException(
+            status_code=404, detail="Artifact unavailable"
+        ) from None
     media_type = mimetypes.guess_type(artifact_name)[0] or "application/octet-stream"
-    return FileResponse(path, media_type=media_type)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=path.name,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )

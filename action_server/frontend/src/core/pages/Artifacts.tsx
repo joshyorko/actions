@@ -221,9 +221,8 @@ const RunArtifacts = ({ runId }: { runId: string | undefined }) => {
                         )}
                         <Button asChild size="sm" variant="ghost">
                           <a
-                            href={`${baseUrl}/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifact.name)}`}
-                            target="_blank"
-                            rel="noreferrer"
+                            href={`${baseUrl}/api/runs/${encodeURIComponent(runId)}/artifacts/binary-content?artifact_name=${encodeURIComponent(artifact.name)}`}
+                            download={artifact.name.split("/").pop()}
                             aria-label={`Download ${artifact.name}`}
                           >
                             Download

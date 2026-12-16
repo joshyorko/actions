@@ -38,7 +38,7 @@ it('ignores late responses from a prior Run and an older refresh', async () => {
   expect(await screen.findByText('new-b.txt')).toBeInTheDocument();
   pending[2].set(item('stale-b.txt'));
   expect(screen.queryByText('stale-b.txt')).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Download new-b.txt' })).toHaveAttribute('href', '/api/runs/run-b/artifacts/new-b.txt');
+  expect(screen.getByRole('link', { name: 'Download new-b.txt' })).toHaveAttribute('href', '/api/runs/run-b/artifacts/binary-content?artifact_name=new-b.txt');
 });
 
 it('hides removed preview, exposes errors and retries only the bounded console', async () => {
@@ -67,6 +67,8 @@ it('encodes Run and filename segments for inventory and download', async () => {
   mount('/artifacts/run%20one');
   await waitFor(() => expect(pending).toHaveLength(1));
   expect(pending[0].id).toBe('run%20one');
-  pending[0].set(item('a #?.txt'));
-  expect(await screen.findByRole('link', { name: 'Download a #?.txt' })).toHaveAttribute('href', '/api/runs/run%20one/artifacts/a%20%23%3F.txt');
+  pending[0].set(item('nested/a #?&+.txt'));
+  const link = await screen.findByRole('link', { name: 'Download nested/a #?&+.txt' });
+  expect(link).toHaveAttribute('href', '/api/runs/run%20one/artifacts/binary-content?artifact_name=nested%2Fa%20%23%3F%26%2B.txt');
+  expect(link).toHaveAttribute('download', 'a #?&+.txt');
 });

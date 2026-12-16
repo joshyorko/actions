@@ -90,7 +90,13 @@ behavior on Windows.
   retry, and selection reset with `frontend/__tests__/Logs.test.tsx`.
   Include the console GET in the configured-key guard inventory. Check both
   startup modes and exercise denial before reading the body or Run state.
-
+- Download a listed Run artifact with
+  `/api/runs/{run_id}/artifacts/binary-content?artifact_name=…`. Encode the
+  entire relative name as one query value, including any directory separators.
+  A path suffix containing the filename does not select an artifact. Check a
+  nested download in the browser, plus the attachment filename, unchanged
+  bytes, byte ranges, missing file and wrong-key responses against Runtime.
+  Keep the console preview on the bounded endpoint.
 
 - Robot discovery can omit malformed packages and report an empty environment
   hash. A listed task does not establish execution readiness. A missing match

@@ -413,12 +413,18 @@ const dispatchRequest = (req, res) => {
     return send(res, 200, state === "empty" ? {} : artifactText);
   if (
     req.method === "GET" &&
-    /^\/api\/runs\/[^/]+\/artifacts\/(result\.json|nested%2Ftrace\.txt)$/.test(
-      url.pathname,
-    ) &&
-    !url.search
-  )
-    return send(res, 200, '{"result":5}\n', "application/octet-stream");
+    knownRunIds.has(runId) &&
+    url.pathname === `/api/runs/${runId}/artifacts/binary-content` &&
+    url.searchParams.size === 1 &&
+    state !== "empty" &&
+    artifactList.some(({ name }) => name === url.searchParams.get("artifact_name"))
+  ) {
+    const name = url.searchParams.get("artifact_name").split("/").pop();
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (name === "result.json") return send(res, 200, { result: 5 });
+    return send(res, 200, "Synthetic trace\n", "text/plain");
+  }
   if (
     req.method === "GET" &&
     /^\/api\/runs\/[^/]+\/log\.html$/.test(url.pathname) &&
