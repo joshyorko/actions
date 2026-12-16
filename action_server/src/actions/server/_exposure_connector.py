@@ -19,8 +19,6 @@ import subprocess
 import sys
 import time
 
-if sys.platform == "linux":
-    import fcntl
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -43,6 +41,8 @@ class ConnectorError(RuntimeError):
 
 
 def _open_owned(path: Path, *, private: bool, maximum: int) -> int:
+    if sys.platform != "linux":
+        raise ConnectorError("Checked connector requires Linux sealed descriptors")
     if not path.is_absolute() or ".." in path.parts or len(path.parts) < 2:
         raise ConnectorError("Invalid connector file path")
     directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -88,6 +88,10 @@ def _open_owned(path: Path, *, private: bool, maximum: int) -> int:
 def _sealed_snapshot(
     source: int, *, maximum: int, name: str, executable: bool
 ) -> tuple[int, str]:
+    if sys.platform != "linux":
+        raise ConnectorError("Checked connector requires Linux sealed descriptors")
+    import fcntl
+
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         create = libc.memfd_create
@@ -128,6 +132,8 @@ def _sealed_snapshot(
 
 
 def _validate_elf(descriptor: int, architecture: str) -> None:
+    if sys.platform != "linux":
+        raise ConnectorError("Checked connector requires Linux sealed descriptors")
     header = os.pread(descriptor, 20, 0)
     expected = {"x64": 62, "arm64": 183}[architecture]
     if (
@@ -193,6 +199,14 @@ def _version(descriptor: int) -> str:
 
 class CheckedCloudflareConnector(BaseTunnelProvider):
     """Use a pinned Linux executable and private token file, without inheritance."""
+
+    _binary_path: Path
+    _token_path: Path
+    _sha256: str
+    _version: str
+    _architecture: str
+    _public_url: str
+    _reader: CloudflareProvider
 
     def __init__(
         self,

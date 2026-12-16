@@ -8769,6 +8769,12 @@ admission.
 
 ### Exposure lifecycle feasibility controls
 
+For platform-specific filesystem helpers, run the locked Runtime type
+checker with both the native platform and `--platform win32`. Use
+`--namespace-packages --explicit-package-bases --follow-imports=silent src tests`
+from `action_server/`. Keep Linux-only imports and OS operations inside
+their platform guards and preserve the unsupported-platform refusal.
+
 `ExposureSession` is an internal, injected control-plane seam. There is no
 remote management transport or new operator CLI. It uses the existing
 `TunnelManager`. Run `test_exposure_reconcile.py` with temporary private

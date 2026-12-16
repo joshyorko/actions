@@ -97,7 +97,7 @@ def open_artifact(path: Path) -> Iterator[BinaryIO]:
     with ExitStack() as handles:
         try:
             flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-            if os.name == "posix":
+            if sys.platform != "win32" and os.name == "posix":
                 flags |= os.O_NOFOLLOW | os.O_NONBLOCK
                 directory = os.open(path.anchor, flags | os.O_DIRECTORY)
                 handles.callback(os.close, directory)
