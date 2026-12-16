@@ -473,8 +473,10 @@ const dispatchRequest = (req, res) => {
     if (url.pathname === "/api/analytics/summary" && !url.search) {
       const stats = metrics(rows);
       const completed = stats.passed + stats.failed;
+      const status_counts = { not_run: 0, running: 0, passed: 0, failed: 0, cancelled: 0, other: 0 };
+      for (const run of rows) status_counts[statuses[run.status] ?? "other"]++;
       return metricsResponse({
-        total_runs: rows.length, completed_runs: completed,
+        total_runs: rows.length, completed_runs: completed, status_counts,
         success_rate: completed ? Number((100 * stats.passed / completed).toFixed(1)) : 0,
         avg_duration_ms: stats.avg_duration_ms, duration_samples: stats.duration_samples,
         runs_today: rows.filter(run => run.start_time.slice(0, 10) === fixtureToday).length,

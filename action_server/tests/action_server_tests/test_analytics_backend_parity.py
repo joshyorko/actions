@@ -167,6 +167,15 @@ def test_analytics_and_history_match_utc_contract(
         summary.runs_today,
     ) == (12, 6, 50.0, 4300.0, 5, 8)
 
+    assert vars(summary.status_counts) == {
+        "not_run": 2,
+        "running": 2,
+        "passed": 3,
+        "failed": 3,
+        "cancelled": 1,
+        "other": 1,
+    }
+
     days = get_runs_by_day(days=2)
     assert [
         (

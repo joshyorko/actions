@@ -95,6 +95,8 @@ components:
         runs_today:
           title: Runs Today
           type: integer
+        status_counts:
+          $ref: '#/components/schemas/StatusCounts'
         success_rate:
           title: Success Rate
           type: number
@@ -1560,6 +1562,35 @@ components:
       required:
       - data
       title: SetSecretData
+      type: object
+    StatusCounts:
+      description: All-time counts for the same unpinned Run scope as the summary.
+      properties:
+        cancelled:
+          default: 0
+          title: Cancelled
+          type: integer
+        failed:
+          default: 0
+          title: Failed
+          type: integer
+        not_run:
+          default: 0
+          title: Not Run
+          type: integer
+        other:
+          default: 0
+          title: Other
+          type: integer
+        passed:
+          default: 0
+          title: Passed
+          type: integer
+        running:
+          default: 0
+          title: Running
+          type: integer
+      title: StatusCounts
       type: object
     StatusResponseModel:
       properties:

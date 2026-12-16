@@ -673,6 +673,12 @@ test("preserves available Overview triage when one data source fails", async ({ 
   await expect(page.getByText("Available action packages")).toBeVisible();
   await expect(page.getByText("No runs in the loaded history")).toHaveCount(0);
   await expect(failure).toHaveCount(0);
+  const counts = page.getByRole("group", { name: "All-time Run status" });
+  const failed = counts.getByRole("link", { name: /^Failed [1-9]/ });
+  await expect(failed).toHaveAttribute("href", "/runs?status=failed");
+  await page.unroute("**/api/runs/summary?*");
+  await failed.click();
+  await expect(page).toHaveURL(`${runtimeOrigin}/runs?status=failed`);
 });
 
 test("separates scheduled times, recorded attempts and keyboard intervention", async ({ page }) => {

@@ -8,7 +8,7 @@ Provides aggregated run statistics including:
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, List
 
@@ -22,6 +22,18 @@ analytics_api_router = APIRouter(prefix="/api/analytics")
 
 
 @dataclass
+class StatusCounts:
+    """All-time counts for the same unpinned Run scope as the summary."""
+
+    not_run: int = 0
+    running: int = 0
+    passed: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    other: int = 0
+
+
+@dataclass
 class AnalyticsSummary:
     """Summary statistics for all runs."""
 
@@ -31,6 +43,7 @@ class AnalyticsSummary:
     runs_today: int
     completed_runs: int = 0
     duration_samples: int = 0
+    status_counts: StatusCounts = field(default_factory=StatusCounts)
 
 
 @dataclass
@@ -79,6 +92,10 @@ def _calculate_summary_metrics(row: tuple) -> AnalyticsSummary:
         avg_duration,
         runs_today,
         duration_samples,
+        not_run,
+        running,
+        cancelled,
+        other,
     ) = row
 
     # Calculate success rate from completed runs only
@@ -100,6 +117,14 @@ def _calculate_summary_metrics(row: tuple) -> AnalyticsSummary:
         runs_today=runs_today or 0,
         completed_runs=completed_runs,
         duration_samples=duration_samples,
+        status_counts=StatusCounts(
+            not_run=not_run or 0,
+            running=running or 0,
+            passed=passed_runs,
+            failed=failed_runs,
+            cancelled=cancelled or 0,
+            other=other or 0,
+        ),
     )
 
 
@@ -142,7 +167,11 @@ def get_analytics_summary() -> AnalyticsSummary:
                         THEN 1
                         ELSE 0
                     END) as runs_today,
-                    COUNT(CASE WHEN run_time IS NOT NULL AND status IN (?, ?) THEN 1 END) as duration_samples
+                    COUNT(CASE WHEN run_time IS NOT NULL AND status IN (?, ?) THEN 1 END) as duration_samples,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as not_run,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as running,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as cancelled,
+                    SUM(CASE WHEN status IS NULL OR status NOT IN (0, 1, 2, 3, 4) THEN 1 ELSE 0 END) as other
                 FROM run
                 WHERE NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)
                 """.format(date_expression=date_expression),
@@ -154,6 +183,9 @@ def get_analytics_summary() -> AnalyticsSummary:
                     datetime.now(timezone.utc).date().isoformat(),
                     RunStatus.PASSED,
                     RunStatus.FAILED,
+                    RunStatus.NOT_RUN,
+                    RunStatus.RUNNING,
+                    RunStatus.CANCELLED,
                 ],
             )
 

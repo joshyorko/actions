@@ -334,3 +334,85 @@ def test_runs_by_action_dataclass():
     assert run.passed == 90
     assert run.failed == 10
     assert run.avg_duration_ms == 250.5
+
+
+def test_summary_status_counts_cover_unpinned_runs_and_unknowns(populated_db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from actions.server._api_analytics import analytics_api_router
+    from actions.server.run_outputs.models import RunAdmission, RunPin, Workspace
+
+    with populated_db.transaction():
+        for i, status in enumerate(
+            (
+                RunStatus.NOT_RUN,
+                RunStatus.RUNNING,
+                RunStatus.CANCELLED,
+                RunStatus.RUNNING,
+            ),
+            10,
+        ):
+            populated_db.insert(
+                _create_test_run(
+                    f"extra-{i}", "action-001", status, "2020-01-01T00:00:00Z", 1, i
+                )
+            )
+        populated_db.insert(Workspace("ws", "active", 0))
+        populated_db.insert(RunAdmission("admission", "ws", "deployment", "{}"))
+        populated_db.insert(
+            RunPin(
+                "pin",
+                "extra-13",
+                "ws",
+                "admission",
+                "actor",
+                "fingerprint",
+                "idem",
+                "key",
+                "attempt",
+                1,
+                0,
+                0,
+                "",
+                "0",
+            )
+        )
+        with populated_db.cursor() as cursor:
+            populated_db.execute_query(
+                cursor, "UPDATE run SET status = ? WHERE id = ?", [99, "extra-12"]
+            )
+    app = FastAPI()
+    app.include_router(analytics_api_router)
+    response = TestClient(app).get("/api/analytics/summary")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total_runs"] == 7
+    assert body["status_counts"] == {
+        "not_run": 1,
+        "running": 1,
+        "passed": 3,
+        "failed": 1,
+        "cancelled": 0,
+        "other": 1,
+    }
+    assert sum(body["status_counts"].values()) == body["total_runs"]
+
+
+def test_summary_status_counts_empty(temp_db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from actions.server._api_analytics import analytics_api_router
+
+    app = FastAPI()
+    app.include_router(analytics_api_router)
+    body = TestClient(app).get("/api/analytics/summary").json()
+    assert body["status_counts"] == {
+        "not_run": 0,
+        "running": 0,
+        "passed": 0,
+        "failed": 0,
+        "cancelled": 0,
+        "other": 0,
+    }

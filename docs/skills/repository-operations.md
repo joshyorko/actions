@@ -73,6 +73,13 @@ interpreter child before sending the task.
   failure and cancellation. The SDK caller's round-trip time is a separate
   measurement. Use a real waiting task and probe unrelated HTTP traffic
   during execution for responsiveness evidence.
+- Overview refreshes its loaded history and all-time Analytics summary
+  independently. Both exclude pinned Runs. All-time status totals must add
+  up to the summary count before showing drilldowns. Keep unrecognized
+  states in the total without inventing a filter. Older responses can omit
+  the breakdown. The Run status “Not run” does not measure pending approvals.
+  Exercise both SQL backends in `test_analytics_backend_parity.py` and
+  the independent failure and recovery paths in `OverviewActivity.test.tsx`.
 - Analytics daily buckets include today and zero-fill 1–366 UTC calendar
   dates. Apply search and UTC day/status filters before the page limit.
   Share the dashboard's daily view with `/analytics?days=7&status=failed`.

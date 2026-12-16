@@ -1,5 +1,7 @@
 import { Link } from "react-router-dom";
 import { useActionServerContext } from "@/shared/context/actionServerContext";
+import { useAnalyticsSummary } from "@/queries/analytics";
+import { RuntimeApiError } from "@/shared/runtime-api";
 import { RunStatus } from "@/shared/types";
 
 const statusLabels: Record<RunStatus, string> = {
@@ -10,9 +12,40 @@ const statusLabels: Record<RunStatus, string> = {
   [RunStatus.CANCELLED]: "Cancelled",
 };
 
+const allTimeStatuses = [
+  ["Running", "running"],
+  ["Failed", "failed"],
+  ["Not run", "not_run"],
+  ["Passed", "passed"],
+  ["Cancelled", "cancelled"],
+] as const;
+const allTimeKeys = [...allTimeStatuses.map(([, key]) => key), "other"] as const;
+
 export const OverviewPage = () => {
   const { loadedActions, loadedRuns, loadedServerConfig } =
     useActionServerContext();
+  const totalQuery = useAnalyticsSummary();
+  const statusCounts = totalQuery.data?.status_counts;
+  const hasStatusCounts =
+    statusCounts &&
+    allTimeKeys.every(
+      (key) =>
+        Number.isSafeInteger(statusCounts[key]) && statusCounts[key] >= 0,
+    ) &&
+    allTimeKeys.reduce((sum, key) => sum + statusCounts[key], 0) ===
+      totalQuery.data?.total_runs;
+  const totalIssue = totalQuery.error
+    ? sourceError(
+        "Total Runs",
+        totalQuery.error instanceof RuntimeApiError
+          ? totalQuery.error.status
+          : undefined,
+      )
+    : null;
+  const totalUpdate =
+    !totalIssue && totalQuery.dataUpdatedAt
+      ? new Date(totalQuery.dataUpdatedAt)
+      : null;
   const unavailable = Boolean(loadedServerConfig.errorMessage);
   const runIssue =
     loadedRuns.errorMessage !== undefined
@@ -123,10 +156,83 @@ export const OverviewPage = () => {
               </p>
             </section>
           )}
+          <section aria-labelledby="total-runs-heading">
+            <h2 id="total-runs-heading" className="text-xl font-semibold">
+              Total Runs
+            </h2>
+            {totalIssue ? (
+              <p role="status">
+                {totalIssue}{" "}
+                <button
+                  className="focus-ring underline"
+                  type="button"
+                  onClick={() => void totalQuery.refetch()}
+                >
+                  Retry Total Runs
+                </button>
+              </p>
+            ) : totalQuery.isPending || !totalQuery.data ? (
+              <p role="status">Loading Total Runs…</p>
+            ) : (
+              <>
+                <Link className="focus-ring underline" to="/runs">
+                  {totalQuery.data.total_runs.toLocaleString()} all-time Runs
+                </Link>
+                <p className="text-sm text-muted-foreground">
+                  Analytics excludes pinned Runs and refreshes independently of
+                  loaded history.
+                </p>
+                {hasStatusCounts && statusCounts ? (
+                  <div
+                    role="group"
+                    aria-label="All-time Run status"
+                    className="mt-3 grid gap-3 sm:grid-cols-3"
+                  >
+                    {allTimeStatuses.map(([label, status]) => (
+                      <Link
+                        key={status}
+                        to={`/runs?status=${status}`}
+                        className="flex items-center justify-between rounded-xl border border-border px-4 py-3 focus-ring hover:bg-muted/50"
+                      >
+                        <span>{label}</span>
+                        <span className="text-2xl font-semibold tabular-nums">
+                          {statusCounts[status].toLocaleString()}
+                        </span>
+                      </Link>
+                    ))}
+                    <p className="rounded-xl border border-border px-4 py-3">
+                      Other / unknown {statusCounts.other.toLocaleString()}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    {statusCounts
+                      ? "All-time status counts unavailable."
+                      : "All-time status counts unsupported on this Runtime."}
+                  </p>
+                )}
+                <p className="text-sm text-muted-foreground">
+                  “Not run” counts Runs that have yet to start. Pending human
+                  approvals are tracked separately.
+                </p>
+                {totalUpdate && (
+                  <p className="text-sm text-muted-foreground">
+                    Updated{" "}
+                    <time
+                      aria-label="Total Runs update"
+                      dateTime={totalUpdate.toISOString()}
+                    >
+                      {totalUpdate.toLocaleString()}
+                    </time>
+                  </p>
+                )}
+              </>
+            )}
+          </section>
           {runs.length > 0 && (
             <section aria-labelledby="status-heading">
               <h2 id="status-heading" className="text-xl font-semibold">
-                Run status
+                Loaded Run status
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Counts cover the {runs.length} loaded runs. Open a status to
@@ -234,7 +340,7 @@ export const OverviewPage = () => {
 };
 
 function sourceError(
-  source: "Run History" | "action packages",
+  source: "Run History" | "action packages" | "Total Runs",
   status?: number,
 ) {
   if (status === 401 || status === 403) return `Access to ${source} denied.`;

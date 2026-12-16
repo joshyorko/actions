@@ -9,6 +9,14 @@ export interface AnalyticsSummary {
   runs_today: number;
   completed_runs: number;
   duration_samples: number;
+  status_counts?: {
+    not_run: number;
+    running: number;
+    passed: number;
+    failed: number;
+    cancelled: number;
+    other: number;
+  };
 }
 
 export interface RunsByDay {
