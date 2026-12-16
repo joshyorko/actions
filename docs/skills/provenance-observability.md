@@ -561,3 +561,22 @@ when available. Separate local denial, stream closure, connector retirement
 and provider grant revocation. Redact bearer values, assertion headers,
 cookies, token files and management credentials from logs and receipts.
 Never infer an authenticated client or provider revocation from a process ID.
+
+For the opt-in invoice Canvas bridge, the sealed page metadata contains a
+result handle, bounded rows and paging offsets; query provenance remains in the
+Run receipt and is not projected into that page. An authenticated app audience
+and current Run read grant are required for page calls. A source-level fixture
+does not establish an installed host or a general Knowledge inspection path.
+
+### Error-marked host results and retained Knowledge
+
+Reject a host error even if it includes page metadata. Clear stale rows
+after invalid or denied retrieval and authorize each next page and export.
+An opaque handle grants no authority. The invoice page supplies a handle,
+offset and current row count. Source revision, query identity, Workspace
+and Run linkage must come from independently authorized receipts.
+
+Run `test_retained_knowledge_output_transport.py` for a synthetic published
+corpus with Run, Attempt, Workspace and digest evidence. Its foreign Workspace
+control must fail before provider access. This exercises source transport
+and does not establish an installed host integration.

@@ -20,7 +20,7 @@ import {
 } from "./query-results/QueryResultsView";
 import {
     createInvoiceAdapter,
-    parseInvoicePage,
+    parseInvoiceToolResult,
 } from "./query-results/invoice-bridge";
 import { readOnlyCanvasAdapters } from "./semantic-renderer/mcp-bridge";
 import {
@@ -224,23 +224,14 @@ export function McpCanvasView() {
                     setCanvasContent(null);
                     setCanvasViewError(false);
                     setInvoiceMode(true);
-                    try {
-                        const parsed = parseInvoicePage(invoicePage);
-                        inputRevision.current += 1;
-                        setHostResult({
-                            revision: inputRevision.current,
-                            result: parsed,
-                        });
-                        setHostResultState(
-                            result.isError ? "error" : "success",
-                        );
-                    } catch {
-                        setHostResult({
-                            revision: ++inputRevision.current,
-                            result: null,
-                        });
-                        setHostResultState("error");
-                    }
+                    const parsed = parseInvoiceToolResult(result);
+                    setHostResult({
+                        revision: ++inputRevision.current,
+                        ...parsed,
+                    });
+                    setHostResultState(
+                        parsed.unavailable ? "error" : "success",
+                    );
                 } else {
                     const metadata = result._meta?.["actions.canvas"];
                     if (metadata !== undefined) {
@@ -329,6 +320,7 @@ export function McpCanvasView() {
                         setHostResult({
                             revision: ++inputRevision.current,
                             result: null,
+                            unavailable: true,
                         });
                 }
             });
@@ -459,6 +451,7 @@ export function McpCanvasView() {
                 </main>
             ) : adapter ? (
                 <QueryResultsView
+                    key={`${invoiceMode}:${hostResult?.revision ?? hostInput?.revision ?? 0}`}
                     adapter={adapter}
                     hostInput={hostInput}
                     hostResult={hostResult}
