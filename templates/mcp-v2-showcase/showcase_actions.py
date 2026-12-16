@@ -94,7 +94,11 @@ def catalog_overview() -> str:
 
 @resource("showcase://items/{item_id}", mime_type="text/plain")
 def item_resource(item_id: str) -> str:
-    """Read one item's summary from the static catalog."""
+    """Read one item's summary from the static catalog.
+
+    Args:
+        item_id: Identifier of a showcase item.
+    """
     item = next((item for item in _ITEMS if item["item_id"] == item_id), None)
     if item is None:
         return _NOT_FOUND

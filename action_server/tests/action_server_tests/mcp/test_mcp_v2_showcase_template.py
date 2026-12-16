@@ -41,6 +41,7 @@ def test_embedded_mcp_v2_showcase_template_end_to_end(
         db_file="server.db",
         cwd=project,
         actions_sync=True,
+        lint=True,
         timeout=60 * 10,
     )
     base_url = f"http://localhost:{action_server_process.port}/mcp"

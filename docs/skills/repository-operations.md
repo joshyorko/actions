@@ -3323,6 +3323,13 @@ python templates/packaging/build_embedded_bundle.py \
 
 Action Server seeds its settings cache from these package-owned assets, validates the
 bundle hash and every archive member, and atomically installs only verified archives.
+For the MCP v2 showcase, run the integration-marked
+`test_embedded_mcp_v2_showcase_template_end_to_end` separately from portable
+checks. Keep `actions_sync=True` and `lint=True` when starting a fresh project.
+Resource-template parameters need documentation even when tool and prompt
+arguments are already documented. Compare source members with the individual
+ZIP, that ZIP with the outer bundle, and the bundle hash with its metadata.
+Archive equality alone cannot establish startup.
 The embedded bundle is the sole runtime authority: project creation performs no
 metadata or archive network request. The production inventory is `minimal`,
 `basic`, `advanced`, `workflow-producer-consumer`, and `mcp-v2-showcase`; the
