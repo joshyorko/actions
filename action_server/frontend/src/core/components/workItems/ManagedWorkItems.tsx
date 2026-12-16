@@ -44,7 +44,6 @@ type RunSummary = {
 };
 const counts = (value: unknown): value is Record<string, number> =>
   record(value) &&
-  Object.keys(value).length > 0 &&
   Object.keys(value).length <= 100 &&
   Object.entries(value).every(
     ([key, count]) =>
@@ -410,9 +409,11 @@ function ManagedView({
           </button>
           <p>
             Queue state counts:{" "}
-            {Object.entries(q.counts)
-              .map(([state, count]) => `${state}: ${count}`)
-              .join(" · ")}
+            {Object.keys(q.counts).length === 0
+              ? "No state counts returned."
+              : Object.entries(q.counts)
+                  .map(([state, count]) => `${state}: ${count}`)
+                  .join(" · ")}
           </p>
         </div>
       ))}
@@ -475,14 +476,7 @@ function ManagedView({
               <p>
                 Child item IDs:{" "}
                 {selected.child_ids.map((id) => (
-                  <button
-                    type="button"
-                    key={id}
-                    disabled={!operations.includes("runs.get")}
-                    onClick={() => void inspectRun(selected, id)}
-                  >
-                    Inspect Run {id}
-                  </button>
+                  <code key={id}>{id} </code>
                 ))}
               </p>
             )}

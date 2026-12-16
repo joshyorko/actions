@@ -2229,3 +2229,6 @@ when advertised and only for an ID on the selected item. Verify the Run
 and Deployment identities before showing bounded Attempt metadata. Clear
 the projection on denial or invalid data. The real linked-Run control is
 `test_native_work_item_run_projects_pinned_run_logs_and_artifacts`.
+An empty generic queue can return an empty counts map. Keep it navigable
+without fabricating individual counts. Child item IDs are item references
+and must never be submitted to `runs.get`.

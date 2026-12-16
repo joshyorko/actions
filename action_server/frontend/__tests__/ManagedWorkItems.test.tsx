@@ -436,3 +436,59 @@ describe("managed visible boundaries", () => {
     expect(screen.queryByLabelText("Run metadata")).not.toBeInTheDocument();
   });
 });
+
+it("handles a generic empty queue with no state keys", async () => {
+  const managed = client();
+  const queues = structuredClone(fixture.queues);
+  const entry = queues.result.queues[0];
+  Object.assign(entry, { counts: {}, mode: "consumer" });
+  const empty = structuredClone(fixture.items);
+  empty.result.items = [];
+  managed.operation.mockResolvedValueOnce(queues).mockResolvedValueOnce(empty);
+  render(
+    <ManagedWorkItems
+      workspaceId={fixture.workspace}
+      sessionKey="empty-generic"
+      client={managed}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Invoice review/ }),
+  );
+  expect(
+    await screen.findByText("No items visible in this queue."),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/No state counts returned/)).toBeInTheDocument();
+});
+
+it("does not turn child Work Item references into Run controls", async () => {
+  const managed = client();
+  const item = structuredClone(fixture.item);
+  const child = "00000000-0000-0000-0000-000000000001";
+  Object.assign(item.result.item, { child_ids: [child], run_ids: [] });
+  managed.operation
+    .mockResolvedValueOnce(fixture.queues)
+    .mockResolvedValueOnce(fixture.items)
+    .mockResolvedValueOnce(item);
+  render(
+    <ManagedWorkItems
+      workspaceId={fixture.workspace}
+      sessionKey="child-only"
+      client={managed}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Invoice review/ }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: new RegExp(item.result.item.id),
+    }),
+  );
+  expect(
+    await screen.findByLabelText("Work Item references"),
+  ).toHaveTextContent(child);
+  expect(
+    screen.queryByRole("button", { name: /Inspect Run/ }),
+  ).not.toBeInTheDocument();
+});
