@@ -8,6 +8,7 @@ import {
     useRuntimeActions,
     useRuntimeConfig,
     useRuntimeRunPages,
+    useRuntimeWebsocketStatus,
 } from "@/queries/runtime";
 import { subscribeRuntimeEvents } from "@/shared/runtime-events";
 
@@ -24,6 +25,7 @@ const ActionServerProvider = ({
     );
     const actions = useRuntimeActions();
     const runs = useRuntimeRunPages();
+    const live = useRuntimeWebsocketStatus();
     const config = useRuntimeConfig();
 
     useEffect(() => {
@@ -39,6 +41,10 @@ const ActionServerProvider = ({
                     data: runs.data?.pages.flat(),
                     isPending: runs.isPending,
                     errorMessage: runs.error?.message,
+                    updatedAt: runs.dataUpdatedAt,
+                    refreshing: runs.isFetching,
+                    refresh: () => void runs.refetch(),
+                    livePhase: live.data.phase,
                 },
                 loadedActions: {
                     data: actions.data,

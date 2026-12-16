@@ -72,7 +72,12 @@ export interface AsyncLoaded<T> {
   errorMessage?: string;
 }
 
-export type LoadedRuns = AsyncLoaded<RunSummary[]>;
+export type LoadedRuns = AsyncLoaded<RunSummary[]> & {
+  updatedAt?: number;
+  refreshing?: boolean;
+  refresh?: () => void;
+  livePhase?: import("./utils/websocketConn").WebsocketStatusPhase;
+};
 export type LoadedActionsPackages = AsyncLoaded<ActionPackage[]>;
 export type LoadedArtifacts = AsyncLoaded<Artifact>;
 export type LoadedServerConfig = AsyncLoaded<ServerConfig>;

@@ -625,3 +625,8 @@ when a literal path matches it. Show unconfirmed linkage in either case.
 Catalog queries permit at most 12 distinct tokens and 256 characters.
 A package-only search avoids rejected names. Confirm exact identities
 before displaying the description and retain partial-page uncertainty.
+
+The cockpit Overview takes its last update time from the Run pages query
+and the connection indicator from the WebSocket subscription. A recent
+snapshot can be visible while the subscription is offline. Refresh the
+same query and keep counts scoped to loaded, accessible Runs.

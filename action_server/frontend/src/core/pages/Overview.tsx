@@ -22,6 +22,16 @@ export const OverviewPage = () => {
     loadedRuns.isPending ||
     loadedServerConfig.isPending;
   const runs = loadedRuns.data ?? [];
+  const lastUpdate = loadedRuns.updatedAt
+    ? new Date(loadedRuns.updatedAt)
+    : null;
+  const feedMessages = {
+    connected: "Live updates connected",
+    connecting: "Connecting to live updates",
+    reconnecting: "Reconnecting to live updates",
+    offline: "Live updates are offline",
+    disconnected: "Live updates disconnected",
+  };
   const counts = new Map<RunStatus, number>();
   for (const run of runs) {
     counts.set(run.status, (counts.get(run.status) ?? 0) + 1);
@@ -86,6 +96,32 @@ export const OverviewPage = () => {
           Check recent activity and open Run History to inspect an individual
           run.
         </p>
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          {loadedRuns.livePhase && (
+            <p role="status">{feedMessages[loadedRuns.livePhase]}</p>
+          )}
+          {lastUpdate && (
+            <span>
+              Last Run update{" "}
+              <time
+                aria-label="Last Run update"
+                dateTime={lastUpdate.toISOString()}
+              >
+                {lastUpdate.toLocaleString()}
+              </time>
+            </span>
+          )}
+          {loadedRuns.refresh && (
+            <button
+              className="focus-ring underline"
+              type="button"
+              disabled={loadedRuns.refreshing}
+              onClick={loadedRuns.refresh}
+            >
+              {loadedRuns.refreshing ? "Refreshing…" : "Refresh runs"}
+            </button>
+          )}
+        </div>
       </header>
       {loading ? (
         <p role="status" className="text-muted-foreground">
