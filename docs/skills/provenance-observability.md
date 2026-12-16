@@ -660,3 +660,17 @@ A Logs deep link that receives HTTP 404 must show a bounded unavailable
 state. Check `runtime-shell.test.tsx` and `RunInspectionProjection.test.tsx`
 together to verify that neither metadata nor detail errors display a raw
 upstream denial.
+
+### Schedule provenance during Run inspection
+
+After opening the inputs and result on the Logs page, inspect
+`GET /api/runs/{run_id}/schedule-execution`. Only an exact
+`ScheduleExecution.run_id` match establishes a link. An ambiguous match,
+a missing historical link, or an older Runtime cannot establish parentage.
+Request IDs do not prove a Schedule relationship. The lookup uses the same
+unpinned database scope as the metadata view. It reads at most two identities
+and leaves the Run list, summary and detail contracts unchanged.
+Treat 401 and 403 as denied. A 404 cannot distinguish an older Runtime
+from an absent or scoped Run. Retry a transient lookup independently
+of the Run detail request. Overview has no managed Workspace session
+for counting pending approvals, even when all Run totals are available.

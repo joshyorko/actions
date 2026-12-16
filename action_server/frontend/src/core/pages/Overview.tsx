@@ -212,8 +212,7 @@ export const OverviewPage = () => {
                   </p>
                 )}
                 <p className="text-sm text-muted-foreground">
-                  “Not run” counts Runs that have yet to start. Pending human
-                  approvals are tracked separately.
+                  “Not run” counts Runs that have yet to start.
                 </p>
                 {totalUpdate && (
                   <p className="text-sm text-muted-foreground">
@@ -229,6 +228,10 @@ export const OverviewPage = () => {
               </>
             )}
           </section>
+          <p className="text-sm text-muted-foreground">
+            Pending approvals unavailable. This view has no managed Workspace
+            session.
+          </p>
           {runs.length > 0 && (
             <section aria-labelledby="status-heading">
               <h2 id="status-heading" className="text-xl font-semibold">

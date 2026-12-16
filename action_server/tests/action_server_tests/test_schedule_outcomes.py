@@ -15,6 +15,7 @@ from actions.server import (
     _settings,
     _work_items_import,
 )
+from actions.server._api_run import run_api_router
 from actions.server._api_schedules import schedules_api_router
 from actions.server._models import (
     Action,
@@ -66,6 +67,7 @@ def schedule_api(tmp_path, monkeypatch):
                 )
         app = FastAPI()
         app.include_router(schedules_api_router)
+        app.include_router(run_api_router)
         with TestClient(app) as client:
             yield client
 
@@ -347,3 +349,55 @@ def test_once_rejects_skipped_or_ambiguous_wall_time(schedule_api, wall_time):
     )
     assert response.status_code == 422
     assert len(get_db().all(Schedule)) == 2
+
+
+def test_explicit_schedule_origin_uses_only_linked_receipts(schedule_api, monkeypatch):
+    from dataclasses import replace
+
+    from actions.server.run_outputs.models import RunAdmission, RunPin, Workspace
+
+    async def run(**kwargs):
+        return True, {}
+
+    monkeypatch.setattr(_actions_run, "execute_action_for_scheduler", run)
+    execution = _trigger(schedule_api, "run")
+    run_id = execution["run_id"]
+    path = f"/api/runs/{run_id}/schedule-execution"
+    db = get_db()
+    original = db.all(ScheduleExecution)[0]
+    assert schedule_api.get("/api/runs/absent/schedule-execution").status_code == 404
+    assert schedule_api.get(path).json() == {
+        "state": "linked",
+        "execution_id": execution["id"],
+        "schedule_id": execution["schedule_id"],
+    }
+    with db.transaction():
+        db.update_by_id(ScheduleExecution, original.id, {"run_id": None})
+    # The request ID and historical result still exist. Neither establishes a link.
+    assert schedule_api.get(path).json() == {"state": "none"}
+    with db.transaction():
+        db.update_by_id(ScheduleExecution, original.id, {"run_id": run_id})
+        db.insert(replace(original, id="second"))
+    assert schedule_api.get(path).json() == {"state": "ambiguous"}
+    with db.transaction():
+        db.insert(Workspace("ws", "active", 0))
+        db.insert(RunAdmission("admission", "ws", "deployment", "{}"))
+        db.insert(
+            RunPin(
+                "pin",
+                run_id,
+                "ws",
+                "admission",
+                "actor",
+                "hash",
+                "idem",
+                "key",
+                "attempt",
+                1,
+                0,
+                0,
+                "",
+                "0",
+            )
+        )
+    assert schedule_api.get(path).status_code == 404

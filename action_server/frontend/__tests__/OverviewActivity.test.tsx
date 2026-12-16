@@ -193,6 +193,7 @@ it("shows the all-time total independently from the loaded status counts", () =>
   ).toHaveAttribute("href", "/runs");
   expect(screen.getByText(/6 loaded runs/i)).toBeInTheDocument();
   expect(screen.getByText(/excludes pinned runs/i)).toBeInTheDocument();
+  expect(screen.getByText(/Pending approvals unavailable/i)).toBeInTheDocument();
   expect(screen.getByLabelText("Total Runs update")).toHaveAttribute(
     "datetime",
     new Date(feed.analytics.dataUpdatedAt).toISOString(),

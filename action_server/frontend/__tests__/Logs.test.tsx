@@ -23,6 +23,7 @@ vi.mock("@/shared/runtime-api", () => ({
     },
     getRuntimeConsole: api.console,
     getRuntimeRun: api.detail,
+    getRunScheduleExecution: async () => ({ state: "none" }),
 }));
 vi.mock("@/queries/runMetadata", () => ({ useRunMetadata: api.metadata }));
 import { classifyFullLogDocument, LogsPage } from "@/core/pages/Logs";

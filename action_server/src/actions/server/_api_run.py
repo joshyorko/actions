@@ -113,6 +113,48 @@ def show_run(run_id: str = fastapi.Path(title="ID for run")):
     return RunDetailModel(**run.__dict__)
 
 
+@dataclass
+class ScheduleOrigin:
+    state: Literal["linked", "none", "ambiguous", "unavailable"]
+    schedule_id: Optional[str] = None
+    execution_id: Optional[str] = None
+
+
+@run_api_router.get(
+    "/{run_id}/schedule-execution",
+    response_model=ScheduleOrigin,
+    response_model_exclude_none=True,
+)
+def get_schedule_origin(run_id: str) -> ScheduleOrigin:
+    """Inspect a Run's recorded Schedule link without reading its inputs or result."""
+    from ._models import get_db
+
+    db = get_db()
+    with db.connect(), db.cursor() as cursor:
+        db.execute_query(
+            cursor,
+            "SELECT e.schedule_id, e.id FROM run r "
+            "LEFT JOIN schedule_execution e ON e.run_id = r.id "
+            "WHERE r.id = ? AND NOT EXISTS "
+            "(SELECT 1 FROM run_pin WHERE run_pin.run_id = r.id) LIMIT 2",
+            [run_id],
+        )
+        matches = cursor.fetchall()
+    if not matches:
+        raise fastapi.HTTPException(status_code=404, detail="Unknown Run")
+    if len(matches) > 1:
+        return ScheduleOrigin("ambiguous")
+    schedule_id, execution_id = matches[0]
+    if execution_id is None:
+        return ScheduleOrigin("none")
+    if not all(
+        isinstance(value, str) and 0 < len(value) <= 256
+        for value in (schedule_id, execution_id)
+    ):
+        return ScheduleOrigin("unavailable")
+    return ScheduleOrigin("linked", schedule_id, execution_id)
+
+
 @run_api_router.get("/{run_id}/fields", response_model=dict)
 def show_run_fields(
     run_id: str = fastapi.Path(title="ID for run"),

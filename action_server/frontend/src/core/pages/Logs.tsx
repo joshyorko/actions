@@ -1,12 +1,12 @@
 import { useEffect, useState, useRef, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { Button } from '@/core/components/ui/Button';
 import { Loading } from '@/core/components/ui/Loading';
 import { ErrorBanner } from '@/core/components/ui/ErrorBanner';
 import { baseUrl } from '@/shared/api-client';
-import { getRuntimeConsole, getRuntimeRun, RuntimeApiError } from '@/shared/runtime-api';
+import { getRunScheduleExecution, getRuntimeConsole, getRuntimeRun, RuntimeApiError } from '@/shared/runtime-api';
 import { runtimeQueryKeys } from '@/shared/runtime-query-keys';
 import { RunStatus } from '@/shared/types';
 import { Badge } from '@/core/components/ui/Badge';
@@ -132,6 +132,47 @@ const emptyConsoleMessage = (status: RunStatus) => {
 export const LogsPage = () => {
   const { runId } = useParams<{ runId: string }>();
   return <RunLogs key={runId} runId={runId} />;
+};
+
+const ScheduleLink = ({ runId }: { runId: string }) => {
+  const origin = useQuery({
+    queryKey: ['run-schedule-execution', runId],
+    queryFn: ({ signal }) => getRunScheduleExecution(runId, signal),
+    retry: false,
+  });
+  const link = origin.data;
+  const status = origin.error instanceof RuntimeApiError ? origin.error.status : undefined;
+  return (
+    <section className="min-w-0 break-words lg:col-span-2">
+      <h3 className="mb-2 text-sm font-semibold text-muted-foreground">Schedule provenance</h3>
+      {origin.isPending ? (
+        <p>Checking for a Schedule execution…</p>
+      ) : status === 401 || status === 403 ? (
+        <p>Access to Schedule provenance denied.</p>
+      ) : status === 404 ? (
+        <p>Schedule provenance is unavailable for this Run or Runtime.</p>
+      ) : origin.isError ? (
+        <>
+          <p role="status">Schedule lookup failed.</p>
+          <Button variant="ghost" disabled={origin.isFetching} onClick={() => void origin.refetch()}>
+            Retry Schedule lookup
+          </Button>
+        </>
+      ) : link?.state === 'linked' ? (
+        <>
+          <p>Schedule: {link.schedule_id}</p>
+          <p>Schedule execution: {link.execution_id}</p>
+          <Link className="focus-ring underline" to={`/schedules?search=${encodeURIComponent(link.schedule_id)}`}>View schedule</Link>
+        </>
+      ) : link?.state === 'none' ? (
+        <p>No linked Schedule execution found.</p>
+      ) : link?.state === 'ambiguous' ? (
+        <p>Schedule provenance is ambiguous.</p>
+      ) : (
+        <p>Schedule provenance is unavailable on this Runtime.</p>
+      )}
+    </section>
+  );
 };
 
 const RunLogs = ({ runId }: { runId: string | undefined }) => {
@@ -317,6 +358,7 @@ const RunLogs = ({ runId }: { runId: string | undefined }) => {
           Show run inputs and result
         </summary>
         {detailQuery.isFetching ? <p>Loading run inputs and result...</p> : detailQuery.error ? <div><ErrorBanner message={runErrorMessage(detailQuery.error)} /><Button variant="ghost" onClick={() => void detailQuery.refetch()}>Retry</Button></div> : detailQuery.data ? <div className="mt-4 grid gap-5 lg:grid-cols-2">
+          {runId && <ScheduleLink runId={runId} />}
           <section className="min-w-0">
             <h3 className="mb-2 text-sm font-semibold text-muted-foreground">
               Inputs

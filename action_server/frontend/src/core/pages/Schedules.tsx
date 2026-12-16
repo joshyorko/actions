@@ -133,6 +133,7 @@ export function SchedulesPage() {
     if (currentSearch.trim()) {
       const lowered = currentSearch.toLowerCase();
       filtered = filtered.filter((s) =>
+        s.id.toLowerCase() === lowered ||
         s.name.toLowerCase().includes(lowered) ||
         s.description?.toLowerCase().includes(lowered)
       );

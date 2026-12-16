@@ -186,6 +186,16 @@ export const getRunMetadata = async (runId: string, signal?: AbortSignal): Promi
 export const getRuntimeRun = (runId: string, signal?: AbortSignal) =>
   requestJson<Run>(`/api/runs/${encodeURIComponent(runId)}`, { signal });
 
+type ScheduleOrigin =
+  | { state: "linked"; schedule_id: string; execution_id: string }
+  | { state: "none" | "ambiguous" | "unavailable" };
+
+export const getRunScheduleExecution = (runId: string, signal?: AbortSignal) =>
+  requestJson<ScheduleOrigin>(
+    `/api/runs/${encodeURIComponent(runId)}/schedule-execution`,
+    { signal },
+  );
+
 export const getRuntimeConsole = (runId: string, signal?: AbortSignal) =>
   requestJson<{ text: string; truncated: boolean }>(
     `/api/runs/${encodeURIComponent(runId)}/console`,
