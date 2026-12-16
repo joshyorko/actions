@@ -24,9 +24,14 @@ behavior on Windows.
 - Reject invalid legacy Action input before creating a Run or artifact directory.
   With `x-action-invocation-context`, the body envelope accepts only `body`
   and a string `x-action-context` field. Retired data contexts are rejected.
-  This check follows
-  ingress authentication. MCP uses its own wrapper and native grants are checked
-  separately. Exercise `test_async_delivery.py` and `test_server_headers_in_body.py`.
+  This check follows ingress authentication. MCP uses its own wrapper and
+  native grants are checked separately. Run `test_server_request.py` to verify
+  a body-supplied request ID gets 422 without creating a Run, then confirm
+  the real Action reads the HTTP request ID on a valid envelope. Retain the
+  encrypted context cases in `test_server_headers_in_body.py`.
+  In `test_async_delivery.py`, force completion on both sides of async
+  acknowledgement. Observing successful callbacks from a packaged server
+  alone cannot establish the internal ordering.
   A refused loopback listener exercises the transport budget. Preserve the
   terminal result and keep the callback URL out of failure diagnostics.
 - Pool contexts dispose their own pool and restore the last active context.
@@ -53,8 +58,9 @@ behavior on Windows.
   the Run before insertion notification. The in-process semaphore orders
   cancellation against terminal commit. A cancellation accepted first clears
   a successful result. A failed commit retains cancellation ownership.
-  Assert that terminal notifications carry a changes mapping before checking
-  its elapsed time. Use a real waiting task and probe unrelated HTTP traffic
+  Compare the persisted duration with the terminal changes mapping on success,
+  failure and cancellation. The SDK caller's round-trip time is a separate
+  measurement. Use a real waiting task and probe unrelated HTTP traffic
   during execution for responsiveness evidence.
 - Analytics daily buckets include today and zero-fill 1–366 UTC calendar
   dates. Apply search and UTC day/status filters before the page limit.
