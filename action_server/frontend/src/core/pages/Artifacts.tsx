@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { useRunMetadata } from "@/queries/runMetadata";
 
@@ -13,6 +14,7 @@ import {
   TableRow,
 } from "@/core/components/ui/Table";
 import { baseUrl, fetchRunArtifactsList } from "@/shared/api-client";
+import { getRuntimeConsole } from "@/shared/runtime-api";
 import { ArtifactInfo, AsyncLoaded, RunStatus } from "@/shared/types";
 
 const formatBytes = (size: number) => {
@@ -32,11 +34,26 @@ export const ArtifactsPage = () => {
   const navigate = useNavigate();
   const { runId } = useParams<{ runId: string }>();
   const runQuery = useRunMetadata(runId ?? "");
+  const [previewRunId, setPreviewRunId] = useState<string | null>(null);
+  const previewOpen = Boolean(runId && previewRunId === runId);
   const [artifactState, setArtifactState] = useState<
     AsyncLoaded<ArtifactInfo[]>
   >({
     isPending: true,
     data: undefined,
+  });
+
+  const preview = useQuery({
+    queryKey: ["run-console", runId],
+    queryFn: ({ signal }) => getRuntimeConsole(runId!, signal),
+    enabled:
+      previewOpen &&
+      Boolean(
+        artifactState.data?.some(
+          (item) => item.name === "__action_server_output.txt",
+        ),
+      ),
+    staleTime: 0,
   });
 
   const run = runQuery.data;
@@ -102,14 +119,35 @@ export const ArtifactsPage = () => {
           <span className="mx-2 text-muted-foreground/50">•</span>
           {new Date(run.start_time).toLocaleString()}
           <span className="mx-2">•</span>
-          {run.status === RunStatus.RUNNING
-            ? "Snapshot: artifacts may still change"
-            : "Artifact snapshot"}
-          <Button variant="ghost" size="sm" onClick={() => {
-            void fetchRunArtifactsList(runId, setArtifactState);
-            void runQuery.refetch();
-          }}>Refresh</Button>
-          <Button variant="ghost" size="sm" onClick={() => navigate(`/logs/${encodeURIComponent(runId)}`)}>Inspect run</Button>
+          {run.status === RunStatus.RUNNING || run.status === RunStatus.NOT_RUN
+            ? "Provisional snapshot: artifacts may still change"
+            : [
+                  RunStatus.PASSED,
+                  RunStatus.FAILED,
+                  RunStatus.CANCELLED,
+                ].includes(run.status)
+              ? "Run ended: artifact snapshot"
+              : "Artifact snapshot; Run status unknown"}
+          {artifactState.data && (
+            <span> • {artifactState.data.length} artifacts</span>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void fetchRunArtifactsList(runId, setArtifactState);
+              void runQuery.refetch();
+            }}
+          >
+            Refresh
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => navigate(`/logs/${encodeURIComponent(runId)}`)}
+          >
+            Inspect run
+          </Button>
         </div>
         <div className="p-6">
           {artifactState.isPending ? (
@@ -149,6 +187,19 @@ export const ArtifactsPage = () => {
                         {formatBytes(artifact.size_in_bytes)}
                       </TableCell>
                       <TableCell className="text-right">
+                        {artifact.name === "__action_server_output.txt" && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() =>
+                              setPreviewRunId(previewOpen ? null : runId)
+                            }
+                          >
+                            {previewOpen
+                              ? "Close console preview"
+                              : "Preview console"}
+                          </Button>
+                        )}
                         <Button asChild size="sm" variant="ghost">
                           <a
                             href={`${baseUrl}/api/runs/${runId}/artifacts/${encodeURIComponent(artifact.name)}`}
@@ -163,6 +214,29 @@ export const ArtifactsPage = () => {
                   ))}
                 </TableBody>
               </Table>
+              {previewOpen && (
+                <section aria-label="Console preview" className="space-y-2 p-4">
+                  <h2 className="font-semibold">Console preview</h2>
+                  {preview.isFetching ? (
+                    <p>Loading console preview…</p>
+                  ) : preview.error ? (
+                    <ErrorBanner
+                      message={`Console preview unavailable: ${preview.error.message}`}
+                    />
+                  ) : preview.data ? (
+                    <>
+                      {preview.data.truncated && (
+                        <p>
+                          Showing the last 256 KiB; earlier output is omitted.
+                        </p>
+                      )}
+                      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words">
+                        {preview.data.text || "Console output is empty."}
+                      </pre>
+                    </>
+                  ) : null}
+                </section>
+              )}
             </div>
           )}
         </div>

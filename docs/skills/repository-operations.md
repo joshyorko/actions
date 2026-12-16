@@ -8519,3 +8519,11 @@ boundaries, literal search characters, status totals, duration samples and
 pre-pagination filters against SQLite and PostgreSQL. Use a disposable
 PostgreSQL fixture with schema privileges via `ACTIONS_TEST_DATABASE_URL`.
 Require it for the service run and check that both parameter groups ran.
+
+### Artifact inspection
+
+The Artifacts page previews only the exact console inventory entry through
+the existing bounded console route. Keep the result inert text and show
+truncation or refusal. Other files remain downloads. A Run-ended snapshot
+does not establish file immutability. Use `test_artifact_preview_boundary.py`
+to check a real scoped Run pin is denied before storage access.
