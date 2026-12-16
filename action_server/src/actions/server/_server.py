@@ -1144,7 +1144,15 @@ def start_server(
     ):
         kwargs = settings.to_uvicorn()
         config = uvicorn.Config(app=app, **kwargs, timeout_graceful_shutdown=5)
-        server = uvicorn.Server(config)
+
+        class _RuntimeServer(uvicorn.Server):
+            async def shutdown(self, sockets=None):
+                from ._runs_state_cache import get_global_runs_state
+
+                get_global_runs_state().stop_legacy_robots()
+                await super().shutdown(sockets=sockets)
+
+        server = _RuntimeServer(config)
         server._log_started_message = _on_started_message  # type: ignore[assignment]
 
         asyncio.run(server.serve())

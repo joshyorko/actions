@@ -341,6 +341,7 @@ def timed_acquire_mutex(
     check_reentrant=True,
     base_dir=None,
     raise_error_on_timeout=False,
+    cancelled=None,
 ) -> ContextManager:
     """
     Acquires the mutex given its name, a number of attempts and a time to sleep between each attempt.
@@ -361,6 +362,8 @@ def timed_acquire_mutex(
     finish_at = time.monotonic() + timeout
     logged = False
     while True:
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Mutex acquisition cancelled")
         last_attempt = time.monotonic() >= finish_at
         mutex = SystemMutex(
             mutex_name,
@@ -393,6 +396,12 @@ def timed_acquire_mutex(
 
             del mutex
         else:
+            try:
+                if cancelled is not None and cancelled():
+                    raise InterruptedError("Mutex acquisition cancelled")
+            except BaseException:
+                mutex.release_mutex()
+                raise
             return _MutexHandle(mutex, mutex_name)
 
 

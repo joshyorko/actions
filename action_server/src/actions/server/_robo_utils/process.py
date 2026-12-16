@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Dict, List, Optional, Protocol, Union
 
@@ -324,6 +325,7 @@ def check_output_interactive(
     *popenargs,
     timeout=None,
     progress_reporter: Optional[IProgressReporter] = None,
+    launch_guard=None,
     on_stderr=lambda *args, **kwargs: None,
     on_stdout=lambda *args, **kwargs: None,
     **kwargs,
@@ -384,7 +386,12 @@ def check_output_interactive(
         except BaseException:
             log.exception("Error checking that progress was cancelled.")
 
-    with _popen_raise(*popenargs, **kwargs) as process:
+    with launch_guard() if launch_guard is not None else nullcontext():
+        if progress_reporter is not None and progress_reporter.cancelled:
+            raise InterruptedError("Process launch cancelled")
+        process = _popen_raise(*popenargs, **kwargs)
+
+    with process:
         threads = [
             threading.Thread(
                 target=stream_reader,

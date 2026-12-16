@@ -22,7 +22,9 @@ def test_legacy_robot_background_cancellation_and_event_loop(
     storage = _artifact_storage.create_artifact_storage("local", tmp_path / "artifacts")
     monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
     monkeypatch.setattr(
-        _api_robots, "get_settings", lambda: SimpleNamespace(datadir=tmp_path)
+        _api_robots,
+        "get_settings",
+        lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
     )
     started = threading.Event()
     release = threading.Event()
@@ -86,7 +88,9 @@ def test_legacy_robot_is_registered_when_insert_event_is_emitted(tmp_path, monke
     storage = _artifact_storage.create_artifact_storage("local", tmp_path / "artifacts")
     monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
     monkeypatch.setattr(
-        _api_robots, "get_settings", lambda: SimpleNamespace(datadir=tmp_path)
+        _api_robots,
+        "get_settings",
+        lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
     )
     with create_db(tmp_path / "runs.db") as db, use_runs_state_ctx(db) as state:
         observed = []
@@ -129,7 +133,9 @@ def test_legacy_robot_cancel_and_terminal_commit_are_ordered(
     storage = _artifact_storage.create_artifact_storage("local", tmp_path / "artifacts")
     monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
     monkeypatch.setattr(
-        _api_robots, "get_settings", lambda: SimpleNamespace(datadir=tmp_path)
+        _api_robots,
+        "get_settings",
+        lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
     )
     reached = threading.Event()
     release = threading.Event()
@@ -267,3 +273,108 @@ def test_rcc_progress_cancels_owned_process(tmp_path: Path, monkeypatch):
     finally:
         cancelled.set()
         worker.join(11)
+
+
+def test_legacy_admission_limit_and_shutdown_are_ordered(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from actions.server import _api_robots, _artifact_storage
+    from actions.server._models import Run, RunStatus, create_db
+    from actions.server._runs_state_cache import use_runs_state_ctx
+
+    package = tmp_path / "robot"
+    package.mkdir()
+    (package / "package.yaml").write_text("tasks:\n  task:\n    shell: echo done\n")
+    (tmp_path / "artifacts").mkdir()
+    storage = _artifact_storage.create_artifact_storage("local", tmp_path / "artifacts")
+    monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
+    monkeypatch.setattr(
+        _api_robots,
+        "get_settings",
+        lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
+    )
+    monkeypatch.setattr(
+        _api_robots,
+        "get_rcc_robots",
+        lambda: pytest.fail("cancelled before preparation"),
+    )
+
+    with create_db(tmp_path / "runs.db") as db, use_runs_state_ctx(db) as state:
+
+        def admit():
+            tasks = BackgroundTasks()
+            result = asyncio.run(
+                _api_robots.run_robot_task(
+                    _api_robots.RobotRunRequestAPI(
+                        robot_package_path=str(package), task_name="task"
+                    ),
+                    tasks,
+                    Request({"type": "http", "headers": []}),
+                )
+            )
+            return result.run_id, tasks
+
+        normal = state.create_run_runtime_info("action")
+        first, work = admit()
+        second, other = admit()
+        with pytest.raises(HTTPException) as error:
+            admit()
+        assert error.value.status_code == 429
+        assert len(db.all(Run)) == 2
+        assert state.cancel_run(first)
+        asyncio.run(work())
+        third, last = admit()
+        assert len({first, second, third}) == 3
+        state.stop_legacy_robots()
+        state.stop_legacy_robots()
+        assert not normal.is_canceled()
+        asyncio.run(other())
+        asyncio.run(last())
+        assert all(
+            row.status == RunStatus.CANCELLED and row.run_time is not None
+            for row in db.all(Run)
+        )
+        with pytest.raises(HTTPException) as error:
+            admit()
+        assert error.value.status_code == 503
+        assert len(db.all(Run)) == 3
+
+
+def test_robot_cancellation_serializes_spawn_not_child_lifetime(tmp_path):
+    from actions.server._models import create_db
+    from actions.server._runs_state_cache import use_runs_state_ctx
+
+    with create_db(tmp_path / "runs.db") as db, use_runs_state_ctx(db) as state:
+        with state.admit_legacy_robot("owned", 1) as info:
+            started = threading.Event()
+            done = threading.Event()
+
+            def cancel():
+                started.set()
+                assert state.cancel_run("owned")
+                done.set()
+
+            with info.launch_guard():
+                stop = threading.Thread(target=cancel)
+                stop.start()
+                assert started.wait(2)
+                assert not done.wait(0.05)
+                assert not info.cancelled
+            stop.join(3)
+            assert done.is_set()
+            with pytest.raises(InterruptedError):
+                with info.launch_guard():
+                    pytest.fail("cancellation already accepted")
+
+
+def test_admission_rolls_back_failed_setup_and_releases_capacity(tmp_path):
+    from actions.server._models import create_db
+    from actions.server._runs_state_cache import use_runs_state_ctx
+
+    with create_db(tmp_path / "runs.db") as db, use_runs_state_ctx(db) as state:
+        with pytest.raises(ValueError, match="prepare"):
+            with state.admit_legacy_robot("incomplete", 1):
+                raise ValueError("prepare")
+        assert not state.cancel_run("incomplete")
+        with state.admit_legacy_robot("replacement", 1) as info:
+            assert not info.cancelled

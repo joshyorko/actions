@@ -151,7 +151,10 @@ class Rcc(object):
                 from ._robo_utils.system_mutex import timed_acquire_mutex
             else:
                 timed_acquire_mutex = NULL
-            with timed_acquire_mutex(mutex_name, timeout=15):
+            mutex_kwargs = {}
+            if mutex_name and progress_reporter is not None:
+                mutex_kwargs["cancelled"] = lambda: progress_reporter.cancelled
+            with timed_acquire_mutex(mutex_name, timeout=15, **mutex_kwargs):
                 if logging.root.level <= logging.DEBUG:
                     msg = f"Running: {cmdline}"
                     if hide_in_log:
@@ -180,10 +183,21 @@ class Rcc(object):
                         args,
                         timeout=timeout,
                         progress_reporter=progress_reporter,
+                        launch_guard=getattr(progress_reporter, "launch_guard", None),
                         on_stderr=on_output,
                         on_stdout=on_output,
                         **kwargs,
                     )
+
+        except InterruptedError:
+            if progress_reporter is not None and progress_reporter.cancelled:
+                return RCCActionResult(
+                    cmdline, success=False, message="RCC execution cancelled"
+                )
+            log.exception("Interrupted while running: %s", cmdline)
+            return RCCActionResult(
+                cmdline, success=False, message=f"Error running: {cmdline}"
+            )
 
         except CalledProcessError as e:
             stdout = as_str(e.stdout)

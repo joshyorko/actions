@@ -1031,7 +1031,24 @@ class RobotRunResponseAPI(BaseModel):
     message: Optional[str] = None  # Optional status message
 
 
-@robots_api_router.post("/run", response_model=RobotRunResponseAPI)
+class _RobotLaunchResponse(fastapi.responses.JSONResponse):
+    """Always dispatch the single committed Run, including after a send failure."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        from anyio import CancelScope
+
+        background, self.background = self.background, None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if background is not None:
+                with CancelScope(shield=True):
+                    await background()
+
+
+@robots_api_router.post(
+    "/run", response_model=RobotRunResponseAPI, response_class=_RobotLaunchResponse
+)
 async def run_robot_task(
     request: RobotRunRequestAPI,
     background_tasks: fastapi.BackgroundTasks,
@@ -1067,58 +1084,68 @@ async def run_robot_task(
     run_id = f"run-{uuid.uuid4()}"
     relative_artifacts_path = f"runs/{run_id}"
     from actions.server._artifact_storage import get_artifact_storage
+    from actions.server._runs_state_cache import LegacyRobotUnavailable
 
-    artifacts_dir = get_artifact_storage().create_run_artifacts_dir(
-        relative_artifacts_path
-    )
-
-    # Create initial run record
-    run_kwargs = dict(
-        id=run_id,
-        status=RunStatus.NOT_RUN,
-        action_id="",  # No action ID for robot runs
-        start_time=datetime_to_str(datetime.datetime.now(datetime.timezone.utc)),
-        run_time=None,
-        inputs=json.dumps(request.inputs or {}),
-        result=None,
-        error_message=None,
-        relative_artifacts_dir=relative_artifacts_path,
-        request_id="",  # No request ID for robot runs yet
-        run_type="robot",
-        robot_package_path=request.robot_package_path,
-        robot_task_name=request.task_name,
-        robot_env_hash="",  # Will be populated when environment is created
-    )
-
-    # Insert the run record with an atomic numbered ID
-    with db.transaction():
-        with db.cursor() as cursor:
-            db.execute_update_returning(
-                cursor,
-                "UPDATE counter SET value=value+1 WHERE id=? RETURNING value",
-                [RUN_ID_COUNTER],
+    state = get_global_runs_state()
+    try:
+        with state.admit_legacy_robot(run_id, settings.max_processes) as runtime_info:
+            artifacts_dir = get_artifact_storage().create_run_artifacts_dir(
+                relative_artifacts_path
             )
-            counter_record = cursor.fetchall()
-            if not counter_record:
-                raise RuntimeError(
-                    f"Error. No counter found for run_id. Counters in db: {db.all(Counter)}"
+
+            # Create initial run record
+            run_kwargs = dict(
+                id=run_id,
+                status=RunStatus.NOT_RUN,
+                action_id="",  # No action ID for robot runs
+                start_time=datetime_to_str(
+                    datetime.datetime.now(datetime.timezone.utc)
+                ),
+                run_time=None,
+                inputs=json.dumps(request.inputs or {}),
+                result=None,
+                error_message=None,
+                relative_artifacts_dir=relative_artifacts_path,
+                request_id="",  # No request ID for robot runs yet
+                run_type="robot",
+                robot_package_path=request.robot_package_path,
+                robot_task_name=request.task_name,
+                robot_env_hash="",  # Will be populated when environment is created
+            )
+
+            # Insert the run record with an atomic numbered ID
+            with db.transaction():
+                with db.cursor() as cursor:
+                    db.execute_update_returning(
+                        cursor,
+                        "UPDATE counter SET value=value+1 WHERE id=? RETURNING value",
+                        [RUN_ID_COUNTER],
+                    )
+                    counter_record = cursor.fetchall()
+                    if not counter_record:
+                        raise RuntimeError(
+                            f"Error. No counter found for run_id. Counters in db: {db.all(Counter)}"
+                        )
+                    run_kwargs["numbered_id"] = counter_record[0][0]
+                    run = Run(**run_kwargs)  # type: ignore[arg-type]
+                    db.insert(run)
+
+                get_artifact_storage().bind_run(
+                    run.id, run.relative_artifacts_dir, run.__dict__
                 )
-            run_kwargs["numbered_id"] = counter_record[0][0]
-            run = Run(**run_kwargs)  # type: ignore[arg-type]
-            db.insert(run)
 
-    get_artifact_storage().bind_run(run.id, run.relative_artifacts_dir, run.__dict__)
+    except LegacyRobotUnavailable as exc:
+        raise fastapi.HTTPException(
+            status_code=503 if exc.shutting_down else 429, detail=str(exc)
+        ) from None
 
-    # Register before publishing the run so queued runs can be cancelled.
-    runtime_info = get_global_runs_state().create_run_runtime_info(run.id)
-    get_global_runs_state().on_run_inserted(run)
-
-    class _RobotProgress:
-        @property
-        def cancelled(self):
-            return runtime_info.is_canceled()
-
-    progress = _RobotProgress()
+    try:
+        state.on_run_inserted(run)
+    except Exception:
+        # The durable receipt already exists. A listener failure cannot drop
+        # the only callback responsible for terminalizing this Run.
+        log.exception("Unable to notify listeners of new Robot Run")
+    progress = runtime_info
 
     def _check_cancelled():
         if runtime_info.is_canceled():
@@ -1130,7 +1157,6 @@ async def run_robot_task(
         initial_time = time.monotonic()
 
         def _finish_robot():
-            state = get_global_runs_state()
             with state.legacy_terminal_commit(run.id, runtime_info) as cancelled:
                 if cancelled:
                     run.status = RunStatus.CANCELLED
@@ -1212,7 +1238,7 @@ async def run_robot_task(
             run.status = RunStatus.RUNNING
             with db.transaction():
                 db.update(run, "status")
-            get_global_runs_state().on_run_changed(run, {"status": RunStatus.RUNNING})
+            state.on_run_changed(run, {"status": RunStatus.RUNNING})
 
             # Get environment variables for the robot task
             # Use env_config_file (conda.yaml or package.yaml) for environment creation

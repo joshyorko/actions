@@ -8527,3 +8527,22 @@ the existing bounded console route. Keep the result inert text and show
 truncation or refusal. Other files remain downloads. A Run-ended snapshot
 does not establish file immutability. Use `test_artifact_preview_boundary.py`
 to check a real scoped Run pin is denied before storage access.
+
+### Legacy Robot admission and cancellation
+
+The local Robot admission limit uses `--max-processes` independently of the
+Action pool. A full Robot allocation returns 429 before creating another
+Run. Once graceful shutdown starts, new Robot admission returns 503.
+The active Run state owns the reservation until rollback or terminal commit.
+Never retry an uncertain launch based only on a disconnected HTTP client.
+Use `test_robot_disconnect.py` to exercise a failed ASGI send through the
+actual route. Manually running a background callback misses this handoff.
+
+Test cancellation while waiting for the RCC mutex, at the final preparation
+or task spawn and while the child is running. The per-Run guard orders
+cancellation against spawn but is released before child execution completes.
+Use `test_b8_process_cancellation.py` and `test_robot_legacy_lifecycle.py`.
+A cancellation request is distinct from process-tree stop confirmation.
+Database connection or commit failure can still require operator recovery.
+Do not reuse an unfinished lease or infer distributed ownership from local
+admission.

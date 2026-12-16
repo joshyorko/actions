@@ -31,7 +31,9 @@ def test_robot_preparation_failure_persists_duration_and_notifies(
     storage = _artifact_storage.create_artifact_storage("local", tmp_path / "artifacts")
     monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
     monkeypatch.setattr(
-        _api_robots, "get_settings", lambda: SimpleNamespace(datadir=tmp_path)
+        _api_robots,
+        "get_settings",
+        lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
     )
 
     class Rcc:

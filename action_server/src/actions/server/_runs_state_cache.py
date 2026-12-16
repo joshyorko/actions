@@ -58,6 +58,40 @@ class RunRuntimeInfo:
         return self._canceled
 
 
+class LegacyRobotUnavailable(RuntimeError):
+    """The local Robot launch bound has been reached or shutdown has begun."""
+
+    def __init__(self, *, shutting_down: bool) -> None:
+        self.shutting_down = shutting_down
+        super().__init__(
+            "Runtime stopping" if shutting_down else "Robot capacity exhausted"
+        )
+
+
+class LegacyRobotInfo(RunRuntimeInfo):
+    """Order an accepted cancellation against each preparation and task spawn."""
+
+    def __init__(self, run_id: str):
+        super().__init__(run_id)
+        self._launch_lock = threading.Lock()
+
+    @property
+    def cancelled(self) -> bool:
+        return self.is_canceled()
+
+    @contextmanager
+    def launch_guard(self):
+        with self._launch_lock:
+            if self.cancelled:
+                raise InterruptedError("Robot launch cancelled")
+            yield
+
+    def cancel(self):
+        with self._launch_lock:
+            if not self.cancelled:
+                super().cancel()
+
+
 class RunsState:
     def __init__(self, db: "Database"):
         # Clients that want to register/unregister must use this semaphore
@@ -81,6 +115,40 @@ class RunsState:
 
         self._db = db
         self._run_id_to_runtime_info: dict[str, RunRuntimeInfo] = {}
+        self._robots_stopping = False
+
+    @contextmanager
+    def admit_legacy_robot(self, run_id: str, limit: int):
+        """Reserve an existing Run slot until rollback or terminal commit."""
+        info = LegacyRobotInfo(run_id)
+        with self.semaphore:
+            if (
+                self._robots_stopping
+                or sum(
+                    isinstance(entry, LegacyRobotInfo)
+                    for entry in self._run_id_to_runtime_info.values()
+                )
+                >= limit
+            ):
+                raise LegacyRobotUnavailable(shutting_down=self._robots_stopping)
+            if run_id in self._run_id_to_runtime_info or self.is_scoped_run(run_id):
+                raise RuntimeError("Run identity is already in use")
+            self._run_id_to_runtime_info[run_id] = info
+        try:
+            yield info
+        except BaseException:
+            with self.semaphore:
+                if self._run_id_to_runtime_info.get(run_id) is info:
+                    del self._run_id_to_runtime_info[run_id]
+            raise
+
+    def stop_legacy_robots(self) -> None:
+        """Close admission before the server waits for background callbacks."""
+        with self.semaphore:
+            self._robots_stopping = True
+            for info in self._run_id_to_runtime_info.values():
+                if isinstance(info, LegacyRobotInfo):
+                    info.cancel()
 
     def get_current_run_state(
         self, offset: int = 0, limit: int = 200, run_type: Optional[str] = None
@@ -353,8 +421,8 @@ def use_runs_state_ctx(db: "Database"):
     try:
         yield _runs_state
     finally:
-        pass
-    _runs_state = None
+        _runs_state.stop_legacy_robots()
+        _runs_state = None
 
 
 def get_global_runs_state() -> RunsState:

@@ -88,7 +88,9 @@ def test_robot_run_delivers_declared_literal_inputs_and_keeps_runtime_configurat
     monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
     monkeypatch.setattr(_api_robots, "get_rcc_robots", lambda: rcc)
     monkeypatch.setattr(
-        _api_robots, "get_settings", lambda: SimpleNamespace(datadir=tmp_path)
+        _api_robots,
+        "get_settings",
+        lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
     )
     value = 'alternate \\ path="quoted"\n雪 $(echo literal); = value'
     background = fastapi.BackgroundTasks()
@@ -359,7 +361,9 @@ def test_pinned_rcc_executes_selected_task_with_declared_inputs(
     monkeypatch.setattr(_artifact_storage, "get_artifact_storage", lambda: storage)
     monkeypatch.setattr(_api_robots, "get_rcc_robots", lambda: rcc)
     monkeypatch.setattr(
-        _api_robots, "get_settings", lambda: SimpleNamespace(datadir=tmp_path)
+        _api_robots,
+        "get_settings",
+        lambda: SimpleNamespace(datadir=tmp_path, max_processes=2),
     )
     with create_db(tmp_path / "runs.db") as db, use_runs_state_ctx(db):
         for inputs, expected in [
