@@ -878,6 +878,7 @@ class TunnelManager:
         self.preferred_provider = preferred_provider
         self.active_tunnel: Optional[TunnelInfo] = None
         self._stop_callbacks: list[Callable[[], None]] = []
+        self._transition = asyncio.Lock()
         self._providers = [
             LocalhostRunProvider(),
             BoreProvider(),
@@ -933,8 +934,14 @@ class TunnelManager:
         Raises:
             RuntimeError: If no tunnel provider is available or all fail
         """
-        provider_to_use = provider or self.preferred_provider
+        async with self._transition:
+            if self.active_tunnel is not None:
+                raise RuntimeError(
+                    "A tunnel is already active. Stop it before starting again."
+                )
+            return await self._start(port, provider or self.preferred_provider)
 
+    async def _start(self, port: int, provider_to_use: TunnelProvider) -> TunnelInfo:
         if provider_to_use != TunnelProvider.AUTO:
             # Use specific provider
             p = self._get_provider(provider_to_use)
@@ -976,6 +983,10 @@ class TunnelManager:
 
     async def stop(self) -> None:
         """Stop the active tunnel."""
+        async with self._transition:
+            await self._stop()
+
+    async def _stop(self) -> None:
         try:
             if self.active_tunnel:
                 provider = self._get_provider(self.active_tunnel.provider)

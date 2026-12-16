@@ -8546,3 +8546,22 @@ A cancellation request is distinct from process-tree stop confirmation.
 Database connection or commit failure can still require operator recovery.
 Do not reuse an unfinished lease or infer distributed ownership from local
 admission.
+
+### Exposure lifecycle feasibility controls
+
+`ExposureSession` is an internal, injected control-plane seam. There is no
+remote management transport or new operator CLI. It uses the existing
+`TunnelManager`. Run `test_exposure_reconcile.py` with temporary private
+Actions home and a stateful in-process provider. Lose the reply after
+each create and delete, restart the local object, and check operation
+counts and unrelated resources. An empty search cannot confirm removal
+of an object whose ID is known. Require an exact read and an unchanged,
+dedicated binding before deletion. A denied, ambiguous or offline result
+keeps cleanup pending and must not remove protection.
+
+Inactive profile reuse requires no management lookup. An active connector
+belongs to its activation. Stop must retain ownership until confirmed, even
+under repeated cancellation. Local admission closes on either deadline.
+Durable state and process identity are different proofs. A new process cannot
+claim another connector based on a journal alone. These controls do not
+qualify a cloud edge, provider entitlement or real client.
