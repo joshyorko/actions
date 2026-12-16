@@ -2175,6 +2175,12 @@ separate from enrolled native recovery and its fenced claims.
 
 The MongoDB service regression exercises no-op, mixed expiry, competing callers,
 re-reservation and refusal of enrolled queues on the repository-owned replica set.
+The installed-wheel gate records these cases separately in
+`ordinary-mongo-recovery.xml` and `ordinary-mongo-recovery.log`. Keep both
+callers behind the barrier until they have read the same expired set, then
+compare each result with that caller's successful conditional writes through
+the guarded collection. A barrier before the scan cannot ensure contention.
+
 Floci's DocumentDB lane
 uses a standalone MongoDB engine; neither that emulator nor the replica-set test
 establishes AWS DocumentDB compatibility or production failover behavior.

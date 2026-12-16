@@ -148,9 +148,9 @@ def test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup(mongo_
     )
 
 
-def test_mongodb_ordinary_recovery_reports_only_own_transitions(mongo_adapter):
+def test_mongodb_ordinary_recovery_reports_only_own_transitions(mongo_adapter, monkeypatch):
     from datetime import datetime, timedelta, timezone
-    from threading import Barrier
+    from threading import Barrier, local
 
     adapter = mongo_adapter
     adapter.orphan_timeout_minutes = 30
@@ -164,12 +164,35 @@ def test_mongodb_ordinary_recovery_reports_only_own_transitions(mongo_adapter):
         {"$set": {"timestamps.reserved_at": datetime.now(timezone.utc) - timedelta(hours=1)}},
     )
     barrier = Barrier(2)
+    caller = local()
+    open_collection = adapter._collection
+
+    class ObservedCollection:
+        def __init__(self, *args, **kwargs):
+            self.guarded = open_collection(*args, **kwargs)
+
+        def find(self, *args, **kwargs):
+            # Synchronize only the candidate scan. The authority marker and
+            # every conditional update are handled by the real replica set.
+            candidates = list(self.guarded.find(*args, **kwargs))
+            assert sorted(doc["item_id"] for doc in candidates) == sorted(expired)
+            barrier.wait(timeout=10)
+            return iter(candidates)
+
+        def find_one_and_update(self, *args, **kwargs):
+            doc = self.guarded.find_one_and_update(*args, **kwargs)
+            if doc is not None:
+                caller.transitions.append(doc["item_id"])
+            return doc
 
     def recover():
-        barrier.wait(timeout=10)
-        return adapter.recover_orphaned_work_items()
+        caller.transitions = []
+        result = adapter.recover_orphaned_work_items()
+        assert sorted(result) == sorted(caller.transitions)
+        return result
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(adapter, "_collection", ObservedCollection)
         calls = [pool.submit(recover) for _ in range(2)]
         results = [call.result(timeout=30) for call in calls]
     assert not (set(results[0]) & set(results[1]))

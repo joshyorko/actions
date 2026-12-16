@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TEST = ROOT / "work-items/tests/work_items_tests/test_recovery_conformance.py"
 MONGO_TEST = ROOT / "work-items/tests/work_items_tests/test_mongo_recovery.py"
 POSTGRES_TEST = ROOT / "work-items/tests/work_items_tests/test_postgres_recovery.py"
+ORDINARY_TEST = ROOT / "work-items/tests/work_items_tests/test_persistent_backend_services.py"
 IMAGE_DEFAULTS = {
     "redis": "redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
     "mongodb": "mongo@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1",
@@ -74,6 +75,18 @@ def free_port(container, port):
     return int(port_text)
 
 
+def require_ordinary_recovery_cases(cases):
+    """Do not infer the ordinary adapter's result contract from native recovery."""
+    observed = [entry.rsplit(".", 1)[-1] for entry in cases]
+    for required in (
+        "test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup",
+        "test_mongodb_ordinary_recovery_reports_only_own_transitions",
+        "test_mongodb_ordinary_recovery_refuses_enrolled_queue",
+    ):
+        if observed.count(required) != 1:
+            raise RuntimeError(f"expected one ordinary MongoDB service case: {required}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
@@ -81,7 +94,9 @@ def main():
     parser.add_argument("--redis-image", default=IMAGE_DEFAULTS["redis"])
     parser.add_argument("--mongo-image", default=IMAGE_DEFAULTS["mongodb"])
     parser.add_argument("--postgres-image", default=IMAGE_DEFAULTS["postgresql"])
-    parser.add_argument("--pull-images", action="store_true", help="pull the three pinned upstream fixture images")
+    parser.add_argument(
+        "--pull-images", action="store_true", help="pull the three pinned upstream fixture images"
+    )
     args = parser.parse_args()
     if not args.evidence_dir.is_absolute():
         parser.error("absolute evidence directory required")
@@ -338,6 +353,7 @@ def main():
                 "recovery_conformance": (TEST, "recovery-conformance"),
                 "mongo_recovery": (MONGO_TEST, "mongo-recovery"),
                 "postgres_recovery": (POSTGRES_TEST, "postgres-recovery"),
+                "ordinary_mongo": (ORDINARY_TEST, "ordinary-mongo-recovery"),
             }
             receipt["tests"] = {}
             failed_suites = []
@@ -348,6 +364,7 @@ def main():
                 if suite_name == "postgres_recovery":
                     suite_env["ACTIONS_FENCED_TEST_POSTGRES"] = test_env["TEST_POSTGRES_DSN"]
                     suite_env["ACTIONS_REQUIRE_FENCED_POSTGRES"] = "1"
+                selection = ["-k", "test_mongodb_"] if suite_name == "ordinary_mongo" else []
                 with log.open("w") as output_file:
                     result = subprocess.run(
                         [
@@ -356,6 +373,7 @@ def main():
                             "-m",
                             "pytest",
                             str(test_file),
+                            *selection,
                             "-q",
                             "--junitxml",
                             str(junit),
@@ -382,6 +400,8 @@ def main():
                 if result.returncode or not cases or summary["skipped"]:
                     failed_suites.append(suite_name)
                     continue
+                if suite_name == "ordinary_mongo":
+                    require_ordinary_recovery_cases(summary["cases"])
                 if suite_name == "recovery_conformance":
                     expected = sorted(
                         f"{name}[{backend}]"
