@@ -2433,6 +2433,14 @@ a passing case's `tmp_path` basename while sibling paths still exist.
 Deriving a sibling from that basename can fail before the containment
 assertion runs. Preserve an independent target outside the selected root.
 
+In the shared Runtime `base_case` fixture, import the packages in the
+session directory before copying the initial database to individual
+tests. Snapshot directories are recorded as absolute paths. Run
+`test_server.py::test_full_run` followed by
+`test_server_websockets.py::test_server_websockets` with `-n 0
+-o tmp_path_retention_policy=failed` to verify the second test can
+still execute the imported Action after the first directory disappears.
+
 Action Server's `invoke lint` also runs Ruff check, Ruff format, and isort for
 `src` and `tests`; its `pyproject.toml` sets isort's Black profile. Isort checks
 imports nested inside test functions as well as module-level imports. When a

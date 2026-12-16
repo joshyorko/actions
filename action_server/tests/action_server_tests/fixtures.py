@@ -211,8 +211,8 @@ def base_case(
     if not os.path.exists(initial_db_version):
         pack1 = get_in_resources("calculator")
         pack2 = get_in_resources("greeter")
-        # Will have to generate the environment...
-
+        # The database stores absolute snapshot paths. Keep those snapshots
+        # alive for every test that reuses the session's initial database.
         actions_server_run(
             [
                 "import",
@@ -221,13 +221,12 @@ def base_case(
                 "--db-file=server.db",
                 "-v",
                 "--datadir",
-                p,
+                persistent_dir,
             ],
             returncode=0,
         )
-        shutil.copy(db_path, initial_db_version)
-    else:
-        shutil.copy(initial_db_version, db_path)
+        shutil.copy(persistent_dir / "server.db", initial_db_version)
+    shutil.copy(initial_db_version, db_path)
 
     assert db_path.exists()
     db = Database(db_path)
