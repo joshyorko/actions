@@ -111,7 +111,7 @@ const TableHead = React.forwardRef<
 ));
 TableHead.displayName = "TableHead";
 
-const TableCell = React.forwardRef<
+const TableCell = React.memo(React.forwardRef<
   HTMLTableCellElement,
   React.TdHTMLAttributes<HTMLTableCellElement>
 >(({ className, ...props }, ref) => (
@@ -120,7 +120,7 @@ const TableCell = React.forwardRef<
     className={cn("p-4 align-middle text-sm text-card-foreground", className)}
     {...props}
   />
-));
+)));
 TableCell.displayName = "TableCell";
 
 const TableCaption = React.forwardRef<

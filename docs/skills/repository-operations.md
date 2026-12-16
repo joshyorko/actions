@@ -8697,3 +8697,10 @@ revocation independently. A missing resource without that retirement
 receipt is inconclusive. Retain cleanup pending and keep protection in
 place. Use `test_exposure_retirement.py` for interrupted acknowledgements
 and stalled steps. These are local controls, not a live provider receipt.
+
+For the Runtime table update benchmark, retain the paired mount and
+update samples with `npm exec vitest -- run __tests__/performance/Table.perf.test.tsx
+--maxWorkers=1 --silent=false`. Compare the same worker count and changed-cell
+pattern. Memoized cells can skip unchanged primitive children. Verify changed
+values and retained row identities as well as the ratio. A single-worker
+sample does not replace the full frontend suite or measure browser layout.
