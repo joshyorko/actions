@@ -8657,6 +8657,13 @@ list as well as the schedule and execution history. Dismissing confirmation
 must leave the request count unchanged. Accepting it once must refresh the
 planned time without erasing the last recorded attempt.
 
+In the compiled navigation fixture, check nested log and artifact routes
+at 320, 768 and 1440 pixels. Verify the current link, keyboard focus and
+forced-color visibility separately from the scoped axe rules. Wait for
+fonts and finite animations before comparing screenshot bytes. Keep the
+exact repeatability check enabled. These browser checks do not establish
+screen-reader behavior on every platform.
+
 ### Interpreting a full Runtime run
 
 For a non-snapshot import check, run the datadir, external and escaping-link

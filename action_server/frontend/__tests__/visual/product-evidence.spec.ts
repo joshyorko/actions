@@ -140,6 +140,14 @@ const capture = async (
     ),
   ).toBe(true);
   await page.keyboard.press("Tab");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const finite = document.getAnimations().filter(animation =>
+      animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime)
+    );
+    await Promise.allSettled(finite.map(animation => animation.finished));
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
   const screenshot = `${route.slice(1).replaceAll("/", "-")}-${state}-${theme}-${viewport.width}x${viewport.height}.png`;
   const screenshotPath = join(output, screenshot);
   await page.screenshot({
@@ -426,6 +434,48 @@ test("collapsed navigation keeps accessible labels and keyboard focus", async ({
   await expect(
     navigation.getByRole("link", { name: "Actions" }),
   ).toBeVisible();
+});
+
+test("navigation stays legible and marks nested Run routes across widths", async ({ page }) => {
+  for (const [width, theme, route] of [
+    [320, "light", "/logs/run-failed"],
+    [768, "dark", "/artifacts/run-passed"],
+    [1440, "light", "/runs"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 920 });
+    await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme });
+    await page.goto(route);
+    await page.evaluate(value => {
+      localStorage.setItem("view-settings", JSON.stringify({ theme: value }));
+    }, theme);
+    await page.reload();
+    const open = page.getByRole("button", { name: "Open menu" });
+    if (await open.isVisible()) await open.press("Enter");
+    const nav = page.getByRole("navigation", { name: "Runtime navigation" });
+    const runs = nav.getByRole("link", { name: "Runs", exact: true });
+    await expect(runs).toHaveAttribute("aria-current", "page");
+    await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+    for (const name of ["Overview", "Runs", "Actions", "Robots", "Work Items", "Schedules", "Analytics"]) {
+      const link = nav.getByRole("link", { name, exact: true });
+      await link.focus();
+      await expect(link).toBeFocused();
+      await expect(link).toBeInViewport();
+    }
+    await page.addScriptTag({ path: join(root, "node_modules/axe-core/axe.min.js") });
+    const issues = await nav.evaluate(async node => {
+      const { axe } = window as Window & { axe: typeof import("axe-core") };
+      const result = await axe.run(node as HTMLElement, {
+        runOnly: { type: "rule", values: ["color-contrast", "link-name", "aria-valid-attr-value"] },
+      });
+      return result.violations.map(({ id, nodes }) => [id, nodes.map(n => n.target)]);
+    });
+    expect(issues).toEqual([]);
+    await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
+    await runs.focus();
+    await expect(runs).toBeFocused();
+    await expect(runs).toBeInViewport();
+    await page.emulateMedia({ forcedColors: "none" });
+  }
 });
 
 test("mobile navigation routes to a supported page and returns focus", async ({
