@@ -244,11 +244,10 @@ def test_rejects_invalid_destination_before_read_or_modification(
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo", "directory"])
 def test_unsafe_source_objects_are_rejected_without_stage_entries(
-    tmp_path, root_fd, destination, kind
+    tmp_path, tmp_path_factory, root_fd, destination, kind
 ):
     destination_path, destination_fd = destination
-    outside = tmp_path.parent / f"outside-stage-{tmp_path.name}"
-    outside.mkdir()
+    outside = tmp_path_factory.mktemp("outside-stage")
     target = outside / "secret"
     target.write_bytes(b"private")
     selected = tmp_path / "selected"

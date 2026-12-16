@@ -83,10 +83,11 @@ def test_policy_rejection_precedes_any_content_read(
 @pytest.mark.parametrize(
     "kind", ["leaf_link", "parent_link", "hardlink", "fifo", "directory", "privileged"]
 )
-def test_unsafe_objects_are_not_read(tmp_path, root_fd, monkeypatch, kind):
+def test_unsafe_objects_are_not_read(
+    tmp_path, tmp_path_factory, root_fd, monkeypatch, kind
+):
     reader = _reader()
-    outside = tmp_path.parent / f"outside-{tmp_path.name}"
-    outside.mkdir()
+    outside = tmp_path_factory.mktemp("outside-read")
     target = outside / "secret"
     target.write_bytes(b"must not read")
     selected = tmp_path / "selected"
