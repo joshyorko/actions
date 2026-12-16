@@ -39,9 +39,20 @@ def test_static_artifacts_preserve_file_and_range_responses(tmp_path):
     path = "/artifacts/run-a/payload.bin"
     etag = response.headers["etag"]
     assert client.get(path, headers={"If-None-Match": etag}).status_code == 304
-    assert client.get(path, headers={"If-Modified-Since": response.headers["last-modified"]}).status_code == 304
-    assert client.get(path, headers={"Range": "bytes=2-5", "If-Range": etag}).content == b"2345"
-    assert client.get(path, headers={"Range": "bytes=2-5", "If-Range": '"stale"'}).content == b"0123456789"
+    assert (
+        client.get(
+            path, headers={"If-Modified-Since": response.headers["last-modified"]}
+        ).status_code
+        == 304
+    )
+    assert (
+        client.get(path, headers={"Range": "bytes=2-5", "If-Range": etag}).content
+        == b"2345"
+    )
+    assert (
+        client.get(path, headers={"Range": "bytes=2-5", "If-Range": '"stale"'}).content
+        == b"0123456789"
+    )
     assert client.get(path, headers={"Range": "bytes=100-"}).status_code == 416
     assert client.get(path, headers={"Range": "invalid"}).status_code == 400
     multipart = client.get(path, headers={"Range": "bytes=0-1,8-9"})
@@ -49,6 +60,17 @@ def test_static_artifacts_preserve_file_and_range_responses(tmp_path):
     assert multipart.headers["content-type"].startswith("multipart/byteranges;")
     assert b"01" in multipart.content and b"89" in multipart.content
     assert len(multipart.content) == int(multipart.headers["content-length"])
+    assert "content-range" not in multipart.headers
+    boundary = multipart.headers["content-type"].split("boundary=", 1)[1].encode()
+    assert multipart.content.split(b"--" + boundary) == [
+        b"",
+        b"\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 0-1/10\r\n\r\n01\r\n",
+        b"\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 8-9/10\r\n\r\n89\r\n",
+        b"--\r\n",
+    ]
+    head = client.head(path, headers={"Range": "bytes=0-1,8-9"})
+    assert head.status_code == 206 and not head.content
+    assert head.headers["content-length"] == multipart.headers["content-length"]
     assert not client.head(path).content
 
 
@@ -469,7 +491,8 @@ def test_static_metadata_rechecked_before_conditional_response(tmp_path):
     old = _static_client(tmp_path).get("/artifacts/output.txt")
     assert old.status_code == 200
     scope = {
-        "type": "http", "method": "GET",
+        "type": "http",
+        "method": "GET",
         "headers": [(b"if-none-match", old.headers["etag"].encode())],
     }
     response = asyncio.run(static.get_response("output.txt", scope))
@@ -488,6 +511,10 @@ def test_static_metadata_rechecked_before_conditional_response(tmp_path):
     assert headers[b"content-length"] == b"6"
     assert headers[b"etag"] != old.headers["etag"].encode()
     assert b"".join(m["body"] for m in messages[1:]) == b"second"
+    current = _static_client(tmp_path).get(
+        "/artifacts/output.txt", headers={"If-None-Match": headers[b"etag"].decode()}
+    )
+    assert current.status_code == 304 and not current.content
 
 
 def test_storage_rejects_symlink_in_root_ancestor(tmp_path):

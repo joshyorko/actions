@@ -176,20 +176,16 @@ class _ConfiguredAPIKeyMiddleware:
 
 
 class _ArtifactStaticFiles(StaticFiles):
-    async def get_response(self, path, scope):
-        from starlette.responses import FileResponse
-
+    def file_response(self, full_path, stat_result, scope, status_code=200):
         from ._artifact_response import ArtifactFileResponse
 
-        response = await super().get_response(path, scope)
-        if isinstance(response, FileResponse):
-            return ArtifactFileResponse(
-                response.path,
-                status_code=response.status_code,
-                headers=response.headers,
-                stat_result=response.stat_result,
-            )
-        return response
+        # Evaluate conditional headers only once the selected file is open.
+        return ArtifactFileResponse(
+            full_path,
+            status_code=status_code,
+            stat_result=stat_result,
+            is_not_modified=self.is_not_modified,
+        )
 
     def get_path(self, scope) -> str:
         from starlette._utils import get_route_path

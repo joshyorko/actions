@@ -106,6 +106,11 @@ behavior on Windows.
   nested download in the browser, plus the attachment filename, unchanged
   bytes, byte ranges, missing file and wrong-key responses against Runtime.
   Keep the console preview on the bounded endpoint.
+  For conditional GETs compare validators from the open file at send time.
+  In `test_artifact_storage.py`, verify each multipart range has its own
+  content range and that GET and HEAD agree on the full encoded length.
+  Recheck these cases on Starlette upgrades because its range dispatch
+  hooks are version-specific.
 
 - Robot discovery can omit malformed packages and report an empty environment
   hash. A listed task does not establish execution readiness. A missing match
