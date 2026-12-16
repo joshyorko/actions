@@ -219,26 +219,9 @@ export function AnalyticsPage(): JSX.Element {
   const chartData = daysQuery.error ? [] : daysQuery.data ?? [];
   const runsByAction = actionQuery.error ? undefined : actionQuery.data;
 
-  if (summary?.total_runs === 0 && !daysQuery.error && !actionQuery.error &&
-      !daysQuery.isLoading && !actionQuery.isLoading &&
-      !chartData.some(day => day.total) && !runsByAction?.length) {
-    return (
-      <div className="h-full space-y-4 p-6 animate-fadeInUp">
-        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-12 text-center min-h-[400px]">
-          <div className="mb-4 rounded-full bg-primary/10 p-4">
-            <ChartIcon className="h-8 w-8 text-primary" />
-          </div>
-          <h2 className="text-lg font-semibold text-foreground">
-            No analytics data yet
-          </h2>
-          <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-            Run some actions to generate analytics data. Statistics will appear
-            here once runs are recorded.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const empty = summary?.total_runs === 0 && !daysQuery.error && !actionQuery.error &&
+    !daysQuery.isLoading && !actionQuery.isLoading &&
+    !chartData.some(day => day.total) && !runsByAction?.length;
 
   return (
     <div className="h-full space-y-6 p-6 animate-fadeInUp">
@@ -259,6 +242,9 @@ export function AnalyticsPage(): JSX.Element {
         </div>
       </div>
 
+      {empty && (
+        <p role="status" className="text-muted-foreground">No analytics data yet</p>
+      )}
       {summaryQuery.error ? (
         <MetricFailure label="summary metrics" error={summaryQuery.error} retry={() => void summaryQuery.refetch()} />
       ) : !summary ? (

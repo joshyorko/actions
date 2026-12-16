@@ -339,9 +339,10 @@ const dispatchRequest = (req, res) => {
     const day = params.get("day");
     const action = params.get("action");
     const pkg = params.get("package");
+    const search = params.get("search")?.toLowerCase();
     if (
       [...params.keys()].some(key =>
-        !["limit", "offset", "run_type", "status", "day", "action", "package"].includes(key) ||
+        !["limit", "offset", "run_type", "status", "day", "action", "package", "search"].includes(key) ||
         params.getAll(key).length !== 1
       ) ||
       !Number.isInteger(limit) || limit < 1 || limit > 200 ||
@@ -354,6 +355,7 @@ const dispatchRequest = (req, res) => {
       (!day || run.start_time.slice(0, 10) === day) &&
       (!action || run.action_name === action) &&
       (!pkg || packageName(run) === pkg) &&
+      (!search || [run.id, run.action_name, run.robot_task_name].some(value => value?.toLowerCase().includes(search))) &&
       (status === null || run.status === statuses.indexOf(status))
     ).slice(offset, offset + limit);
     if (state === "loading") return delayed(req, res, page);
@@ -463,10 +465,15 @@ const dispatchRequest = (req, res) => {
     );
   if (req.method === "GET" && url.pathname.startsWith("/api/analytics/")) {
     const rows = state === "empty" ? [] : runs;
+    const metricsResponse = (payload) => {
+      if (state === "error") return send(res, 500, { detail: "Fixture metrics unavailable" });
+      if (state === "loading") return delayed(req, res, payload);
+      return send(res, 200, payload);
+    };
     if (url.pathname === "/api/analytics/summary" && !url.search) {
       const stats = metrics(rows);
       const completed = stats.passed + stats.failed;
-      return send(res, 200, {
+      return metricsResponse({
         total_runs: rows.length, completed_runs: completed,
         success_rate: completed ? Number((100 * stats.passed / completed).toFixed(1)) : 0,
         avg_duration_ms: stats.avg_duration_ms, duration_samples: stats.duration_samples,
@@ -478,13 +485,13 @@ const dispatchRequest = (req, res) => {
         package_name: pkg.name, action_name: action.name,
         ...metrics(rows.filter(run => run.run_type === "action" && run.action_id === action.id)),
       })));
-      return send(res, 200, groups.filter(group => group.total).sort((a, b) => b.total - a.total));
+      return metricsResponse(groups.filter(group => group.total).sort((a, b) => b.total - a.total));
     }
     const days = Number(url.searchParams.get("days"));
     if (url.pathname === "/api/analytics/runs-by-day" &&
       url.searchParams.size === 1 && [1, 7, 30].includes(days)) {
       const midnight = Date.parse(fixtureToday + "T00:00:00Z");
-      return send(res, 200, Array.from({ length: days }, (_, index) => {
+      return metricsResponse(Array.from({ length: days }, (_, index) => {
         const date = new Date(midnight - (days - 1 - index) * 86400000).toISOString().slice(0, 10);
         const bucket = { date, total: 0, passed: 0, failed: 0, not_run: 0, running: 0, cancelled: 0, other: 0 };
         for (const run of rows.filter(item => item.start_time.startsWith(date))) {
@@ -545,7 +552,11 @@ const dispatchRequest = (req, res) => {
       404,
       `Unsupported fixture request: ${req.method} ${url.pathname}${url.search}`,
     );
-  if (req.method !== "GET" || url.search)
+  const sharedAnalytics = url.pathname === "/analytics" &&
+    [...url.searchParams.keys()].every(key =>
+      ["days", "status"].includes(key) && url.searchParams.getAll(key).length === 1
+    );
+  if (req.method !== "GET" || (url.search && !sharedAnalytics))
     return reject(
       res,
       404,

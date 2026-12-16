@@ -27,6 +27,11 @@ function mount(search: string, missing = '') {
     vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
       calls.push(path);
+      if (missing === 'empty') {
+        return Response.json(path.endsWith('/summary')
+          ? { total_runs: 0, completed_runs: 0, duration_samples: 0, runs_today: 0 }
+          : []);
+      }
       if (missing && path.includes(missing))
         return new Response('unavailable detail', { status: 403 });
       if (path.endsWith('/summary'))
@@ -70,6 +75,14 @@ function mount(search: string, missing = '') {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('keeps the requested window editable even before the first Run', async () => {
+  mount('?days=7&status=failed', 'empty');
+  expect(await screen.findByText('No analytics data yet')).toBeInTheDocument();
+  expect(screen.getByLabelText('UTC calendar days')).toHaveValue('7');
+  expect(screen.getByLabelText('Daily status')).toHaveValue('failed');
+  expect(screen.getAllByText(/Last fetched/).length).toBeGreaterThan(0);
+});
 
 it('restores a shared UTC window and status, filters the accessible table, and preserves the route', async () => {
   const calls = mount('?days=7&status=failed&view=inspect');

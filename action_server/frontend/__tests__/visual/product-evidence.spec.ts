@@ -574,11 +574,34 @@ test("restores Analytics filters and opens the exact UTC failure", async ({ page
   await expect(page.getByLabel("Status")).toHaveValue("failed");
   await expect(page.locator("tbody tr")).toHaveCount(1);
   await expect(page.locator("tbody tr").first()).toContainText("run-failed");
+  const search = page.getByPlaceholder("Filter by name or run id");
+  await search.fill("unmatched");
+  await expect(page.getByText("No runs match these filters.")).toBeVisible();
+  await search.fill("run-failed");
+  await expect(page.locator("tbody tr").first()).toContainText("run-failed");
   await page.goBack();
   await expect(page.getByLabel("Daily status")).toHaveValue("failed");
   await page.getByLabel("UTC calendar days").selectOption("1");
   await expect(page).toHaveURL(`${runtimeOrigin}/analytics?days=1&status=failed`);
   await expect(page.locator("details table tbody tr")).toHaveCount(1);
+});
+
+test("keeps Analytics controls during empty, failed and refreshing states", async ({ context, page }) => {
+  const mode = (value: string) => context.addCookies([
+    { name: "product-evidence", value, url: runtimeOrigin },
+  ]);
+  await mode("empty");
+  await page.goto("/analytics?days=7&status=running");
+  await expect(page.getByText("No analytics data yet")).toBeVisible();
+  await expect(page.getByLabel("Daily status")).toHaveValue("running");
+  await mode("error");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Retry daily counts" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry action metrics" })).toBeVisible();
+  await mode("ready");
+  await page.getByRole("button", { name: "Retry daily counts" }).click();
+  await expect(page.locator("details table tbody tr")).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "Retry summary metrics" })).toBeVisible();
 });
 
 test("captures empty and API error product states", async ({
