@@ -558,6 +558,29 @@ test("captures loaded desktop and mobile product routes", async ({
   expect(trace.suggestedFilename()).toBe("trace.txt");
 });
 
+test("restores Analytics filters and opens the exact UTC failure", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/analytics?days=7&status=failed");
+  await expect(page.getByLabel("UTC calendar days")).toHaveValue("7");
+  await expect(page.getByLabel("Daily status")).toHaveValue("failed");
+  await page.getByText("Daily counts table (UTC)").click();
+  const table = page.locator("details table");
+  await expect(table.getByRole("columnheader")).toHaveText(["Date", "Failed"]);
+  await expect(table.locator("tbody tr")).toHaveCount(7);
+  const selected = table.getByRole("row").filter({ hasText: "2026-01-03" });
+  await selected.getByRole("link", { name: "1" }).click();
+  await expect(page).toHaveURL(`${runtimeOrigin}/runs?day=2026-01-03&status=failed`);
+  await expect(page.getByLabel("UTC day")).toHaveValue("2026-01-03");
+  await expect(page.getByLabel("Status")).toHaveValue("failed");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await expect(page.locator("tbody tr").first()).toContainText("run-failed");
+  await page.goBack();
+  await expect(page.getByLabel("Daily status")).toHaveValue("failed");
+  await page.getByLabel("UTC calendar days").selectOption("1");
+  await expect(page).toHaveURL(`${runtimeOrigin}/analytics?days=1&status=failed`);
+  await expect(page.locator("details table tbody tr")).toHaveCount(1);
+});
+
 test("captures empty and API error product states", async ({
   context,
   page,

@@ -1,5 +1,4 @@
-import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   BarChart,
   Bar,
@@ -14,7 +13,7 @@ import {
 } from 'recharts';
 
 import { Loading } from '@/core/components/ui/Loading';
-import { ErrorBanner } from '@/core/components/ui/ErrorBanner';
+import { RuntimeApiError } from '@/shared/runtime-api';
 import { Badge } from '@/core/components/ui/Badge';
 import { cn } from '@/shared/utils/cn';
 import {
@@ -65,11 +64,11 @@ function ChartIcon({ className }: IconProps): JSX.Element {
   );
 }
 
-function TrendUpIcon({ className }: IconProps): JSX.Element {
+function CalendarIcon({ className }: IconProps): JSX.Element {
   return (
     <SvgIcon className={className}>
-      <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
-      <polyline points="16 7 22 7 22 13" />
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 3v4m10-4v4M3 10h18" />
     </SvgIcon>
   );
 }
@@ -106,7 +105,6 @@ interface SummaryCardProps {
   value: string | number;
   subtitle?: string;
   icon: React.ComponentType<IconProps>;
-  trend?: 'up' | 'down' | 'neutral';
 }
 
 // Summary Card Component
@@ -115,7 +113,6 @@ function SummaryCard({
   value,
   subtitle,
   icon: Icon,
-  trend,
 }: SummaryCardProps): JSX.Element {
   return (
     <div className="rounded-lg border border-border bg-card p-6 shadow-sm transition-all duration-200 hover:shadow-md">
@@ -127,16 +124,6 @@ function SummaryCard({
       </div>
       <div className="mt-3 flex items-baseline gap-2">
         <span className="text-3xl font-bold text-card-foreground">{value}</span>
-        {trend && (
-          <TrendUpIcon
-            className={cn(
-              'h-4 w-4',
-              trend === 'up' && 'text-green-500',
-              trend === 'down' && 'rotate-180 text-red-500',
-              trend === 'neutral' && 'text-muted-foreground'
-            )}
-          />
-        )}
       </div>
       {subtitle && (
         <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>
@@ -160,17 +147,6 @@ function calculateSuccessRate(passed: number, failed: number): string {
   return ((passed / total) * 100).toFixed(1);
 }
 
-// Get trend indicator based on success rate
-function getTrend(successRate: number): 'up' | 'down' | 'neutral' {
-  if (successRate >= 90) {
-    return 'up';
-  }
-  if (successRate >= 70) {
-    return 'neutral';
-  }
-  return 'down';
-}
-
 // Get badge variant based on success rate
 function getBadgeVariant(successRate: number): 'success' | 'warning' | 'error' {
   if (successRate >= 90) {
@@ -182,56 +158,70 @@ function getBadgeVariant(successRate: number): 'success' | 'warning' | 'error' {
   return 'error';
 }
 
+const series = {
+  total: ['Total', '#2563eb'],
+  passed: ['Passed', '#15803d'],
+  failed: ['Failed', '#b91c1c'],
+  not_run: ['Not run', '#7e22ce'],
+  running: ['Running', '#a16207'],
+  cancelled: ['Cancelled', '#475569'],
+  other: ['Other', '#be185d'],
+} as const;
+type Series = keyof typeof series;
+const seriesKeys = Object.keys(series) as Series[];
+
+function MetricFailure({ label, error, retry }: {
+  label: string;
+  error: Error;
+  retry: () => void;
+}) {
+  const status = error instanceof RuntimeApiError ? error.status : 0;
+  const message = status === 401 || status === 403
+    ? `Access to ${label} denied.`
+    : status === 404 || status === 501
+      ? `This Runtime does not provide ${label}.`
+      : `Could not load ${label}.`;
+  return (
+    <div role="alert" className="space-y-2">
+      <p>{message}</p>
+      <button className="focus-ring underline" type="button" onClick={retry}>Retry {label}</button>
+    </div>
+  );
+}
+
+function Freshness({ updated }: { updated: number }) {
+  if (!updated) return null;
+  const date = new Date(updated);
+  return (
+    <p className="text-xs text-muted-foreground">
+      Last fetched <time dateTime={date.toISOString()}>{date.toLocaleString()}</time>
+    </p>
+  );
+}
+
 export function AnalyticsPage(): JSX.Element {
-  const [days, setDays] = useState(30);
-  const [status, setStatus] = useState('all');
-  const {
-    data: summary,
-    isLoading: summaryLoading,
-    error: summaryError,
-  } = useAnalyticsSummary();
-  const {
-    data: runsByDay,
-    isLoading: runsByDayLoading,
-    error: runsByDayError,
-  } = useRunsByDay(days);
-  const {
-    data: runsByAction,
-    isLoading: runsByActionLoading,
-    error: runsByActionError,
-  } = useRunsByAction();
-
-  const isLoading = summaryLoading || runsByDayLoading || runsByActionLoading;
-  const error = summaryError || runsByDayError || runsByActionError;
-
-  // Prepare chart data
-  const chartData = useMemo(() => {
-    if (!runsByDay) return [];
-    return runsByDay.map((item) => ({
-      ...item,
-      displayDate: item.date,
-    }));
-  }, [runsByDay]);
-
-  if (isLoading) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <Loading text="Loading analytics..." />
-      </div>
-    );
+  const [params, setParams] = useSearchParams();
+  const selectedDays = params.get('days');
+  const days = selectedDays === '1' || selectedDays === '7' ? Number(selectedDays) : 30;
+  const status = seriesKeys.find((key) => key !== 'total' && key === params.get('status')) ?? 'all';
+  const selected: Series[] = status === 'all' ? seriesKeys : [status];
+  function updateFilter(key: 'days' | 'status', value: string) {
+    const next = new URLSearchParams(params);
+    if (value === (key === 'days' ? '30' : 'all')) next.delete(key);
+    else next.set(key, value);
+    setParams(next);
   }
 
-  if (error) {
-    return (
-      <div className="p-6">
-        <ErrorBanner
-          message={`Unable to load analytics: ${error instanceof Error ? error.message : 'Unknown error'}`}
-        />
-      </div>
-    );
-  }
+  const summaryQuery = useAnalyticsSummary();
+  const daysQuery = useRunsByDay(days);
+  const actionQuery = useRunsByAction();
+  const summary = summaryQuery.error ? undefined : summaryQuery.data;
+  const chartData = daysQuery.error ? [] : daysQuery.data ?? [];
+  const runsByAction = actionQuery.error ? undefined : actionQuery.data;
 
-  if (!summary || summary.total_runs === 0) {
+  if (summary?.total_runs === 0 && !daysQuery.error && !actionQuery.error &&
+      !daysQuery.isLoading && !actionQuery.isLoading &&
+      !chartData.some(day => day.total) && !runsByAction?.length) {
     return (
       <div className="h-full space-y-4 p-6 animate-fadeInUp">
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/30 p-12 text-center min-h-[400px]">
@@ -263,13 +253,19 @@ export function AnalyticsPage(): JSX.Element {
               Analytics
             </h1>
             <p className="text-sm text-muted-foreground">
-              Monitor action execution metrics and performance trends
+              Run counts use the visible Runtime history. Daily filters apply only to the UTC series.
             </p>
           </div>
         </div>
       </div>
 
-      {/* Summary Cards */}
+      {summaryQuery.error ? (
+        <MetricFailure label="summary metrics" error={summaryQuery.error} retry={() => void summaryQuery.refetch()} />
+      ) : !summary ? (
+        <Loading text="Loading summary metrics…" />
+      ) : (
+        <section aria-label="All-time Run metrics">
+        <Freshness updated={summaryQuery.dataUpdatedAt} />
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard
           title="Total Runs"
@@ -282,7 +278,6 @@ export function AnalyticsPage(): JSX.Element {
           value={summary.completed_runs ? `${summary.success_rate}%` : 'N/A'}
           subtitle={`Passed / (passed + failed), ${summary.completed_runs} runs`}
           icon={CheckCircleIcon}
-          trend={summary.completed_runs ? getTrend(summary.success_rate) : undefined}
         />
         <SummaryCard
           title="Avg Duration"
@@ -294,19 +289,22 @@ export function AnalyticsPage(): JSX.Element {
           title="Runs Today"
           value={summary.runs_today.toLocaleString()}
           subtitle="UTC calendar day"
-          icon={TrendUpIcon}
+          icon={CalendarIcon}
         />
       </div>
+
+        </section>
+      )}
 
       {/* Charts Section */}
       <div className="flex flex-wrap gap-4">
         <label>UTC calendar days{' '}
-          <select value={days} onChange={(event) => setDays(Number(event.target.value))}>
+          <select value={days} onChange={(event) => updateFilter('days', event.target.value)}>
             <option value={1}>Today</option><option value={7}>7 days</option><option value={30}>30 days</option>
           </select>
         </label>
         <label>Daily status{' '}
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
+          <select value={status} onChange={(event) => updateFilter('status', event.target.value)}>
             <option value="all">All statuses</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="not_run">Not run</option><option value="running">Running</option><option value="cancelled">Cancelled</option><option value="other">Other</option>
           </select>
         </label>
@@ -320,7 +318,11 @@ export function AnalyticsPage(): JSX.Element {
           <p className="mb-4 text-sm text-muted-foreground">
             Daily run counts for the last {days} UTC calendar {days === 1 ? 'day' : 'days'}, including today. Summary and action metrics are all time.
           </p>
-          {chartData.length > 0 ? (
+          {daysQuery.error ? (
+            <MetricFailure label="daily counts" error={daysQuery.error} retry={() => void daysQuery.refetch()} />
+          ) : daysQuery.isLoading ? (
+            <Loading text="Loading daily counts…" />
+          ) : chartData.length > 0 ? (
             <div className="h-[300px]">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartData}>
@@ -329,7 +331,7 @@ export function AnalyticsPage(): JSX.Element {
                     className="stroke-border"
                   />
                   <XAxis
-                    dataKey="displayDate"
+                    dataKey="date"
                     tick={{ fontSize: 12 }}
                     className="text-muted-foreground"
                   />
@@ -342,8 +344,8 @@ export function AnalyticsPage(): JSX.Element {
                     }}
                   />
                   <Legend />
-                  {(status === 'all' ? ['total', 'passed', 'failed', 'not_run', 'running', 'cancelled', 'other'] : [status]).map((key, index) => (
-                    <Line key={key} type="monotone" dataKey={key} name={key.replace('_', ' ')} stroke={['#2563eb', '#15803d', '#b91c1c', '#7e22ce', '#a16207', '#475569', '#be185d'][index]} strokeWidth={2} dot={{ r: 3 }} />
+                  {selected.map((key) => (
+                    <Line key={key} type="monotone" dataKey={key} name={series[key][0]} stroke={series[key][1]} strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
                   ))}
                 </LineChart>
               </ResponsiveContainer>
@@ -353,13 +355,36 @@ export function AnalyticsPage(): JSX.Element {
               No data available
             </div>
           )}
-          <details className="mt-4">
-            <summary>Daily counts table (UTC)</summary>
-            <div className="overflow-x-auto"><table className="w-full text-sm">
-              <thead><tr>{['Date', 'Total', 'Passed', 'Failed', 'Not run', 'Running', 'Cancelled', 'Other'].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-              <tbody>{chartData.map((day) => <tr key={day.date}><th scope="row">{day.date}</th>{(['total', 'passed', 'failed', 'not_run', 'running', 'cancelled', 'other'] as const).map((key) => <td key={key}>{key === 'other' ? day[key] : <Link to={`/runs?${new URLSearchParams({ day: day.date, ...(key === 'total' ? {} : { status: key }) })}`}>{day[key]}</Link>}</td>)}</tr>)}</tbody>
-            </table></div>
-          </details>
+          {chartData.length > 0 && (
+            <>
+              <Freshness updated={daysQuery.dataUpdatedAt} />
+              <details className="mt-4">
+                <summary>Daily counts table (UTC)</summary>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead><tr>
+                      <th scope="col">Date</th>
+                      {selected.map(key => <th key={key} scope="col">{series[key][0]}</th>)}
+                    </tr></thead>
+                    <tbody>{chartData.map(day => (
+                      <tr key={day.date}>
+                        <th scope="row">{day.date}</th>
+                        {selected.map(key => (
+                          <td key={key}>
+                            {key === 'other' ? day[key] : (
+                              <Link className="focus-ring underline" to={`/runs?${new URLSearchParams({
+                                day: day.date, ...(key === 'total' ? {} : { status: key }),
+                              })}`}>{day[key]}</Link>
+                            )}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              </details>
+            </>
+          )}
         </div>
 
         {/* Runs by Action Chart */}
@@ -370,7 +395,12 @@ export function AnalyticsPage(): JSX.Element {
           <p className="mb-4 text-sm text-muted-foreground">
             Passed and failed runs for the top actions by total execution count; other statuses are excluded from these bars. Robot runs are not included in action breakdowns.
           </p>
-          {runsByAction && runsByAction.length > 0 ? (
+          {runsByAction && <Freshness updated={actionQuery.dataUpdatedAt} />}
+          {actionQuery.error ? (
+            <MetricFailure label="action metrics" error={actionQuery.error} retry={() => void actionQuery.refetch()} />
+          ) : actionQuery.isLoading ? (
+            <Loading text="Loading action metrics…" />
+          ) : runsByAction && runsByAction.length > 0 ? (
             <div className="h-[300px]">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
@@ -401,6 +431,7 @@ export function AnalyticsPage(): JSX.Element {
                   <Legend />
                   <Bar
                     dataKey="passed"
+                    isAnimationActive={false}
                     name="Passed"
                     stackId="a"
                     fill="hsl(142, 76%, 36%)"
@@ -408,6 +439,7 @@ export function AnalyticsPage(): JSX.Element {
                   />
                   <Bar
                     dataKey="failed"
+                    isAnimationActive={false}
                     name="Failed"
                     stackId="a"
                     fill="hsl(0, 84%, 60%)"

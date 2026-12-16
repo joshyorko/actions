@@ -138,6 +138,25 @@ const runs = [
   },
 ];
 const knownRunIds = new Set(runs.map((run) => run.id));
+const fixtureToday = "2026-01-06";
+const statuses = ["not_run", "running", "passed", "failed", "cancelled"];
+function packageName(run) {
+  return actions.find(pkg => pkg.actions.some(action => action.id === run.action_id))?.name;
+}
+function metrics(rows) {
+  const passed = rows.filter(run => run.status === 2).length;
+  const failed = rows.filter(run => run.status === 3).length;
+  const durations = rows.filter(run => [2, 3].includes(run.status) && run.run_time !== null);
+  return {
+    total: rows.length,
+    passed,
+    failed,
+    duration_samples: durations.length,
+    avg_duration_ms: durations.length
+      ? Math.round(1000 * durations.reduce((sum, run) => sum + run.run_time, 0) / durations.length)
+      : 0,
+  };
+}
 const runSummaries = runs.map(
   ({
     id,
@@ -317,18 +336,24 @@ const dispatchRequest = (req, res) => {
     const offset = Number(params.get("offset") ?? "0");
     const type = params.get("run_type");
     const status = params.get("status");
-    const statuses = ["not_run", "running", "passed", "failed", "cancelled"];
+    const day = params.get("day");
+    const action = params.get("action");
+    const pkg = params.get("package");
     if (
       [...params.keys()].some(key =>
-        !["limit", "offset", "run_type", "status"].includes(key) ||
+        !["limit", "offset", "run_type", "status", "day", "action", "package"].includes(key) ||
         params.getAll(key).length !== 1
       ) ||
       !Number.isInteger(limit) || limit < 1 || limit > 200 ||
       !Number.isInteger(offset) || offset < 0 ||
+      (day !== null && !/^\d{4}-\d{2}-\d{2}$/.test(day)) ||
       (status !== null && !statuses.includes(status))
     ) return reject(res, 404, "Unsupported summary filter");
     const page = runSummaries.filter(run =>
       (!type || run.run_type === type) &&
+      (!day || run.start_time.slice(0, 10) === day) &&
+      (!action || run.action_name === action) &&
+      (!pkg || packageName(run) === pkg) &&
       (status === null || run.status === statuses.indexOf(status))
     ).slice(offset, offset + limit);
     if (state === "loading") return delayed(req, res, page);
@@ -436,23 +461,40 @@ const dispatchRequest = (req, res) => {
       "<!doctype html><title>Fixture log</title><pre>deterministic-v1</pre>",
       "text/html",
     );
-  if (
-    req.method === "GET" &&
-    url.pathname === "/api/analytics/summary" &&
-    !url.search
-  )
-    return send(
-      res,
-      200,
-      url.pathname.endsWith("summary")
-        ? {
-            total_runs: 5,
-            success_rate: 0.4,
-            avg_duration_ms: 2062,
-            runs_today: 5,
-          }
-        : [],
-    );
+  if (req.method === "GET" && url.pathname.startsWith("/api/analytics/")) {
+    const rows = state === "empty" ? [] : runs;
+    if (url.pathname === "/api/analytics/summary" && !url.search) {
+      const stats = metrics(rows);
+      const completed = stats.passed + stats.failed;
+      return send(res, 200, {
+        total_runs: rows.length, completed_runs: completed,
+        success_rate: completed ? Number((100 * stats.passed / completed).toFixed(1)) : 0,
+        avg_duration_ms: stats.avg_duration_ms, duration_samples: stats.duration_samples,
+        runs_today: rows.filter(run => run.start_time.slice(0, 10) === fixtureToday).length,
+      });
+    }
+    if (url.pathname === "/api/analytics/runs-by-action" && !url.search) {
+      const groups = actions.flatMap(pkg => pkg.actions.map(action => ({
+        package_name: pkg.name, action_name: action.name,
+        ...metrics(rows.filter(run => run.run_type === "action" && run.action_id === action.id)),
+      })));
+      return send(res, 200, groups.filter(group => group.total).sort((a, b) => b.total - a.total));
+    }
+    const days = Number(url.searchParams.get("days"));
+    if (url.pathname === "/api/analytics/runs-by-day" &&
+      url.searchParams.size === 1 && [1, 7, 30].includes(days)) {
+      const midnight = Date.parse(fixtureToday + "T00:00:00Z");
+      return send(res, 200, Array.from({ length: days }, (_, index) => {
+        const date = new Date(midnight - (days - 1 - index) * 86400000).toISOString().slice(0, 10);
+        const bucket = { date, total: 0, passed: 0, failed: 0, not_run: 0, running: 0, cancelled: 0, other: 0 };
+        for (const run of rows.filter(item => item.start_time.startsWith(date))) {
+          bucket.total++;
+          bucket[statuses[run.status] ?? "other"]++;
+        }
+        return bucket;
+      }));
+    }
+  }
   if (
     req.method === "GET" &&
     ["/api/ws", "/api/ws/summary"].includes(url.pathname) &&

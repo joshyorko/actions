@@ -64,6 +64,12 @@ behavior on Windows.
   during execution for responsiveness evidence.
 - Analytics daily buckets include today and zero-fill 1–366 UTC calendar
   dates. Apply search and UTC day/status filters before the page limit.
+  Share the dashboard's daily view with `/analytics?days=7&status=failed`.
+  The chart and accessible table use the same series. Follow a nonzero cell
+  to the corresponding UTC date and status in Run History. Summary and
+  Action metrics retain their all-time scope. Verify independent query
+  failures and freshness in `AnalyticsWindow.test.tsx`. A single success
+  rate cannot establish a trend.
   A scope containing only pinned Runs must still return the full calendar
   with zero counts in every status bucket and no action identities.
   Offset pagination can shift while Runs change. Unknown statuses cannot
