@@ -541,6 +541,42 @@ def exercise(server, scope, provider, requirements, revision, rcc_digest, out):
 
     with server.running():
         before, handle = read(False)
+    # A correct API key is insufficient after the saved owner's exact
+    # deployment read grant is revoked. Keep the other deployment readable.
+    out["phase"] = "revoke_read"
+    app, revision_id = apps["search"]
+    target = dict(
+        scope,
+        target="deployment",
+        deployment={
+            "workspace_id": workspace,
+            "deployment_id": app,
+            "revision_id": revision_id,
+        },
+        run_permissions=["read"],
+    )
+    server.grant(dict(target, operation="revoke", request_id="remove-search-read"))
+    protected = next(iter(snapshots["page0"][1]))
+    with server.running():
+        with httpx.Client(
+            trust_env=False, timeout=15, base_url=server.origin
+        ) as client:
+            denied = client.get(
+                f"/api/workspaces/{workspace}/outputs/{protected}",
+                headers={"Authorization": "Bearer " + server.key},
+            )
+            require(
+                denied.status_code == 404, "revoked_read_" + str(denied.status_code)
+            )
+        download(server, workspace, handle)
+    out["phase"] = "restore_read"
+    server.grant(
+        dict(
+            target,
+            operation="authorize-exact-deployment",
+            request_id="restore-search-read",
+        )
+    )
     with server.running():
         after, retained = read(True)
         require(retained == handle, "ingestion_handle_changed")
@@ -562,6 +598,8 @@ def exercise(server, scope, provider, requirements, revision, rcc_digest, out):
         "anonymous": 403,
         "wrong_key": 403,
         "foreign_workspace": 404,
+        "revoked_same_identity": 404,
+        "restored_same_identity": 200,
         "owner": 200,
     }
     out["fresh_search_matches"] = True

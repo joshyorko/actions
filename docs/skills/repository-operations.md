@@ -7736,7 +7736,11 @@ scripts/verify_installed_knowledge.py --source-sha "$SHA" --build-manifest
 `--rcc` and the pinned binary path to prepare a private environment. The
 fixture uses Core 1.1.0 inside the generated Action. It exercises local
 operator setup, two pages, failure, authorized HTTP rereads and a new
-search after restart. Keep the supplied build manifest and the clean-source
+search after restart. It also removes the search deployment's read grant
+through the offline owner command. The same authenticated caller must lose
+access to that output while the ingestion corpus remains readable. Restore
+the exact grant and compare retained bytes before a new search.
+Keep the supplied build manifest and the clean-source
 record separately. This is a local frozen Runtime check.
 
 The browser-origin fixture publishes the Node PID through an exclusive
