@@ -288,3 +288,13 @@ Test the embedded Artifacts console and the read-only Canvas query view
 after rebuilding. A host denial must clear prior rows even if an error
 response carries result metadata. The presence of the static asset alone
 does not exercise that protocol path.
+
+### Same-version native candidates
+
+Compare the wrapper and its extracted child with the same build manifest
+before dispatching a probe. A version string alone cannot identify the
+executable. A non-local wrapper refuses an existing same-version extraction
+whose archive marker differs. Preserve that installation and use a fresh
+private home for an independent candidate. Never delete a shared installation
+to force the comparison to pass. Run `TestRejectStaleReleaseExtraction` and
+repeat the conflicting-home check with the built executable.
