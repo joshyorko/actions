@@ -273,6 +273,10 @@ Compare both entries in `_static_contents.FILE_CONTENTS` byte for byte with
 `frontend/dist/index.html` and `frontend/dist-canvas/index.html`. Validate
 the installed wheel again after embedding. A successful Vite build alone
 can leave the Runtime serving the earlier tracked HTML.
+Save the two HTML digests immediately after `npm run test:product-evidence`
+and compare them again after embedding. The browser gate and the Invoke
+task each rebuild the entrypoints. An exact match ties the screenshots
+to the HTML packaged in the Runtime.
 
 For history acceptance, open `/runs` on an isolated Runtime with more than
 two pages of synthetic Runs and large result canaries. Load an older page,
