@@ -2194,7 +2194,9 @@ revocation. Exercise a host session change in `ManagedSession.test.tsx` and
 check the prior selection disappears before the new session is authorized.
 
 For managed SQL expiry, construct a new process with the same database
-and current grants. Verify a higher claim epoch, stale-owner refusal and
-no extra Run or Attempt in `test_expired_managed_claim_is_reclaimed_by_fresh_process`.
+and current grants. In `test_expired_managed_claim_is_reclaimed_by_fresh_process`,
+verify a higher epoch and managed renewal by the new owner. Check that the
+old claim cannot renew or finish with outputs through the fenced SQL queue.
+Require the original review to survive without an extra Work Item, Run or Attempt.
 An unlaunched claim is distinct from a mid-effect cancellation. The latter
 requires reconciliation before retry.

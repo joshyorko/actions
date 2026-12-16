@@ -9,9 +9,11 @@ from uuid import uuid4
 import pytest
 from action_server_tests import test_invoice_review as fixture_source
 from action_server_tests.test_managed_work_items_sql_service import _queue
+from actions.work_items._fencing import ClaimRejected, WorkItemClaim
+from actions.work_items._types import State
 
 from actions.server._models import Run
-from actions.server.data_queries.review_models import FencedWorkItem
+from actions.server.data_queries.review_models import FencedWorkItem, InvoiceReview
 from actions.server.foundry.models import FoundryAccessGrant
 from actions.server.foundry.sql_authorization import reference_grant_subject
 from actions.server.managed_work_items.api import ManagedError
@@ -67,6 +69,7 @@ def test_expired_managed_claim_is_reclaimed_by_fresh_process(reviewed, tmp_path)
             lease_seconds=120,
         ),
     )["claim"]
+    retained_review = db.all(InvoiceReview)
     run_count = len(db.all(Run))
     attempt_count = len(db.all(RunAttempt))
     with db.transaction():
@@ -118,6 +121,24 @@ def test_expired_managed_claim_is_reclaimed_by_fresh_process(reviewed, tmp_path)
                 lease_seconds=30,
             ),
         )
+    fresh = service.call(
+        ManagedCaller(actor=actor, worker_id=second_worker),
+        Renew(
+            operation="items.renew",
+            queue=queue,
+            idempotency_key="w2-fresh-owner-renew",
+            claim=recovered,
+            lease_seconds=120,
+        ),
+    )
+    assert fresh["claim"] == recovered
+
+    stale = WorkItemClaim(first["item_id"], first_worker, first["epoch"])
+    with pytest.raises(ClaimRejected):
+        reviews.queue(scope).finish_fenced(
+            stale, State.DONE, outputs=({"stale": True},)
+        )
+    assert db.all(InvoiceReview) == retained_review
     current = db.first(
         FencedWorkItem,
         "SELECT * FROM fenced_work_item WHERE id=? AND workspace_id=? AND queue_name=?",
