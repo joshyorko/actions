@@ -484,6 +484,15 @@ the effect without destination reconciliation. Test takeover contention in
 These controls belong to ordinary SQLite queues. A Runtime cancellation
 receipt alone neither identifies the SDK claim nor authorizes its mutation.
 
+For an installed-wheel cancellation regression, run the
+`work-items/scripts/verify_ordinary_cancel.py` script with `--wheel` and an
+independently recorded `--sha256` from outside the checkout, using an
+environment already installed from that wheel. The driver checks wheel origin
+and loaded module bytes, terminates an isolated synthetic worker, waits for
+SQLite lease expiry, and checks the held claim and quarantine after reopening.
+This does not determine external effect outcomes or qualify a managed Runtime
+or service backend.
+
 An item entering fenced mode permanently rejects legacy ID-only release,
 output creation, payload/file mutation and deletion. Checks hold the same write
 transaction as the mutation. Legacy reservation and timeout-based orphan reset
@@ -2162,6 +2171,10 @@ Its portable lifecycle matrix includes SQLite, PostgreSQL, a MongoDB replica set
 and Redis AOF. Read the per-suite JUnit results, wheel hash, and cleanup receipt.
 A native DocumentDB dogfood run also needs engine-specific failover and restore
 evidence from the [owner-run acceptance procedure](../../work-items/docs/recovery.md#owner-run-native-acceptance).
+
+The installed recovery gate records its ordinary SQLite interruption control
+in `wheel.sqlite_cancellation`. Require a fresh store and real lease expiry.
+The terminal queue status records the abandoned local attempt only.
 
 The standalone Compose gate must reject native enrollment before creating
 recovery collections, then accept ordinary queue operations. The installed

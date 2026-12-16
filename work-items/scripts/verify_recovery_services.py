@@ -333,6 +333,17 @@ def main():
                 cwd=scratch_path,
             )
             receipt["wheel"]["offline_example"] = "PASS"
+            cancelled = run(
+                python,
+                "-I",
+                str(ROOT / "work-items/scripts/verify_ordinary_cancel.py"),
+                "--wheel",
+                str(wheel),
+                "--sha256",
+                receipt["wheel"]["sha256"],
+                cwd=scratch_path,
+            )
+            receipt["wheel"]["sqlite_cancellation"] = json.loads(cancelled.stdout)
 
             test_env = os.environ.copy()
             test_env.update(
