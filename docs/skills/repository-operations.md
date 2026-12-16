@@ -8713,3 +8713,10 @@ update samples with `npm exec vitest -- run __tests__/performance/Table.perf.tes
 pattern. Memoized cells can skip unchanged primitive children. Verify changed
 values and retained row identities as well as the ratio. A single-worker
 sample does not replace the full frontend suite or measure browser layout.
+
+For packaged shell interaction checks, run `npm run test:product-evidence`
+from `action_server/frontend/`. Verify collapsed accessible names and
+keyboard expansion, the mobile menu's changing accessible name and focus
+return after routing, and Canvas host guidance without an admin browser
+link. These checks exercise Chromium against the fixture server. They do
+not qualify rendering inside an MCP Apps host.

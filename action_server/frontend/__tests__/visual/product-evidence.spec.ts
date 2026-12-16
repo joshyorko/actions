@@ -385,6 +385,87 @@ test("rejects drifted Runtime and legacy client requests", async ({
   expect(aborted).toContain("request body was aborted");
 });
 
+test("collapsed navigation keeps accessible labels and keyboard focus", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("sidebar-collapsed", "true");
+  });
+  await page.goto(`${runtimeOrigin}/actions`, { waitUntil: "domcontentloaded" });
+  await expect(page).toHaveURL(`${runtimeOrigin}/actions`);
+
+  const navigation = page.getByRole("navigation", {
+    name: "Runtime navigation",
+  });
+  await expect(
+    navigation.getByRole("link", { name: "Actions" }),
+  ).toBeVisible();
+  await expect(
+    navigation.getByRole("link", { name: "Overview" }),
+  ).toBeVisible();
+  await expect(
+    navigation.getByRole("link", { name: "Work Items" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Expand sidebar" }),
+  ).toBeVisible();
+  await expect(navigation.getByRole("link", { name: "Actions" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
+  const expand = page.getByRole("button", { name: "Expand sidebar" });
+  await expand.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Collapse sidebar" }),
+  ).toBeFocused();
+  await expect(
+    navigation.getByRole("link", { name: "Actions" }),
+  ).toBeVisible();
+});
+
+test("mobile navigation routes to a supported page and returns focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${runtimeOrigin}/actions`, { waitUntil: "domcontentloaded" });
+  const menu = page.getByRole("button", { name: "Open menu" });
+  await menu.click();
+  await expect(page.getByRole("button", { name: "Close menu" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+
+  const navigation = page.getByRole("navigation", {
+    name: "Runtime navigation",
+  });
+  await navigation.getByRole("link", { name: "Runs" }).click();
+  await expect(page).toHaveURL(`${runtimeOrigin}/runs`);
+  const closedMenu = page.getByRole("button", { name: "Open menu" });
+  await expect(closedMenu).toHaveAttribute("aria-expanded", "false");
+  await expect(closedMenu).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Run History" }),
+  ).toBeVisible();
+});
+
+test("admin Canvas guidance identifies the MCP host and not a browser route", async ({
+  page,
+}) => {
+  await page.goto(`${runtimeOrigin}/actions`, { waitUntil: "domcontentloaded" });
+  const navigation = page.getByRole("navigation", {
+    name: "Runtime navigation",
+  });
+  await navigation
+    .getByRole("button", { name: "Canvas and Data access" })
+    .click();
+  await expect(navigation).toContainText("MCP Apps-compatible host");
+  await expect(navigation).toContainText("ui://action-canvas/v1/canvas.html");
+  await expect(navigation).toContainText("not a browser URL");
+  await expect(navigation.getByRole("link", { name: /Canvas/i })).toHaveCount(0);
+});
+
 test.afterAll(() => {
   records.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   if (records.length !== 7)
