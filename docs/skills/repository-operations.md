@@ -8651,6 +8651,12 @@ manual refresh. Use `RunHistoryEmpty.test.tsx` to distinguish an empty
 loaded history from a filtered search with no matches. An offline snapshot
 cannot establish that there are no Runs on the server.
 
+Exercise partial Overview failures in both directions in the compiled
+browser fixture. For keyboard Schedule intervention, provide the timezone
+list as well as the schedule and execution history. Dismissing confirmation
+must leave the request count unchanged. Accepting it once must refresh the
+planned time without erasing the last recorded attempt.
+
 ### Interpreting a full Runtime run
 
 For a non-snapshot import check, run the datadir, external and escaping-link

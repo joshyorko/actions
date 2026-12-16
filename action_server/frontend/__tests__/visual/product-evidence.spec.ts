@@ -604,6 +604,80 @@ test("keeps Analytics controls during empty, failed and refreshing states", asyn
   await expect(page.getByRole("button", { name: "Retry summary metrics" })).toBeVisible();
 });
 
+test("preserves available Overview triage when one data source fails", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+  await page.route("**/api/actionPackages", route => route.fulfill({ status: 500 }));
+  await page.goto("/overview");
+  await expect(page.getByText("Action packages unavailable.")).toBeVisible();
+  const failure = page.getByRole("link", { name: "Investigate failed Run #103" });
+  await expect(failure).toHaveAttribute("href", "/logs/run-failed");
+  await expect(page.getByLabel("Last Run update")).toBeVisible();
+  await failure.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(`${runtimeOrigin}/logs/run-failed`);
+  await page.unroute("**/api/actionPackages");
+  await page.route("**/api/runs/summary?*", route => route.fulfill({ status: 500 }));
+  await page.goto("/overview");
+  await expect(page.getByText("Run History unavailable.")).toBeVisible();
+  await expect(page.getByText("Available action packages")).toBeVisible();
+  await expect(page.getByText("No runs in the loaded history")).toHaveCount(0);
+  await expect(failure).toHaveCount(0);
+});
+
+test("separates scheduled times, recorded attempts and keyboard intervention", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+  let enabled = true;
+  const changes: string[] = [];
+  await page.route("**/api/schedules**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === "/api/schedules/timezones") {
+      return route.fulfill({ json: { timezones: ["UTC", "Europe/Helsinki"] } });
+    }
+    if (request.method() === "GET" && url.pathname === "/api/schedules") {
+      return route.fulfill({ json: { total: 1, schedules: [{
+        id: "daily", name: "Daily", action_name: "Prepare", enabled,
+        schedule_type: "cron", cron_expression: "0 9 * * *", timezone: "Europe/Helsinki",
+        created_at: "2026-01-01T00:00:00Z", next_run_at: enabled ? "2026-01-04T07:00:00Z" : null,
+      }] } });
+    }
+    if (request.method() === "GET" && url.pathname === "/api/schedules/daily/executions") {
+      expect(url.searchParams.get("limit")).toBe("1");
+      return route.fulfill({ json: [{
+        status: "failed", actual_start_time: "2026-01-03T07:01:00Z",
+        run_id: "run-failed", error_message: "Fixture task failed", error_code: "task-failed",
+      }] });
+    }
+    if (request.method() === "POST" && url.pathname === "/api/schedules/daily/disable") {
+      changes.push("disable");
+      enabled = false;
+      return route.fulfill({ json: { id: "daily", status: "disabled" } });
+    }
+    throw new Error(`Unexpected schedule operation ${request.method()} ${url.pathname}`);
+  });
+  await page.goto("/schedules");
+  const row = page.getByRole("row").filter({ hasText: "Daily" });
+  await expect(row).toContainText("Times shown in Europe/Helsinki");
+  await expect(row).toContainText("Fixture task failed");
+  await expect(row.getByRole("link", { name: "View Run logs" })).toHaveAttribute("href", "/logs/run-failed");
+  await expect(row.locator("time").first()).toHaveAttribute("datetime", "2026-01-04T07:00:00Z");
+  await expect(row.locator("time").last()).toHaveAttribute("datetime", "2026-01-03T07:01:00Z");
+  const disable = row.getByRole("button", { name: "Disable Daily" });
+  await disable.focus();
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.keyboard.press("Enter");
+  await expect(disable).toBeFocused();
+  expect(changes).toEqual([]);
+  page.once("dialog", dialog => dialog.accept());
+  await page.keyboard.press("Enter");
+  await expect(row.getByRole("button", { name: "Enable Daily" })).toBeVisible();
+  await expect(row).toContainText("No next planned");
+  await expect(row).toContainText("Fixture task failed");
+  expect(changes).toEqual(["disable"]);
+});
+
 test("captures empty and API error product states", async ({
   context,
   page,
