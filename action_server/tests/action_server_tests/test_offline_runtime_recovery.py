@@ -1,10 +1,12 @@
-"""One quiesced SQLite datadir with sealed outputs, launch intent and SDK state."""
+"""Quiesced Runtime SQL and offline files with sealed outputs, launch intent and SDK state."""
 
 import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from uuid import uuid4
@@ -72,12 +74,16 @@ class LostAfterIntent(SyntheticAdapter):
 
 @pytest.fixture
 def offline(tmp_path):
+    with _detached_backup(tmp_path, tmp_path / "source" / "server.db") as case:
+        yield case
+
+
+@contextmanager
+def _detached_backup(tmp_path, location, *, dump_sql=None):
     source = tmp_path / "source"
     source.mkdir()
     (source / "objects").mkdir()
-    with objects(source) as provider, admitted_robot(
-        source / "server.db", provider
-    ) as admitted:
+    with objects(source) as provider, admitted_robot(location, provider) as admitted:
         case = standalone_robot(admitted, tmp_path)
         run = case.runner.execute(case.caller, case.ticket, case.service)
         assert run.status == RunStatus.PASSED
@@ -127,23 +133,31 @@ def offline(tmp_path):
     original = capture_offline_manifest(source, offline=True)
     backup = tmp_path / "detached"
     shutil.copytree(source, backup)
+    if dump_sql is not None:
+        (backup / "runtime.pgdump").write_bytes(dump_sql())
     pinned = capture_offline_manifest(backup, offline=True, original_datadir=source)
     yield pinned, backup, item, caller, snapshot, pending, intent, ref, runner
     assert capture_offline_manifest(source, offline=True) == original
 
 
 def test_restore_preserves_publication_but_refuses_relaunch(offline, tmp_path):
+    _verify_restored(offline, tmp_path, tmp_path / "restored" / "server.db")
+
+
+def _verify_restored(offline, tmp_path, location, *, restore_sql=None):
     pinned, backup, item, caller, snapshot, pending, intent, ref, runner = offline
     destination = tmp_path / "restored"
     receipt = restore_offline(pinned, destination, offline=True)
     assert receipt.manifest_sha256 == pinned.sha256
     assert receipt.rebased_attachments == 1
+    if restore_sql is not None:
+        restore_sql((destination / "runtime.pgdump").read_bytes())
     restored = queue(destination)
     assert restored.load_payload(item) == {"synthetic": True}
     assert restored.get_file(item, "report.txt") == b"attachment"
     with pytest.raises(load_work_items_module().EmptyQueue):
         restored.reserve_input()
-    db = Database(destination / "server.db")
+    db = Database(location)
     with db.connect(), objects(destination) as provider:
         db.initialize(get_all_model_classes())
         registry = _registry(db, provider)
@@ -200,3 +214,162 @@ def test_restore_refuses_independent_member_tampering(offline, tmp_path, member)
     with pytest.raises(ValueError):
         restore_offline(pinned, target, offline=True)
     assert not target.exists()
+
+
+# Same digest as the repository PostgreSQL gate. Never use an ambient DB URL.
+_POSTGRES = (
+    "postgres@sha256:f7d23353e1b15400d22ebe31189f4d314b87a4c129cc400c8c2d8d4ca127bf81"
+)
+
+
+@pytest.mark.integration_test
+@pytest.mark.postgresql
+@pytest.mark.skipif(
+    os.environ.get("ACTIONS_TEST_POSTGRES_RESTORE") != "1",
+    reason="Requires the pinned PostgreSQL image and an owned Linux Docker fixture",
+)
+def test_quiesced_postgres_and_datadir_restore(tmp_path):
+    """Restore a full custom dump, including a non-default table ACL."""
+    import psycopg
+    from psycopg import sql
+
+    password = uuid4().hex
+    writer_password = uuid4().hex
+    container = (
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "--pull=never",
+                "--rm",
+                "--detach",
+                "--user",
+                "postgres",
+                "--name",
+                f"actions-offline-restore-{uuid4().hex}",
+                "--memory=512m",
+                "--cpus=1",
+                "--pids-limit=128",
+                "--tmpfs",
+                "/var/lib/postgresql/data:rw,size=256m,mode=0700,uid=70,gid=70",
+                "--publish",
+                "127.0.0.1::5432",
+                "--env",
+                "POSTGRES_PASSWORD",
+                _POSTGRES,
+            ],
+            env={**os.environ, "POSTGRES_PASSWORD": password},
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=30,
+        )
+        .stdout.decode()
+        .strip()
+    )
+
+    def execute(*args, payload=None):
+        return subprocess.run(
+            ["docker", "exec", "-i", container, *args],
+            input=payload,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=30,
+        ).stdout
+
+    def inventory(database):
+        rows = execute(
+            "psql",
+            "-XAt",
+            "--set",
+            "ON_ERROR_STOP=1",
+            "-d",
+            database,
+            "-c",
+            "SELECT relname,pg_get_userbyid(relowner),relacl::text "
+            "FROM pg_class WHERE relnamespace = 'public'::regnamespace "
+            "AND relkind IN ('r','S') ORDER BY relname",
+        )
+        return dict(row.split("|", 1) for row in rows.decode().splitlines())
+
+    try:
+        binding = subprocess.check_output(
+            ["docker", "port", container, "5432/tcp"], timeout=5, text=True
+        ).strip()
+        host, port = binding.rsplit(":", 1)
+        assert host == "127.0.0.1" and port.isdecimal()
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                execute("pg_isready", "-h", host, "-U", "postgres")
+                break
+            except subprocess.CalledProcessError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("PostgreSQL readiness") from None
+                time.sleep(0.2)
+        with psycopg.connect(
+            host=host,
+            port=int(port),
+            dbname="postgres",
+            user="postgres",
+            password=password,
+            autocommit=True,
+            connect_timeout=5,
+        ) as admin:
+            admin.execute(
+                sql.SQL("CREATE ROLE fixture_writer LOGIN PASSWORD {}").format(
+                    sql.Literal(writer_password)
+                )
+            )
+            admin.execute("CREATE ROLE fixture_reader NOLOGIN")
+            admin.execute("CREATE DATABASE original OWNER fixture_writer")
+            admin.execute("CREATE DATABASE restored OWNER fixture_writer")
+
+        location = f"postgresql://fixture_writer:{writer_password}@{binding}/"
+
+        def dump_sql():
+            execute(
+                "psql",
+                "-X",
+                "--set",
+                "ON_ERROR_STOP=1",
+                "-d",
+                "original",
+                "-c",
+                "SET ROLE fixture_writer; GRANT SELECT ON run TO fixture_reader",
+            )
+            return execute("pg_dump", "--format=custom", "--dbname=original")
+
+        def restore_sql(archive):
+            assert archive.startswith(b"PGDMP")
+            execute(
+                "pg_restore",
+                "--exit-on-error",
+                "--single-transaction",
+                "--dbname=restored",
+                payload=archive,
+            )
+            assert inventory("restored") == owners
+
+        with _detached_backup(
+            tmp_path, location + "original", dump_sql=dump_sql
+        ) as offline:
+            owners = inventory("original")
+            assert owners["run"].startswith("fixture_writer|")
+            assert "fixture_reader=r/fixture_writer" in owners["run"]
+            _verify_restored(
+                offline, tmp_path, location + "restored", restore_sql=restore_sql
+            )
+            assert inventory("original") == owners
+            pinned, backup, *_ = offline
+            with (backup / "runtime.pgdump").open("ab") as archive:
+                archive.write(b"changed")
+            with pytest.raises(ValueError):
+                restore_offline(pinned, tmp_path / "refused", offline=True)
+            assert not (tmp_path / "refused").exists()
+    finally:
+        subprocess.run(
+            ["docker", "stop", "--time", "5", container],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            timeout=20,
+        )

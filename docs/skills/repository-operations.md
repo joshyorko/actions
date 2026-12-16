@@ -6360,6 +6360,26 @@ check unchanged Run/Attempt and execution counts, and exercise foreign-principal
 foreign-workspace and persisted-revocation denials before deleting the owned
 fixture. The completed-job PostgreSQL probe passes these checks; it does not
 qualify restoration of a live or unknown launch.
+
+The archived a59 component probe in
+`docs/program/evidence/actions-next-327/recovery-20261026/a59-ci-checkpoint/postgres-object-restore/`
+omitted ownership and ACLs. Its terminal journal was part of the Run result.
+Keep that evidence separate from the completed-job probe above.
+
+From `action_server/`, run the additional Linux control with
+`ACTIONS_TEST_POSTGRES_RESTORE=1 poetry run pytest -n 0 tests/action_server_tests/test_offline_runtime_recovery.py`.
+It requires the repository's pinned PostgreSQL image already present on a
+local Docker Engine. The test starts an isolated loopback database and checks
+public table and sequence owners and ACLs, including an explicit read grant,
+after restoring a custom dump to a second database in the same cluster.
+The fixture pins the dump alongside sealed output and a completed SDK
+attachment in the offline manifest. Only the PostgreSQL tools restore SQL.
+Verify a foreign actor cannot read the output and a retained
+Robot launch still requires reconciliation with no new adapter call.
+This fixture closes its own writers, reuses the cluster roles and retained
+preparation, and simulates loss after intent. It cannot attest production
+quiescence, an atomic cross-store snapshot, cluster role recovery, schema
+or default privileges, fresh installation or external effects.
 This
 same-version service-composition test does not establish ordinary CLI PostgreSQL
 configuration, active-effect recovery, cache-loss recovery or schema downgrade.
