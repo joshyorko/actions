@@ -1,5 +1,6 @@
 """Generate private synthetic UI contract cases through the real managed HTTP router."""
 import json
+from pathlib import Path
 from uuid import uuid4
 
 from action_server_tests import test_invoice_review as fixtures
@@ -26,7 +27,61 @@ postgresql_database = fixtures.postgresql_database
 reviewed = fixtures.reviewed
 
 
-def test_real_managed_read_fixtures(reviewed):
+def _ui_contract(workspace, capabilities, queues, items, item):
+    queue_rows = queues["result"]["queues"]
+    item_rows = items["result"]["items"]
+    queue_refs = [row["queue"] for row in queue_rows]
+    return {
+        "capabilities": {
+            key: capabilities[key]
+            for key in (
+                "schema_version",
+                "runtime_version",
+                "sdk_version",
+                "backend",
+                "modes",
+                "operations",
+                "permissions",
+                "time_authority",
+            )
+        },
+        "workspace_matches": capabilities["workspace_id"] == workspace,
+        "queues": [
+            {
+                "label": row["label"],
+                "mode": row["mode"],
+                "permissions": row["permissions"],
+                "workspace_bound": (
+                    row["queue"]["workspace_id"] == workspace
+                    and row["queue"]["deployment"]["workspace_id"] == workspace
+                ),
+            }
+            for row in queue_rows
+        ],
+        "items": [
+            {
+                "business_state": row["business_state"],
+                "queue_state": row["queue_state"],
+                "visible_queue_matches": row["queue"] in queue_refs,
+            }
+            for row in item_rows
+        ],
+        "inspected_item": {
+            "business_state": item["business_state"],
+            "queue_state": item["queue_state"],
+            "same_list_item": item["id"]
+            == next((row["id"] for row in item_rows), None),
+            "visible_queue_matches": item["queue"] in queue_refs,
+        },
+    }
+
+
+def test_frontend_fixture_matches_real_granted_and_revoked_handler_contract(reviewed):
+    fixture_path = (
+        Path(__file__).resolve().parents[2]
+        / "frontend/__tests__/fixtures/managed-ui.json"
+    )
+    fixture = json.loads(fixture_path.read_text())
     db, _, _, reviews, actor, scope, handle, _ = reviewed
     proposal = reviews.offer(actor, scope, handle)
     reviews.decide(actor, scope, proposal, "approve")
@@ -40,15 +95,18 @@ def test_real_managed_read_fixtures(reviewed):
     )
     client = TestClient(app, headers={"Authorization": "Bearer synthetic-reader"})
     workspace = str(scope.application.workspace_id)
+
     denied = client.get(
         API_PREFIX + "/capabilities", params={"workspace_id": workspace}
     )
     assert denied.status_code == 403
+    assert denied.json() == fixture["denied"]
+
     with db.transaction():
-        for kind, subject in [
+        for kind, subject in (
             ("workspace", workspace),
             ("reference", reference_grant_subject(scope.deployment)),
-        ]:
+        ):
             db.insert(
                 FoundryAccessGrant(
                     str(uuid4()),
@@ -59,34 +117,52 @@ def test_real_managed_read_fixtures(reviewed):
                     json.dumps([Permission.READ.value]),
                 )
             )
-    capabilities = client.get(
+
+    capabilities_response = client.get(
         API_PREFIX + "/capabilities", params={"workspace_id": workspace}
     )
-    queues = client.post(
+    queues_response = client.post(
         API_PREFIX + "/operations",
         json={"operation": "queues.list", "workspace_id": workspace, "limit": 50},
     )
-    assert capabilities.status_code == 200, capabilities.text
-    assert queues.status_code == 200, queues.text
-    queue = queues.json()["result"]["queues"][0]["queue"]
-    items = client.post(
+    assert capabilities_response.status_code == queues_response.status_code == 200
+    capabilities = capabilities_response.json()
+    queues = queues_response.json()
+    assert queues["operation"] == fixture["queues"]["operation"]
+    assert queues["schema_version"] == fixture["queues"]["schema_version"]
+    queue_ref = queues["result"]["queues"][0]["queue"]
+    items_response = client.post(
         API_PREFIX + "/operations",
-        json={"operation": "items.list", "queue": queue, "limit": 50},
+        json={"operation": "items.list", "queue": queue_ref, "limit": 50},
     )
-    assert items.status_code == 200, items.text
-    item_id = items.json()["result"]["items"][0]["id"]
-    item = client.post(
+    assert items_response.status_code == 200
+    items = items_response.json()
+    item_id = items["result"]["items"][0]["id"]
+    item_response = client.post(
         API_PREFIX + "/operations",
-        json={"operation": "items.get", "queue": queue, "item_id": item_id},
+        json={"operation": "items.get", "queue": queue_ref, "item_id": item_id},
     )
-    assert item.status_code == 200, item.text
-    assert item.json()["result"]["item"]["id"] == item_id
-    assert capabilities.json()["permissions"] == [Permission.READ.value]
+    assert item_response.status_code == 200
+    item = item_response.json()["result"]["item"]
+
+    assert workspace == capabilities["workspace_id"]
+    assert fixture["capabilities"]["backend"] == "sqlite"
+    assert capabilities["backend"] == db.backend_name
+    fixture["capabilities"]["backend"] = db.backend_name
+    assert fixture["workspace"] == fixture["capabilities"]["workspace_id"]
+    assert _ui_contract(workspace, capabilities, queues, items, item) == _ui_contract(
+        fixture["workspace"],
+        fixture["capabilities"],
+        fixture["queues"],
+        fixture["items"],
+        fixture["item"]["result"]["item"],
+    )
+
     with db.transaction():
         db.delete_where(FoundryAccessGrant, "principal_id = ?", [actor.principal_id])
     revoked = client.post(
         API_PREFIX + "/operations",
-        json={"operation": "items.get", "queue": queue, "item_id": item_id},
+        json={"operation": "items.get", "queue": queue_ref, "item_id": item_id},
     )
     assert revoked.status_code == 403
     assert revoked.json()["error"]["code"] == "forbidden"

@@ -2186,3 +2186,9 @@ display. Reauthorize each operation, clear data after denial, and never
 substitute legacy storage. The legacy page has no production session
 bridge. Exercise the HTTP grant and revocation fixture on both backends
 and check the React contract separately.
+
+Use `test_frontend_fixture_matches_real_granted_and_revoked_handler_contract`
+to compare the frontend fixture to backend responses. Assert each backend
+identity separately, then compare the granted projection, queue binding and
+revocation. Exercise a host session change in `ManagedSession.test.tsx` and
+check the prior selection disappears before the new session is authorized.
