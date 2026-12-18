@@ -8970,3 +8970,29 @@ only when that response supplies `run_id`. Exercise recorded failure, skipped,
 empty and unavailable history separately in `SchedulesPage.test.tsx`.
 The trigger response reports an execution status; its acknowledgement alone
 does not establish that a Run succeeded.
+
+### Robot Utils independent PyPI release and Work Items coordination
+
+`actions-robot-utils` is released independently of `actions-runtime` through
+`.github/workflows/robot_utils_release.yml` (tags `actions-robot-utils-X.Y.Z`,
+protected `pypi` environment, `PYPI_TOKEN_ACTIONS_ROBOT_UTILS`). Its `verify`
+job runs `ruff`, `mypy`, `pytest`, `poetry build`, exact wheel/sdist inventory
+and SHA-256 manifest checks, `twine check --strict`, and
+`robot-utils/scripts/verify_clean_wheel.py`. The clean-wheel verifier checks
+that the wheel omits root `actions/__init__.py` and exercises both a base
+isolated install (verifying `actions-work-items` is not pulled) and an isolated
+`[work-items]` install (with optional `--work-items-wheel` for pre-release
+candidate qualification). Keep `robot-utils` listed in `.github/dependabot.yml`
+and `.github/workflows/_gen_workflows.py` `owned_directories`.
+
+Coordinating a release that includes post-0.6.0 `work-items` changes and
+post-1.3.0 `action_server` changes requires explicit unused version identifiers
+in order: publish `actions-work-items` first (e.g., `0.6.1`), then bump
+`actions-runtime` above `1.3.0` (`runtime_release.py:publication_mode` keeps
+`1.3.0` qualification-only), update `action_server/pyproject.toml` /
+`poetry.lock` / `action_server/docs/ACTIONS_RUNTIME_CHANGELOG.md` and
+`verify_published_runtime_floor.py:EXPECTED_PUBLIC_PROFILES` to the published
+companion wheels, and dispatch `runtime-release.yml`. `actions-robot-utils`
+remains compatible with `actions-work-items>=0.6.0,<0.7.0` and retains its
+import of `ClaimRejected` from `actions.work_items._fencing` until a future
+public export floor is coordinated.

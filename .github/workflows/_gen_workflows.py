@@ -91,6 +91,7 @@ def collect_deps_pyprojects(root_pyproject: Path, found=None) -> Iterator[Path]:
         "actions-runtime": "action_server",
         "actions-http-helper": "actions-http-helper",
         "actions-work-items": "work-items",
+        "actions-robot-utils": "robot-utils",
         "actions-local-devutils": "devutils",
     }
     for key in dependencies:

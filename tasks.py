@@ -78,10 +78,13 @@ def unreleased(ctx: invoke.Context) -> None:
 
         pyproject = project_dir / "pyproject.toml"
         contents = tomlkit.loads(pyproject.read_text())
-        poetry = contents["tool"]["poetry"]
+        project = contents.get("project")
+        poetry = contents.get("tool", {}).get("poetry", {})
 
-        name = poetry["name"]
-        current = poetry["version"]
+        name = project["name"] if project and "name" in project else poetry["name"]
+        current = (
+            project["version"] if project and "version" in project else poetry["version"]
+        )
         remote = _pypi_version(name)
 
         if current != remote:
