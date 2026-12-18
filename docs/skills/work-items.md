@@ -2234,6 +2234,9 @@ separate from enrolled native recovery and its fenced claims.
 
 The MongoDB service regression exercises no-op, mixed expiry, competing callers,
 re-reservation and refusal of enrolled queues on the repository-owned replica set.
+`test_docdb_recover_orphaned_reports_only_caller_owned_transitions` in
+`test_persistent_backend_compat.py` also covers the caller-owned return contract
+in the portable suite without replacing the MongoDB replica-set service gate.
 The installed-wheel gate records these cases separately in
 `ordinary-mongo-recovery.xml` and `ordinary-mongo-recovery.log`. Keep both
 callers behind the barrier until they have read the same expired set, then
