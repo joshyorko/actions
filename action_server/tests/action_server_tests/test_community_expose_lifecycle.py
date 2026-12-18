@@ -14,15 +14,18 @@ from actions.server._community_expose import (
 
 
 def test_provider_inventory_is_passive(monkeypatch):
+    from actions.server import _community_expose
+
     monkeypatch.setattr("shutil.which", lambda _name: None)
-    monkeypatch.setattr(
-        "actions.server._community_expose.download_bore",
-        lambda: pytest.fail("inventory must not download bore"),
-    )
-    monkeypatch.setattr(
-        "actions.server._community_expose.download_cloudflared",
-        lambda: pytest.fail("inventory must not download cloudflared"),
-    )
+    for removed_symbol in (
+        "BORE_VERSION",
+        "CLOUDFLARED_VERSION",
+        "get_default_bore_location",
+        "download_bore",
+        "get_default_cloudflared_location",
+        "download_cloudflared",
+    ):
+        assert not hasattr(_community_expose, removed_symbol)
 
     inventory = lifecycle.providers()
 

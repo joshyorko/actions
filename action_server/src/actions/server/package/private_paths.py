@@ -8,6 +8,19 @@ from actions.server._errors_action_server import ActionServerValidationError
 from actions.server._portable_paths import is_private_source_path
 
 
+def _configured_oauth2_paths() -> list[Path]:
+    from actions.server import _settings
+
+    paths: list[Path] = []
+    global_settings = _settings._global_settings
+    if global_settings is not None and global_settings.oauth2_settings:
+        paths.append(Path(global_settings.oauth2_settings).expanduser())
+    env_oauth2 = os.environ.get("ACTION_SERVER_OAUTH2_SETTINGS")
+    if env_oauth2:
+        paths.append(Path(env_oauth2).expanduser())
+    return paths
+
+
 def private_roots(root: Path, datadir: Path | None = None) -> set[Path]:
     from actions.server._settings import get_actions_home, get_robots_home
 
@@ -48,6 +61,15 @@ def private_roots(root: Path, datadir: Path | None = None) -> set[Path]:
             )
         else:
             excluded.add(data)
+    for oauth2_path in _configured_oauth2_paths():
+        resolved_oauth2 = oauth2_path.resolve()
+        if resolved_oauth2.is_relative_to(root) and not any(
+            resolved_oauth2.is_relative_to(path) for path in excluded
+        ):
+            relative = resolved_oauth2.relative_to(root)
+            raise ActionServerValidationError(
+                f"Configured OAuth2 settings file {relative} is inside the package root. Move credentials outside source."
+            )
     return {path.relative_to(root) for path in excluded if path.is_relative_to(root)}
 
 

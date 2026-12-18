@@ -1112,3 +1112,86 @@ def test_community_expose_lifespan_handles_child_list_failure(monkeypatch, caplo
 
     assert events == ["running", "children_listed"]
     assert "Error listing subprocesses" in caplog.text
+
+
+def test_community_expose_lifespan_cancels_pending_timer_on_shutdown(monkeypatch):
+    events = []
+
+    class _Process:
+        def children(self, recursive):
+            return []
+
+    monkeypatch.setattr("psutil.Process", lambda _pid: _Process())
+
+    def expose_later(_loop):
+        events.append("expose_later_fired")
+
+    async def run_lifespan():
+        async with _community_expose_lifespan(
+            None,
+            expose=True,
+            file_watcher=None,
+            expose_later=expose_later,
+            get_tunnel_manager=lambda: None,
+        ):
+            events.append("running")
+        await asyncio.sleep(0.12)
+
+    asyncio.run(run_lifespan())
+
+    assert events == ["running"]
+
+
+def test_community_expose_lifespan_cancels_inflight_startup_before_tunnel_stop(
+    monkeypatch,
+):
+    events = []
+
+    class _StartedManager:
+        async def stop(self):
+            events.append("tunnel_stop")
+
+    class _Process:
+        def children(self, recursive):
+            return []
+
+    monkeypatch.setattr("psutil.Process", lambda _pid: _Process())
+
+    startup_started = asyncio.Event()
+    startup_task: asyncio.Task | None = None
+
+    async def fake_startup():
+        startup_started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            events.append("startup_cancelled")
+            raise
+
+    def expose_later(_loop):
+        nonlocal startup_task
+        startup_task = asyncio.create_task(fake_startup())
+
+    async def cancel_expose_startup():
+        if startup_task is not None and not startup_task.done():
+            startup_task.cancel()
+            try:
+                await startup_task
+            except asyncio.CancelledError:
+                pass
+
+    async def run_lifespan():
+        async with _community_expose_lifespan(
+            None,
+            expose=True,
+            file_watcher=None,
+            expose_later=expose_later,
+            get_tunnel_manager=lambda: _StartedManager(),
+            cancel_expose_startup=cancel_expose_startup,
+        ):
+            await asyncio.wait_for(startup_started.wait(), timeout=2.0)
+            events.append("running")
+
+    asyncio.run(run_lifespan())
+
+    assert events == ["running", "startup_cancelled", "tunnel_stop"]

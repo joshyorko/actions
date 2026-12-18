@@ -148,3 +148,151 @@ def test_exposure_credentials_do_not_reach_real_action_worker(
             for path in settings.artifacts_dir.rglob("*"):
                 if path.is_file():
                     assert b"n19canary" not in path.read_bytes()
+
+
+def test_exposure_preserves_outbound_in_memory_secrets_without_inheriting_browser_oauth2(
+    tmp_path, monkeypatch
+):
+    from actions.server import _actions_run, _settings
+    from actions.server._actions_process_pool import setup_actions_process_pool
+    from actions.server._api_secrets import IN_MEMORY_SECRETS
+    from actions.server._encryption import encrypt_simple
+    from actions.server._models import (
+        Action,
+        ActionPackage,
+        OAuth2UserData,
+        UserSession,
+        create_db,
+    )
+    from actions.server._runs_state_cache import use_runs_state_ctx
+    from actions.server._settings import Settings
+    from actions.server._user_session import COOKIE_SESSION_ID
+    from actions.server.mcp._exposure import ExposureView
+    from actions.server.mcp.setup_mcp_server_v2 import McpServerSetupHelper
+
+    action_file = tmp_path / "secret_probe.py"
+    action_file.write_text(
+        "import base64, json\n"
+        "from actions import action, Request, Secret\n"
+        "@action\n"
+        "def secret_probe(outbound: Secret, request: Request) -> dict:\n"
+        "    ctx_raw = request.headers.get('x-action-context', '')\n"
+        "    ctx_decoded = json.loads(base64.b64decode(ctx_raw).decode()) if ctx_raw else {}\n"
+        "    return {\n"
+        "        'outbound': outbound.value,\n"
+        "        'cookies': dict(request.cookies),\n"
+        "        'secret_keys': sorted(ctx_decoded.get('secrets', {}).keys()),\n"
+        "    }\n"
+    )
+    settings = Settings(datadir=tmp_path, artifacts_dir=tmp_path / "artifacts")
+    settings.min_processes = 1
+    settings.max_processes = 1
+    monkeypatch.setattr(_settings, "_global_settings", settings)
+    package = ActionPackage(
+        "one", "one", str(tmp_path), "", json.dumps({"PYTHON_EXE": sys.executable})
+    )
+    action = Action(
+        id="secret_probe",
+        action_package_id="one",
+        name="secret_probe",
+        docs="secret_probe",
+        file=str(action_file),
+        lineno=0,
+        input_schema=json.dumps({"type": "object", "properties": {}}),
+        output_schema=json.dumps({"type": "object"}),
+        managed_params_schema=json.dumps(
+            {
+                "outbound": {"type": "Secret"},
+                "browser_oauth": {
+                    "type": "OAuth2Secret",
+                    "provider": "google",
+                    "scopes": ["read"],
+                },
+            }
+        ),
+    )
+
+    class SyntheticAuth:
+        def authenticate(self, headers):
+            assert (b"authorization", b"Bearer n19-outbound-bearer") in headers
+            return ("synthetic", "issuer", "subject")
+
+        def current(self, principal):
+            return principal.subject == "subject"
+
+    prev_global = dict(IN_MEMORY_SECRETS._global_scope_secrets)
+    prev_pkg = {
+        k: dict(v) for k, v in IN_MEMORY_SECRETS._action_package_scope_secrets.items()
+    }
+    try:
+        IN_MEMORY_SECRETS._global_scope_secrets = {}
+        IN_MEMORY_SECRETS._action_package_scope_secrets = {
+            "one": {"outbound": "configured-outbound-secret"}
+        }
+        with create_db(tmp_path / "runtime.db") as db:
+            with db.transaction():
+                db.insert(package)
+                db.insert(action)
+                db.insert(
+                    UserSession(
+                        id="browser-session-1",
+                        created_at="2026-01-01T00:00:00+00:00",
+                        accessed_at="2026-01-01T00:00:00+00:00",
+                        external=False,
+                    )
+                )
+                db.insert(
+                    OAuth2UserData(
+                        user_session_id="browser-session-1",
+                        provider="google",
+                        refresh_token="",
+                        access_token=encrypt_simple("browser-oauth2-canary-token"),
+                        expires_at="2099-01-01T00:00:00+00:00",
+                        token_type="Bearer",
+                        scopes=json.dumps(["read"]),
+                    )
+                )
+            with use_runs_state_ctx(db), setup_actions_process_pool(
+                settings, {package.id: package}, [action]
+            ):
+                _, invoke, _ = _actions_run.generate_func_from_action(
+                    package, action, "secret_probe"
+                )
+                source = McpServerSetupHelper()
+
+                async def connected_invoke(**kwargs):
+                    with db.connect():
+                        return await invoke(**kwargs)
+
+                source.register_action(
+                    connected_invoke, package, action, "secret_probe", "secret_probe"
+                )
+                view = ExposureView(
+                    source,
+                    source_id="one",
+                    profile="receipts",
+                    hostname="receipts.example.test",
+                    names=frozenset({"secret_probe"}),
+                    auth=SyntheticAuth(),
+                )
+                with client_for(view) as client:
+                    response = rpc(
+                        client,
+                        "tools/call",
+                        token="n19-outbound-bearer",
+                        name="secret_probe",
+                        arguments={},
+                        headers={"Cookie": f"{COOKIE_SESSION_ID}=browser-session-1"},
+                    )
+                assert response.status_code == 200
+                assert "browser-oauth2-canary-token" not in response.text
+                result = response.json()["result"]
+                assert not result.get("isError", False)
+                assert result["structuredContent"] == {
+                    "outbound": "configured-outbound-secret",
+                    "cookies": {},
+                    "secret_keys": ["outbound"],
+                }
+    finally:
+        IN_MEMORY_SECRETS._global_scope_secrets = prev_global
+        IN_MEMORY_SECRETS._action_package_scope_secrets = prev_pkg

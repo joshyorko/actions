@@ -209,3 +209,97 @@ def test_directory_symlink_zip_and_snapshot_selection(tmp_path, monkeypatch):
         ActionPackageHandler(
             str(package), tmp_path / "data"
         ).prepare_runtime_source_snapshot()
+
+
+def test_package_zip_excludes_private_credentials_and_keeps_legitimate_pem(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from actions.server.package._package_build import build_package
+
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "package.yaml").write_text("name: Example\nspec-version: v2\n")
+    (package / ".actions-private").mkdir()
+    (package / ".actions-private" / "token").write_bytes(b"SYNTHETIC_PRIVATE_DIR")
+    (package / ".api_key").write_bytes(b"SYNTHETIC_API_KEY")
+    (package / "public.pem").write_bytes(b"authored-cert")
+    monkeypatch.setattr("actions.server._cli_impl._main_retcode", lambda *a, **k: 0)
+
+    result = build_package(package, str(tmp_path), "", True)
+    assert result.return_code == 0
+    assert result.package_path is not None
+    with zipfile.ZipFile(result.package_path) as contents:
+        names = set(contents.namelist())
+        assert "public.pem" in names
+        assert contents.read("public.pem") == b"authored-cert"
+        assert ".api_key" not in names
+        assert ".actions-private/token" not in names
+
+
+def test_snapshot_excludes_api_key_robots_home_and_nested_datadir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from actions.server._action_package_handler import ActionPackageHandler
+
+    package = tmp_path / "package"
+    robots_home = package / "robots-home"
+    nested_datadir = package / "nested-datadir"
+    robots_home.mkdir(parents=True)
+    nested_datadir.mkdir(parents=True)
+    monkeypatch.setenv("ROBOTS_HOME", str(robots_home))
+    (package / ".api_key").write_bytes(b"SYNTHETIC_API_KEY")
+    (robots_home / "secret").write_bytes(b"SYNTHETIC_ROBOTS_SECRET")
+    (nested_datadir / "server.db").write_bytes(b"SYNTHETIC_DB")
+    (package / "actions.py").write_text("# ok\n")
+
+    snapshot, _ = ActionPackageHandler(
+        str(package), nested_datadir
+    ).prepare_runtime_source_snapshot()
+    assert (snapshot / "actions.py").exists()
+    assert not (snapshot / ".api_key").exists()
+    assert not (snapshot / "robots-home").exists()
+    assert not (snapshot / "nested-datadir").exists()
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_configured_oauth2_settings_inside_package_root_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via_env: bool, snapshot: bool
+) -> None:
+    from actions.server import _settings
+    from actions.server._action_package_handler import ActionPackageHandler
+    from actions.server._errors_action_server import ActionServerValidationError
+    from actions.server._settings import Settings
+    from actions.server.package._package_build import build_package
+
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "package.yaml").write_text("name: Example\nspec-version: v2\n")
+    oauth_file = package / "oauth2_config.yaml"
+    oauth_file.write_text("clientSecret: SYNTHETIC_OAUTH_SECRET_DO_NOT_LEAK\n")
+    if via_env:
+        monkeypatch.setenv("ACTION_SERVER_OAUTH2_SETTINGS", str(oauth_file))
+    else:
+        settings = Settings(
+            datadir=tmp_path / "data",
+            artifacts_dir=tmp_path / "data" / "artifacts",
+            oauth2_settings=str(oauth_file),
+        )
+        monkeypatch.setattr(_settings, "_global_settings", settings)
+    monkeypatch.setattr("actions.server._cli_impl._main_retcode", lambda *a, **k: 0)
+    archive = tmp_path / "example.zip"
+    archive.write_bytes(b"last-good")
+
+    with pytest.raises(ActionServerValidationError) as exc_info:
+        if snapshot:
+            ActionPackageHandler(
+                str(package), tmp_path / "data"
+            ).prepare_runtime_source_snapshot()
+        else:
+            build_package(package, str(tmp_path), "", True)
+
+    message = str(exc_info.value)
+    assert "oauth2_config.yaml" in message
+    assert "Move credentials outside source" in message
+    assert "SYNTHETIC_OAUTH_SECRET_DO_NOT_LEAK" not in message
+    assert archive.read_bytes() == b"last-good"

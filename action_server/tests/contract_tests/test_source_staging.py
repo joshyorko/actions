@@ -634,3 +634,15 @@ def test_explicit_private_input_is_rejected_before_staging(
             root_fd, fd, [".actions-private/connector"], protected_input_names=[]
         )
     assert not list(path.iterdir())
+
+
+def test_explicit_api_key_input_is_rejected_before_staging(
+    tmp_path, root_fd, destination
+):
+    path, fd = destination
+    (tmp_path / ".api_key").write_bytes(b"synthetic-key")
+    with pytest.raises(ValueError, match="private"):
+        _stager().stage_selected_files(
+            root_fd, fd, [".api_key"], protected_input_names=[]
+        )
+    assert not list(path.iterdir())
