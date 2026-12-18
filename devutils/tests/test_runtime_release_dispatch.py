@@ -899,6 +899,27 @@ def test_verify_requires_every_exact_companion_version(tmp_path, monkeypatch):
     with pytest.raises(release.ReleaseError, match="actions-work-items==0.7.0"):
         release.verify_bundle(bundle, expect_unpublished=True)
 
+    # Sdist-only or yanked-only companion files must not satisfy wheel availability.
+    for bad_files in (
+        [{"filename": "actions_work_items-0.7.0.tar.gz", "packagetype": "sdist"}],
+        [
+            {
+                "filename": "actions_work_items-0.7.0-py3-none-any.whl",
+                "packagetype": "bdist_wheel",
+                "yanked": True,
+            }
+        ],
+    ):
+        monkeypatch.setattr(
+            release,
+            "pypi_project_files",
+            lambda distribution, version, bad=bad_files: (
+                bad if distribution == "actions-work-items" else [{"filename": "ok.whl"}]
+            ),
+        )
+        with pytest.raises(release.ReleaseError, match="actions-work-items==0.7.0"):
+            release.verify_bundle(bundle, expect_unpublished=True)
+
 
 def test_github_missing_ref_does_not_hide_transport_failures(tmp_path, monkeypatch):
     release = load_release()
@@ -940,7 +961,11 @@ def test_preflight_stops_builds_for_missing_companions_or_existing_release(
     with pytest.raises(release.ReleaseError, match="companion"):
         release.preflight(plan)
     monkeypatch.setattr(
-        release, "pypi_project_files", lambda project, version: ["file"]
+        release,
+        "pypi_project_files",
+        lambda project, version: [
+            {"filename": f"{project.replace('-', '_')}-{version}-py3-none-any.whl"}
+        ],
     )
     monkeypatch.setattr(
         release, "github_state", lambda version: {"release": None, "tag_ref": None}

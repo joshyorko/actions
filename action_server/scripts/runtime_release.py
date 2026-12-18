@@ -1705,8 +1705,16 @@ def pypi_project_files(distribution: str, version: str) -> list[dict[str, Any]]:
 def verify_companion_versions(manifest: Mapping[str, Any]) -> None:
     for distribution, version in sorted(manifest["companions"].items()):
         files = pypi_project_files(distribution, version)
+        has_wheel = any(
+            isinstance(item, Mapping)
+            and isinstance(item.get("filename"), str)
+            and item["filename"].endswith(".whl")
+            and not item.get("yanked", False)
+            and item.get("packagetype", "bdist_wheel") == "bdist_wheel"
+            for item in files
+        )
         require(
-            bool(files),
+            has_wheel,
             f"required companion is unavailable from PyPI: {distribution}=={version}",
         )
 
