@@ -670,7 +670,10 @@ a missing historical link, or an older Runtime cannot establish parentage.
 Request IDs do not prove a Schedule relationship. The lookup uses the same
 unpinned database scope as the metadata view. It reads at most two identities
 and leaves the Run list, summary and detail contracts unchanged.
-Treat 401 and 403 as denied. A 404 cannot distinguish an older Runtime
+Treat 401 and 403 as denied. Register the route in `protected-api` within
+`test_auth_route_inventory.py` and `test_auth_all_protected_routes_327.py` so
+missing or wrong API keys deny with 403 before reading the body or touching
+owned state. A 404 cannot distinguish an older Runtime
 from an absent or scoped Run. Retry a transient lookup independently
 of the Run detail request. Overview has no managed Workspace session
 for counting pending approvals, even when all Run totals are available.

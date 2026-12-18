@@ -87,6 +87,7 @@ def _route_policy(shutdown_enabled: bool) -> dict[_RouteIdentity, str]:
         _identity("APIRoute", "/api/runs", "GET"),
         _identity("APIRoute", "/api/runs/summary", "GET"),
         _identity("APIRoute", "/api/runs/{run_id}", "GET"),
+        _identity("APIRoute", "/api/runs/{run_id}/schedule-execution", "GET"),
         _identity("APIRoute", "/api/runs/{run_id}/fields", "GET"),
         _identity("APIRoute", "/api/runs/{run_id}/console", "GET"),
         _identity("APIRoute", "/api/runs/{run_id}/cancel", "POST"),
