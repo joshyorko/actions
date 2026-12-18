@@ -298,6 +298,7 @@ def test_dispatcher_resolves_repository_root() -> None:
         "actions-http-helper",
         "devutils",
         "work-items",
+        "robot-utils",
         "action_server",
     )
     assert toolkit.COMMANDS.keys() >= {
@@ -551,6 +552,7 @@ def test_typecheck_uses_only_package_configured_gates() -> None:
         ("actions", "run", "invoke", "typecheck"),
         ("actions-http-helper", "run", "invoke", "typecheck"),
         ("work-items", "run", "mypy"),
+        ("robot-utils", "run", "mypy"),
         ("action_server", "run", "invoke", "typecheck"),
     ]
 
@@ -564,6 +566,7 @@ def test_lint_uses_package_configured_gates() -> None:
         ("actions-http-helper", "run", "invoke", "lint"),
         ("devutils", "run", "ruff", "check", "src", "tests"),
         ("work-items", "run", "ruff", "check", "src", "tests"),
+        ("robot-utils", "run", "ruff", "check", "src", "tests"),
         ("action_server", "run", "invoke", "lint"),
     ]
 
@@ -587,6 +590,7 @@ def test_test_uses_package_configured_gates() -> None:
             "-m",
             "not persistent_backend_service",
         ),
+        ("robot-utils", "run", "pytest", "tests"),
         ("action_server", "run", "invoke", "test-not-integration"),
     ]
 

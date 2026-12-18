@@ -134,7 +134,7 @@ jobs:
           ROBOCORP_HOME: ${{ runner.temp }}/robocorp
         run: |
           set -Eeuo pipefail
-          for package in actions actions-http-helper devutils work-items action_server; do
+          for package in actions actions-http-helper devutils work-items robot-utils action_server; do
             test -x "${package}/.venv/bin/python"
           done
           rcc run -r developer/toolkit.yaml --dev -t ToolkitTest

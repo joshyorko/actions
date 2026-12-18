@@ -29,6 +29,25 @@ authority. `cancel_pending` is not terminal cancellation. Internal child Runs
 need host-side delegation and lineage; they must not manufacture MCP Task
 receipts or infer model publication.
 
+## Ordinary robot input failures
+
+For an unreleased input, leaving `with item:` normally, including via
+`continue`, calls `done()`. Writing an output with `status="FAIL"` does not
+release its parent. Re-raise a caught `BusinessException` or
+`ApplicationException` inside the block after writing a reporter output.
+The SDK records the failure and consumes those exceptions, allowing the loop
+to advance. Other exceptions mark the input failed and propagate. If the
+consumer must continue without raising, explicitly call `item.fail(...)`
+first. See `Input.__exit__` in `work-items/src/actions/work_items/_workitem.py`
+and the SQLite/FileAdapter regression in
+`robot-utils/tests/test_work_items.py`.
+
+The [Robot Utils package](../../robot-utils/) offers optional payload checks
+and explicit error translation. Even `translate_errors(Exception, ...)` passes
+`EmptyQueue` and `ClaimRejected` through unchanged. Handle those signals in
+the worker loop. Keep queue release, delivery, retries and
+recovery in Work Items. Adding the helper package does not enroll any queue.
+
 ## Current Boundary
 
 `actions-work-items` exposes `actions.work_items`, `actions.workitems`, and `actions_work_items`. Preserve import identity and the producer-consumer lifecycle: reserve input, create parent-linked output, then release done or failed.

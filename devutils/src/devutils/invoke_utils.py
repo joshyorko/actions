@@ -46,6 +46,7 @@ OWNED_DISTRIBUTION_DIRECTORIES = {
     "actions-runtime": "action_server",
     "actions-http-helper": "actions-http-helper",
     "actions-work-items": "work-items",
+    "actions-robot-utils": "robot-utils",
     "actions-local-devutils": "devutils",
 }
 
