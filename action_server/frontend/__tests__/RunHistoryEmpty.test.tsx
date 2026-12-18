@@ -8,6 +8,7 @@ vi.mock('@/shared/context/actionServerContext', () => ({ useActionServerContext:
 vi.mock('@/queries/runtime', () => ({
   useRuntimeRunPages: () => ({ isPending: false, data: { pages: [[]] } }),
   useRuntimeWebsocketStatus: () => ({ data: { phase: 'offline', maxAttempts: 5 } }),
+  useCancelRuntimeRun: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 import { RunHistoryPage } from '@/core/pages/RunHistory';
 

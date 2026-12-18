@@ -16,7 +16,12 @@ vi.mock("@/queries/runMetadata", () => ({
     refetch: vi.fn(),
   }),
 }));
-vi.mock("@/shared/runtime-api", () => ({ getRuntimeConsole: state.preview }));
+vi.mock("@/shared/runtime-api", () => ({
+  RuntimeApiError: class RuntimeApiError extends Error {
+    constructor(public readonly status: number, message: string) { super(message); }
+  },
+  getRuntimeConsole: state.preview,
+}));
 vi.mock("@/shared/api-client", () => ({
   baseUrl: "",
   fetchRunArtifactsList: (_id: string, set: (value: unknown) => void) =>

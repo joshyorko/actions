@@ -4,11 +4,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 
-const history = vi.hoisted(() => ({ pages: vi.fn() }));
+const history = vi.hoisted(() => ({ pages: vi.fn(), cancel: vi.fn() }));
 vi.mock('@/shared/context/actionServerContext', () => ({ useActionServerContext: () => ({ loadedActions: { data: [] } }) }));
 vi.mock('@/queries/runtime', () => ({
   useRuntimeRunPages: history.pages,
   useRuntimeWebsocketStatus: () => ({ data: { phase: 'connected' } }),
+  useCancelRuntimeRun: () => ({ mutate: history.cancel, isPending: false }),
 }));
 import { RunHistoryPage } from '@/core/pages/RunHistory';
 
@@ -45,4 +46,27 @@ it('distinguishes a zero duration from missing Robot timing', () => {
   const missing = screen.getByRole('button', {name: 'More actions for run 100'}).closest('tr');
   expect(missing).toHaveTextContent('—');
   expect(missing).not.toHaveTextContent('0 ms');
+});
+
+it('offers run cancellation for active runs and direct SPA links to artifacts', () => {
+  history.cancel.mockReset();
+  history.pages.mockReturnValue({
+    isPending: false,
+    data: { pages: [[
+      { id: 'run-active', numbered_id: 201, action_id: 'a1', run_type: 'action', start_time: '2026-01-01T00:00:00Z', status: 1, run_time: null },
+      { id: 'run-done', numbered_id: 200, action_id: 'a1', run_type: 'action', start_time: '2026-01-01T00:00:00Z', status: 2, run_time: 0.25 },
+    ]] },
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/runs']}>
+        <RunHistoryPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('link', { name: 'Artifacts for run 201' })).toHaveAttribute('href', '/artifacts/run-active');
+  expect(screen.getByRole('link', { name: 'Artifacts for run 200' })).toHaveAttribute('href', '/artifacts/run-done');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel run 201' }));
+  expect(history.cancel).toHaveBeenCalledWith({ runId: 'run-active' }, expect.any(Object));
+  expect(screen.queryByRole('button', { name: 'Cancel run 200' })).not.toBeInTheDocument();
 });

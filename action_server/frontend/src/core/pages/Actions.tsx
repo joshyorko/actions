@@ -132,6 +132,7 @@ const renderPackageBadge = (pkg: ActionPackage | undefined) => {
   return (
     <span className="inline-flex items-center rounded-full bg-muted px-2 py-1 text-xs font-medium text-muted-foreground">
       {pkg.name}
+      {pkg.version ? ` v${pkg.version}` : ''}
     </span>
   );
 };
@@ -300,8 +301,6 @@ export const ActionsPage = () => {
   const [runResult, setRunResult] = useState<RunResult | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [jsonPayloadError, setJsonPayloadError] = useState<string | null>(null);
-  const [contactEmail, setContactEmail] = useState<string>('');
-  const [contactEmailError, setContactEmailError] = useState<string | null>(null);
   const [useAdvancedMode, setUseAdvancedMode] = useState(false);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [workItemQueue, setWorkItemQueue] = useState<string>('');
@@ -310,10 +309,10 @@ export const ActionsPage = () => {
   const [seedError, setSeedError] = useState<string | null>(null);
   const { mutateAsync: runAction, isPending: isRunning } = useActionRunMutation();
 
-  // Work items hooks
-  const { data: workItemQueues } = useWorkItemQueues();
-  const { data: workItemStats } = useWorkItemStats(workItemQueue || undefined);
-  const { data: pendingWorkItems } = useWorkItems(workItemQueue || undefined, 'PENDING', 10);
+  // Work items hooks (enabled only while the Run dialog is open)
+  const { data: workItemQueues } = useWorkItemQueues(isRunDialogOpen);
+  const { data: workItemStats } = useWorkItemStats(workItemQueue || undefined, isRunDialogOpen);
+  const { data: pendingWorkItems } = useWorkItems(workItemQueue || undefined, 'PENDING', 10, isRunDialogOpen);
   const createWorkItem = useCreateWorkItem();
   
   // Track if component has mounted to prevent re-animation on selection changes
@@ -590,7 +589,7 @@ export const ActionsPage = () => {
                       </svg>
                       Run action
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => navigate(`/runs?search=${encodeURIComponent(selectedAction.name)}`)}>
+                    <Button variant="ghost" size="sm" onClick={() => navigate(`/runs?action=${encodeURIComponent(selectedAction.name)}&package=${encodeURIComponent(selectedPackage.name)}`)}>
                       View all runs
                     </Button>
 
@@ -691,32 +690,6 @@ export const ActionsPage = () => {
           </DialogHeader>
 
           <form className="space-y-4" onSubmit={handleRunSubmit}>
-
-
-            <div className="grid gap-2">
-              <label htmlFor="contact-email" className="text-sm font-medium text-foreground">
-                Contact email (optional)
-              </label>
-              <Input
-                id="contact-email"
-                value={contactEmail}
-                error={!!contactEmailError}
-                placeholder="owner@example.com"
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setContactEmail(value);
-                  if (value && !/^\S+@\S+\.\S+$/.test(value)) {
-                    setContactEmailError('Invalid email address');
-                  } else {
-                    setContactEmailError(null);
-                  }
-                }}
-              />
-              {contactEmailError && (
-                <p className="mt-1 text-sm text-destructive">{contactEmailError}</p>
-              )}
-            </div>
-
             <div className="flex items-center justify-between border-t border-border pt-4">
               <h3 className="text-sm font-semibold text-foreground">Action Parameters</h3>
               <Button

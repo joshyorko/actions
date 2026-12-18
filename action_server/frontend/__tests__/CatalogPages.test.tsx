@@ -11,10 +11,15 @@ vi.mock('../src/shared/runtime-api', async (importOriginal) => ({
   }),
 }));
 
-const state = vi.hoisted(() => ({ robotPath: '/robot-a', runsError: '', runs: [] as Array<Record<string, unknown>> }));
+const state = vi.hoisted(() => ({
+  robotPath: '/robot-a',
+  runsError: '',
+  runs: [] as Array<Record<string, unknown>>,
+  workItemQueuesSpy: vi.fn(() => ({})),
+}));
 vi.mock('../src/shared/context/actionServerContext', () => ({
   useActionServerContext: () => ({
-    loadedActions: { data: [{ id: 'p', name: 'Package', actions: [
+    loadedActions: { data: [{ id: 'p', name: 'Package', version: '2.3.4', actions: [
       { id: 'a', name: 'Enabled', enabled: true, file: 'a.py', lineno: 1, docs: '', input_schema: '{}', output_schema: '{}' },
       { id: 'b', name: 'Disabled', enabled: false, file: 'b.py', lineno: 2, docs: '', input_schema: 'invalid', output_schema: '{}' },
     ] }] },
@@ -23,14 +28,17 @@ vi.mock('../src/shared/context/actionServerContext', () => ({
   }),
 }));
 vi.mock('../src/queries/robots', () => ({ useRobotCatalog: () => ({ data: { robots: [{ name: 'Robot A', path: state.robotPath, environment_hash: 'hash-a', tasks: [{ name: 'Task A', docs: 'Task docs' }] }] } }) }));
-vi.mock('../src/queries/workItems', () => ({ useWorkItems: () => ({}), useWorkItemStats: () => ({}), useWorkItemQueues: () => ({}), useCreateWorkItem: () => ({}) }));
+vi.mock('../src/queries/workItems', () => ({ useWorkItems: () => ({}), useWorkItemStats: () => ({}), useWorkItemQueues: state.workItemQueuesSpy, useCreateWorkItem: () => ({}) }));
 vi.mock('../src/queries/actions', () => ({ useActionRunMutation: () => ({ mutateAsync: vi.fn() }) }));
 import { ActionsPage } from '../src/core/pages/Actions';
 import { RobotsPage } from '../src/core/pages/Robots';
 
 describe('catalog inspection', () => {
   it('finds disabled actions and does not offer to run them', async () => {
+    state.workItemQueuesSpy.mockClear();
     render(<ActionsPage />);
+    expect(screen.getAllByText('Package v2.3.4').length).toBeGreaterThan(0);
+    expect(state.workItemQueuesSpy).toHaveBeenCalledWith(false);
     fireEvent.change(screen.getByRole('textbox', { name: 'Search actions' }), { target: { value: 'Disabled' } });
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     expect(screen.getByText('Disabled', { selector: 'h2' })).toBeInTheDocument();

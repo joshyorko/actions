@@ -14,6 +14,7 @@ vi.mock("@/shared/runtime-api", () => ({
             super(message);
         }
     },
+    cancelRuntimeRun: vi.fn(),
     getRuntimeRun: api.detail,
     getRunScheduleExecution: api.schedule,
     getRuntimeConsole: async () => ({ text: "", truncated: false }),

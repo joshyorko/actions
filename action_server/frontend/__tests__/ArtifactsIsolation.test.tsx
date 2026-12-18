@@ -8,7 +8,12 @@ const mock = vi.hoisted(() => ({ list: vi.fn(), preview: vi.fn(), statusError: f
 vi.mock('@/queries/runMetadata', () => ({
   useRunMetadata: (id: string) => ({ data: { id, numbered_id: 1, status: 1, start_time: '2026-01-01T00:00:00Z' }, error: mock.statusError ? new Error('offline') : null, refetch: vi.fn() }),
 }));
-vi.mock('@/shared/runtime-api', () => ({ getRuntimeConsole: mock.preview }));
+vi.mock('@/shared/runtime-api', () => ({
+  RuntimeApiError: class RuntimeApiError extends Error {
+    constructor(public readonly status: number, message: string) { super(message); }
+  },
+  getRuntimeConsole: mock.preview,
+}));
 vi.mock('@/shared/api-client', () => ({ baseUrl: '', fetchRunArtifactsList: mock.list }));
 import { ArtifactsPage } from '@/core/pages/Artifacts';
 
@@ -71,4 +76,16 @@ it('encodes Run and filename segments for inventory and download', async () => {
   const link = await screen.findByRole('link', { name: 'Download nested/a #?&+.txt' });
   expect(link).toHaveAttribute('href', '/api/runs/run%20one/artifacts/binary-content?artifact_name=nested%2Fa%20%23%3F%26%2B.txt');
   expect(link).toHaveAttribute('download', 'a #?&+.txt');
+});
+
+it.each([
+  ['401 (Unauthorized)', 'Access to artifacts is not authorized.'],
+  ['403 (Forbidden)', 'Access to artifacts is not authorized.'],
+  ['404 (Not Found)', 'Artifacts are not available for this Run.'],
+  ['503 (Service Unavailable)', 'Artifacts are temporarily unavailable. Check the Runtime connection and retry.'],
+])('distinguishes artifact list error state for %s', async (rawError, expectedMessage) => {
+  mock.list.mockImplementation((_id, set) => set({ isPending: false, errorMessage: rawError }));
+  mount('/artifacts/run-err');
+  expect(await screen.findByText(expectedMessage)).toBeInTheDocument();
+  expect(screen.queryByText(rawError)).not.toBeInTheDocument();
 });

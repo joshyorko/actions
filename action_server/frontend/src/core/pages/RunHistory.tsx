@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { Button } from '@/core/components/ui/Button';
 import { Input } from '@/core/components/ui/Input';
@@ -11,7 +11,7 @@ import { ErrorBanner } from '@/core/components/ui/ErrorBanner';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/core/components/ui/DropdownMenu';
 import { Select, SelectItem } from '@/core/components/ui/Select';
 import { useActionServerContext } from '@/shared/context/actionServerContext';
-import { useRuntimeRunPages, useRuntimeWebsocketStatus } from '@/queries/runtime';
+import { useCancelRuntimeRun, useRuntimeRunPages, useRuntimeWebsocketStatus } from '@/queries/runtime';
 import { RunSummary, RunStatus } from '@/shared/types';
 import { cn } from '@/shared/utils/cn';
 import { baseUrl } from '@/shared/api-client';
@@ -80,6 +80,8 @@ export const RunHistoryPage = () => {
   };
   const runsQuery = useRuntimeRunPages(typeFilter, { search: currentSearch, day, status, action, package: packageName });
   const websocketStatus = useRuntimeWebsocketStatus();
+  const cancelRun = useCancelRuntimeRun();
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const allRuns = runsQuery.data?.pages.flat() ?? [];
 
   const handleRefresh = async () => {
@@ -207,6 +209,11 @@ export const RunHistoryPage = () => {
         </div>
 
         <div className="p-6">
+          {cancelError && (
+            <div className="mb-4">
+              <ErrorBanner message={cancelError} />
+            </div>
+          )}
           {runsQuery.isPending && <Loading text="Loading run history…" />}
           {runsQuery.error && <ErrorBanner message={`Unable to load run history: ${runsQuery.error.message}`} />}
           {!runsQuery.isPending && !runsQuery.error && allRuns.length === 0 && (
@@ -307,7 +314,42 @@ export const RunHistoryPage = () => {
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right">
-                        <div className="flex items-center justify-end">
+                        <div className="flex items-center justify-end gap-1">
+                          {(run.status === RunStatus.RUNNING || run.status === RunStatus.NOT_RUN) && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={cancelRun.isPending}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCancelError(null);
+                                cancelRun.mutate(
+                                  { runId: run.id },
+                                  {
+                                    onError: (err) => {
+                                      setCancelError(
+                                        err instanceof Error
+                                          ? `Unable to cancel run #${run.numbered_id}: ${err.message}`
+                                          : `Unable to cancel run #${run.numbered_id}.`,
+                                      );
+                                    },
+                                  },
+                                );
+                              }}
+                              aria-label={`Cancel run ${run.numbered_id}`}
+                            >
+                              Cancel
+                            </Button>
+                          )}
+                          <Button variant="ghost" size="sm" asChild>
+                            <Link
+                              to={`/artifacts/${encodeURIComponent(run.id)}`}
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label={`Artifacts for run ${run.numbered_id}`}
+                            >
+                              Artifacts
+                            </Link>
+                          </Button>
                           <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); handleViewDetails(run); }} aria-label={`Inspect run ${run.numbered_id}`}>Inspect</Button>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
@@ -330,6 +372,12 @@ export const RunHistoryPage = () => {
                                 handleViewDetails(run);
                               }}>
                                 View Details
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/artifacts/${encodeURIComponent(run.id)}`);
+                              }}>
+                                View Artifacts
                               </DropdownMenuItem>
                               <DropdownMenuItem onClick={(e) => {
                                 e.stopPropagation();

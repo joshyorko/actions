@@ -4,6 +4,7 @@ import type { OpenAPIV3_1 } from 'openapi-types';
 export interface ActionPackage {
   id: string;
   name: string;
+  version?: string;
   actions: Action[];
 }
 

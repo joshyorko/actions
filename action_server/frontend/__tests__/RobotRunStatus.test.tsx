@@ -92,6 +92,9 @@ it("polls only bounded Run status until the operator requests the task result", 
         });
     mount();
     expect(await screen.findByText("Task Completed")).toBeInTheDocument();
+    const dispatchInit = requests.mock.calls[0][1] as RequestInit | undefined;
+    const dispatchHeaders = dispatchInit?.headers as Record<string, string> | undefined;
+    expect(dispatchHeaders?.["X-Actions-Robot-Dispatch-Id"]).toBeTruthy();
     expect(String(requests.mock.calls[1][0])).toContain(
         "/api/runs/owned-id/fields?",
     );
@@ -99,6 +102,43 @@ it("polls only bounded Run status until the operator requests the task result", 
     fireEvent.click(screen.getByRole("button", { name: "Show task result" }));
     expect(await screen.findByText("large result")).toBeInTheDocument();
     expect(requests).toHaveBeenCalledTimes(3);
+});
+
+it("offers Cancel run while active and posts to the cancel endpoint", async () => {
+    let cancelled = false;
+    const requests = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (input) => {
+            const path = String(input);
+            if (path.endsWith("/api/robots/run"))
+                return Response.json({
+                    status: "REQUESTED",
+                    run_id: "cancel-me",
+                });
+            if (path.endsWith("/api/runs/cancel-me/cancel")) {
+                cancelled = true;
+                return Response.json({ status: "cancelled" });
+            }
+            if (path.includes("/fields?"))
+                return Response.json({
+                    id: "cancel-me",
+                    numbered_id: 22,
+                    status: cancelled ? RunStatus.CANCELLED : RunStatus.RUNNING,
+                    start_time: "2026-01-01T00:00:00Z",
+                });
+            return new Response("", { status: 404 });
+        });
+    mount();
+    const cancelButton = await screen.findByRole("button", {
+        name: "Cancel run",
+    });
+    fireEvent.click(cancelButton);
+    expect(await screen.findByText("Run Cancelled")).toBeInTheDocument();
+    expect(
+        requests.mock.calls.some(([url]) =>
+            String(url).endsWith("/api/runs/cancel-me/cancel"),
+        ),
+    ).toBe(true);
 });
 
 it("never launches again when status retrieval fails", async () => {

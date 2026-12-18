@@ -1,12 +1,12 @@
 import { useEffect, useState, useRef, type KeyboardEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { Button } from '@/core/components/ui/Button';
 import { Loading } from '@/core/components/ui/Loading';
 import { ErrorBanner } from '@/core/components/ui/ErrorBanner';
 import { baseUrl } from '@/shared/api-client';
-import { getRunScheduleExecution, getRuntimeConsole, getRuntimeRun, RuntimeApiError } from '@/shared/runtime-api';
+import { cancelRuntimeRun, getRunScheduleExecution, getRuntimeConsole, getRuntimeRun, RuntimeApiError } from '@/shared/runtime-api';
 import { runtimeQueryKeys } from '@/shared/runtime-query-keys';
 import { RunStatus } from '@/shared/types';
 import { Badge } from '@/core/components/ui/Badge';
@@ -177,7 +177,23 @@ const ScheduleLink = ({ runId }: { runId: string }) => {
 
 const RunLogs = ({ runId }: { runId: string | undefined }) => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const runQuery = useRunMetadata(runId ?? '');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const cancelMutation = useMutation({
+    mutationFn: (id: string) => cancelRuntimeRun(id),
+    onSuccess: async () => {
+      setCancelError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.runs() }),
+        runId ? queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.run(runId) }) : Promise.resolve(),
+      ]);
+      void runQuery.refetch();
+    },
+    onError: (err) => {
+      setCancelError(err instanceof Error ? `Unable to cancel run: ${err.message}` : 'Unable to cancel run.');
+    },
+  });
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
   const detailQuery = useQuery({
     queryKey: runtimeQueryKeys.run(runId ?? ''),
@@ -329,11 +345,30 @@ const RunLogs = ({ runId }: { runId: string | undefined }) => {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          {active && (
+            <Button
+              variant="outline"
+              disabled={cancelMutation.isPending}
+              onClick={() => {
+                setCancelError(null);
+                cancelMutation.mutate(runId);
+              }}
+            >
+              {cancelMutation.isPending ? 'Cancelling…' : 'Cancel run'}
+            </Button>
+          )}
+          <Button variant="ghost" asChild>
+            <Link to={`/artifacts/${encodeURIComponent(runId)}`}>
+              Artifacts
+            </Link>
+          </Button>
           <Button variant="ghost" onClick={() => navigate('/runs')}>
             Back to run history
           </Button>
         </div>
       </div>
+
+      {cancelError && <ErrorBanner message={cancelError} />}
 
       {/* Run Info Card */}
       <div className="rounded-xl border border-border bg-card shadow-sm p-5">
@@ -488,7 +523,7 @@ const RunLogs = ({ runId }: { runId: string | undefined }) => {
                   </div>
                 )}
                 {(!consoleQuery.error || preserveConsoleSnapshot) && consoleQuery.data?.truncated && (
-                  <p>Showing the last 256 KiB; earlier output is omitted. <a className="underline" href={`/artifacts/${encodeURIComponent(runId)}`}>Open artifacts</a> to download the complete output.</p>
+                  <p>Showing the last 256 KiB; earlier output is omitted. <Link className="underline" to={`/artifacts/${encodeURIComponent(runId)}`}>Open artifacts</Link> to download the complete output.</p>
                 )}
                 {logContent ? (
                   <pre className={cn('font-mono text-sm', wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre')}>{logContent}</pre>

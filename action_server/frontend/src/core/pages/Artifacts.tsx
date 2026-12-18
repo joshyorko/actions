@@ -14,8 +14,34 @@ import {
   TableRow,
 } from "@/core/components/ui/Table";
 import { baseUrl, fetchRunArtifactsList } from "@/shared/api-client";
-import { getRuntimeConsole } from "@/shared/runtime-api";
+import { getRuntimeConsole, RuntimeApiError } from "@/shared/runtime-api";
 import { ArtifactInfo, AsyncLoaded, RunStatus } from "@/shared/types";
+
+const formatArtifactListError = (errorMessage: string): string => {
+  if (/^(401|403)\b/.test(errorMessage)) {
+    return "Access to artifacts is not authorized.";
+  }
+  if (/^404\b/.test(errorMessage)) {
+    return "Artifacts are not available for this Run.";
+  }
+  return "Artifacts are temporarily unavailable. Check the Runtime connection and retry.";
+};
+
+const formatRunMetadataError = (error: unknown, runId: string): string => {
+  if (error instanceof RuntimeApiError) {
+    if (error.status === 401 || error.status === 403) {
+      return "Access denied for this Run.";
+    }
+    if (error.status === 404) {
+      return "Run not found or no longer available.";
+    }
+    return "Run details are temporarily unavailable. Check the Runtime connection and retry.";
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return `Run ${runId} could not be found.`;
+};
 
 const formatBytes = (size: number) => {
   if (!size) {
@@ -97,7 +123,7 @@ const RunArtifacts = ({ runId }: { runId: string | undefined }) => {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="max-w-md rounded-md border border-destructive/20 bg-destructive/5 p-6 text-center text-sm text-destructive">
-          {runQuery.error?.message ?? `Run ${runId} could not be found.`}
+          {formatRunMetadataError(runQuery.error, runId)}
           <div className="mt-4">
             <Button variant="secondary" onClick={() => navigate("/runs")}>
               Back to run history
@@ -174,7 +200,7 @@ const RunArtifacts = ({ runId }: { runId: string | undefined }) => {
           ) : artifactState.errorMessage ? (
             <div className="mb-4">
               <ErrorBanner
-                message={`Unable to load artifacts: ${artifactState.errorMessage}`}
+                message={formatArtifactListError(artifactState.errorMessage)}
               />
             </div>
           ) : !artifactState.data || artifactState.data.length === 0 ? (

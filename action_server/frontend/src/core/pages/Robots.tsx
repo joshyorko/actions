@@ -19,7 +19,8 @@ import { cn } from "@/shared/utils/cn";
 import { useRobotCatalog } from "@/queries/robots";
 import { useActionServerContext } from "@/shared/context/actionServerContext";
 import { Link } from "react-router-dom";
-import { getRunMetadata, getRuntimeRun } from "@/shared/runtime-api";
+import { cancelRuntimeRun, getRunMetadata, getRuntimeRun } from "@/shared/runtime-api";
+import { runtimeQueryKeys } from "@/shared/runtime-query-keys";
 import {
   useWorkItems,
   useWorkItemStats,
@@ -272,15 +273,31 @@ export function RunTaskDialog({
   const [seedPayload, setSeedPayload] = useState<string>("{}");
   const [seedError, setSeedError] = useState<string | null>(null);
 
-  // Work items hooks
-  const { data: workItemQueues } = useWorkItemQueues();
-  const { data: workItemStats } = useWorkItemStats(workItemQueue || undefined);
+  // Work items hooks (enabled only while the dialog is open)
+  const { data: workItemQueues } = useWorkItemQueues(open);
+  const { data: workItemStats } = useWorkItemStats(workItemQueue || undefined, open);
   const { data: pendingWorkItems } = useWorkItems(
     workItemQueue || undefined,
     "PENDING",
     10,
+    open,
   );
   const createWorkItem = useCreateWorkItem();
+  const queryClient = useQueryClient();
+
+  const cancelMutation = useMutation({
+    mutationFn: (id: string) => cancelRuntimeRun(id),
+    onSuccess: async (_res, id) => {
+      await queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.runs() });
+      await queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.run(id) });
+      refreshRunStatus();
+    },
+    onError: (err) => {
+      setError(
+        err instanceof Error ? `Unable to cancel run: ${err.message}` : "Unable to cancel run.",
+      );
+    },
+  });
 
   useEffect(() => () => {
     abortControllerRef.current?.abort();
@@ -290,8 +307,13 @@ export function RunTaskDialog({
   const runMutation = useMutation({
     retry: false,
     mutationFn: async (_observation: AbortSignal) => {
+      const dispatchId =
+        typeof globalThis.crypto?.randomUUID === "function"
+          ? globalThis.crypto.randomUUID()
+          : `robot-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        "X-Actions-Robot-Dispatch-Id": dispatchId,
       };
 
       // Pass work item queue configuration
@@ -759,6 +781,15 @@ export function RunTaskDialog({
           )}
           {status === "monitoring" && runId && (
             <Button variant="secondary" onClick={refreshRunStatus}>Refresh status</Button>
+          )}
+          {(status === "queued" || status === "running") && runId && (
+            <Button
+              variant="outline"
+              disabled={cancelMutation.isPending}
+              onClick={() => cancelMutation.mutate(runId)}
+            >
+              {cancelMutation.isPending ? "Cancelling…" : "Cancel run"}
+            </Button>
           )}
         </DialogFooter>
       </DialogContent>

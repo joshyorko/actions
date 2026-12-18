@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
     console: vi.fn(),
     detail: vi.fn(),
     metadata: vi.fn(),
+    cancel: vi.fn(),
 }));
 vi.mock("@/shared/runtime-api", () => ({
     RuntimeApiError: class RuntimeApiError extends Error {
@@ -21,6 +22,7 @@ vi.mock("@/shared/runtime-api", () => ({
             super(message);
         }
     },
+    cancelRuntimeRun: api.cancel,
     getRuntimeConsole: api.console,
     getRuntimeRun: api.detail,
     getRunScheduleExecution: async () => ({ state: "none" }),
@@ -78,6 +80,10 @@ it("follows bounded snapshots, refreshes on cancellation, and resets on selectio
     const page = render(view());
 
     expect(await screen.findByText("output a")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Artifacts" })).toHaveAttribute("href", "/artifacts/a");
+    api.cancel.mockResolvedValueOnce({ status: "cancelled" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel run" }));
+    await waitFor(() => expect(api.cancel).toHaveBeenCalledWith("a"));
     expect(screen.getByRole("status")).toHaveTextContent(
         "Following every 5 seconds",
     );
