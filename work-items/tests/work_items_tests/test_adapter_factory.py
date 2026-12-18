@@ -32,6 +32,17 @@ def test_distribution_name_alias_exports_workitems_module():
     assert workitems.create_adapter is actions_work_items.create_adapter
 
 
+def test_claim_rejected_is_publicly_exported():
+    """ClaimRejected is exported publicly on actions.work_items and its alias."""
+    import actions.work_items as work_items
+    import actions_work_items
+    from actions.work_items._fencing import ClaimRejected as InternalClaimRejected
+
+    assert "ClaimRejected" in work_items.__all__
+    assert work_items.ClaimRejected is InternalClaimRejected
+    assert actions_work_items.ClaimRejected is InternalClaimRejected
+
+
 def test_distribution_name_alias_exports_canonical_version():
     """The underscore package reports the canonical public version."""
     import actions.work_items as work_items

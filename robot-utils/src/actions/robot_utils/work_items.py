@@ -6,13 +6,18 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import actions.work_items as _work_items
 from actions.work_items import (
     ApplicationException,
     BusinessException,
     EmptyQueue,
     WorkItemException,
 )
-from actions.work_items._fencing import ClaimRejected
+from actions.work_items._fencing import ClaimRejected as _FencingClaimRejected
+
+ClaimRejected: type[Exception] = getattr(
+    _work_items, "ClaimRejected", _FencingClaimRejected
+)
 
 
 def require_payload(payload: object, *fields: str) -> dict[str, Any]:

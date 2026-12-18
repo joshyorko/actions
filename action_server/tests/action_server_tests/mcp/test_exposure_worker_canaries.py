@@ -200,16 +200,7 @@ def test_exposure_preserves_outbound_in_memory_secrets_without_inheriting_browse
         lineno=0,
         input_schema=json.dumps({"type": "object", "properties": {}}),
         output_schema=json.dumps({"type": "object"}),
-        managed_params_schema=json.dumps(
-            {
-                "outbound": {"type": "Secret"},
-                "browser_oauth": {
-                    "type": "OAuth2Secret",
-                    "provider": "google",
-                    "scopes": ["read"],
-                },
-            }
-        ),
+        managed_params_schema=json.dumps({"outbound": {"type": "Secret"}}),
     )
 
     class SyntheticAuth:
@@ -296,3 +287,134 @@ def test_exposure_preserves_outbound_in_memory_secrets_without_inheriting_browse
     finally:
         IN_MEMORY_SECRETS._global_scope_secrets = prev_global
         IN_MEMORY_SECRETS._action_package_scope_secrets = prev_pkg
+
+
+def test_exposure_rejects_interactive_oauth2_secret_without_inheriting_browser_cookie(
+    tmp_path, monkeypatch, caplog
+):
+    from actions.server import _actions_run, _settings
+    from actions.server._actions_process_pool import setup_actions_process_pool
+    from actions.server._encryption import encrypt_simple
+    from actions.server._models import (
+        Action,
+        ActionPackage,
+        OAuth2UserData,
+        UserSession,
+        create_db,
+    )
+    from actions.server._runs_state_cache import use_runs_state_ctx
+    from actions.server._settings import Settings
+    from actions.server._user_session import COOKIE_SESSION_ID
+    from actions.server.mcp._exposure import ExposureView
+    from actions.server.mcp.setup_mcp_server_v2 import McpServerSetupHelper
+
+    action_file = tmp_path / "oauth_probe.py"
+    action_file.write_text(
+        "from typing import Literal\n"
+        "from actions import action, OAuth2Secret\n"
+        "@action\n"
+        "def oauth_probe(oauth: OAuth2Secret[Literal['google'], list[Literal['read']]]) -> str:\n"
+        "    return oauth.access_token\n"
+    )
+    settings = Settings(datadir=tmp_path, artifacts_dir=tmp_path / "artifacts")
+    settings.min_processes = 1
+    settings.max_processes = 1
+    monkeypatch.setattr(_settings, "_global_settings", settings)
+    package = ActionPackage(
+        "one", "one", str(tmp_path), "", json.dumps({"PYTHON_EXE": sys.executable})
+    )
+    action = Action(
+        id="oauth_probe",
+        action_package_id="one",
+        name="oauth_probe",
+        docs="oauth_probe",
+        file=str(action_file),
+        lineno=0,
+        input_schema=json.dumps({"type": "object", "properties": {}}),
+        output_schema=json.dumps({"type": "string"}),
+        managed_params_schema=json.dumps(
+            {
+                "oauth": {
+                    "type": "OAuth2Secret",
+                    "provider": "google",
+                    "scopes": ["read"],
+                }
+            }
+        ),
+    )
+
+    class SyntheticAuth:
+        def authenticate(self, headers):
+            assert (b"authorization", b"Bearer n19-oauth-bearer") in headers
+            return ("synthetic", "issuer", "subject")
+
+        def current(self, principal):
+            return principal.subject == "subject"
+
+    with create_db(tmp_path / "runtime.db") as db:
+        with db.transaction():
+            db.insert(package)
+            db.insert(action)
+            db.insert(
+                UserSession(
+                    id="browser-oauth-session",
+                    created_at="2026-01-01T00:00:00+00:00",
+                    accessed_at="2026-01-01T00:00:00+00:00",
+                    external=False,
+                )
+            )
+            db.insert(
+                OAuth2UserData(
+                    user_session_id="browser-oauth-session",
+                    provider="google",
+                    refresh_token="",
+                    access_token=encrypt_simple("browser-oauth2-secret-canary"),
+                    expires_at="2099-01-01T00:00:00+00:00",
+                    token_type="Bearer",
+                    scopes=json.dumps(["read"]),
+                )
+            )
+        with use_runs_state_ctx(db), setup_actions_process_pool(
+            settings, {package.id: package}, [action]
+        ):
+            _, invoke, _ = _actions_run.generate_func_from_action(
+                package, action, "oauth_probe"
+            )
+            source = McpServerSetupHelper()
+
+            async def connected_invoke(**kwargs):
+                with db.connect():
+                    return await invoke(**kwargs)
+
+            source.register_action(
+                connected_invoke, package, action, "oauth_probe", "oauth_probe"
+            )
+            view = ExposureView(
+                source,
+                source_id="one",
+                profile="receipts",
+                hostname="receipts.example.test",
+                names=frozenset({"oauth_probe"}),
+                auth=SyntheticAuth(),
+            )
+            with client_for(view) as client:
+                response = rpc(
+                    client,
+                    "tools/call",
+                    token="n19-oauth-bearer",
+                    name="oauth_probe",
+                    arguments={},
+                    headers={"Cookie": f"{COOKIE_SESSION_ID}=browser-oauth-session"},
+                )
+            assert response.status_code == 400
+            assert "browser-oauth2-secret-canary" not in response.text
+            assert "browser-oauth-session" not in response.text
+            payload = response.json()
+            assert "error" in payload
+            message = payload["error"]["message"]
+            assert "Interactive browser OAuth2 credentials are not inherited" in message
+            assert "oauth" in message
+            assert "browser-oauth2-secret-canary" not in caplog.text
+            for path in settings.artifacts_dir.rglob("*"):
+                if path.is_file():
+                    assert b"browser-oauth2-secret-canary" not in path.read_bytes()

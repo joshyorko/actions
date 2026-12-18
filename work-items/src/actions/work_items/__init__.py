@@ -92,6 +92,7 @@ from ._exceptions import (
     EmptyQueue,
     WorkItemException,
 )
+from ._fencing import ClaimRejected
 from ._types import Address, Email, ExceptionType, JSONType, PathType, State
 from ._workitem import Input, Output, WorkItem
 
@@ -399,6 +400,7 @@ __all__ = [
     "Address",
     "Email",
     # Exceptions
+    "ClaimRejected",
     "EmptyQueue",
     "WorkItemException",
     "BusinessException",

@@ -1657,6 +1657,11 @@ class PyPIClient:
     def list_files(self, version: str) -> list[dict[str, Any]]:
         return pypi_files(version)
 
+    def list_project_files(
+        self, distribution: str, version: str
+    ) -> list[dict[str, Any]]:
+        return pypi_project_files(distribution, version)
+
     def upload(self, version: str, paths: Iterable[Path]) -> None:
         upload_pypi(version, list(paths))
 
@@ -1702,9 +1707,20 @@ def pypi_project_files(distribution: str, version: str) -> list[dict[str, Any]]:
     return urls
 
 
-def verify_companion_versions(manifest: Mapping[str, Any]) -> None:
+def verify_companion_versions(
+    manifest: Mapping[str, Any],
+    *,
+    pypi_client: PyPIClient | None = None,
+) -> None:
+    fetch = (
+        getattr(pypi_client, "list_project_files", None)
+        if pypi_client is not None
+        else pypi_project_files
+    )
+    if fetch is None:
+        return
     for distribution, version in sorted(manifest["companions"].items()):
-        files = pypi_project_files(distribution, version)
+        files = fetch(distribution, version)
         has_wheel = any(
             isinstance(item, Mapping)
             and isinstance(item.get("filename"), str)
@@ -2037,8 +2053,7 @@ def verify_bundle(
         publication["enabled"] is True,
         "legacy release line is qualification-only and cannot publish",
     )
-    if pypi_client is None:
-        verify_companion_versions(manifest)
+    verify_companion_versions(manifest, pypi_client=pypi_client)
     existing_pypi = client_list_files(pypi_client, manifest["runtime_version"])
     require(isinstance(existing_pypi, list), "PyPI inventory is malformed")
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import math
 import re
 import threading
@@ -326,8 +327,46 @@ class ExposureView:
                     raise PermissionError("Capability no longer admitted")
                 yield
 
+        def _check_exposed_oauth2_requirements() -> None:
+            raw_schema = getattr(info.action, "managed_params_schema", None)
+            if not raw_schema or not isinstance(raw_schema, str):
+                return
+            try:
+                loaded = json.loads(raw_schema)
+            except ValueError:
+                return
+            if not isinstance(loaded, dict):
+                return
+            oauth_params = [
+                name
+                for name, spec in loaded.items()
+                if isinstance(spec, dict) and spec.get("type") == "OAuth2Secret"
+            ]
+            if not oauth_params:
+                return
+            from actions.server._api_secrets import IN_MEMORY_SECRETS
+
+            configured: set[str] = set(IN_MEMORY_SECRETS._global_scope_secrets.keys())
+            if info.identity is not None:
+                configured.update(
+                    IN_MEMORY_SECRETS._action_package_scope_secrets.get(
+                        info.identity[0], {}
+                    ).keys()
+                )
+            missing = [name for name in oauth_params if name not in configured]
+            if missing:
+                from mcp import MCPError
+
+                raise MCPError(
+                    -32602,
+                    "Interactive browser OAuth2 credentials are not inherited on "
+                    "exposed MCP endpoints; configure outbound credentials via "
+                    f"server secrets for parameter '{missing[0]}'.",
+                )
+
         async def invoke(**kwargs):
             with admission():
+                _check_exposed_oauth2_requirements()
                 kwargs["headers"] = {}
                 kwargs["cookies"] = {}
             token = _run_admission.set(admission)
