@@ -142,7 +142,7 @@ dependencies:
     - python=3.12.10
     - uv=0.6.11
   pypi:
-    - actions-core=1.0.1
+    - actions-core=1.1.2
     - pytz=2024.1
 
 pythonpath:

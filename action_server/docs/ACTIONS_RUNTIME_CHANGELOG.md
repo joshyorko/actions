@@ -19,8 +19,6 @@ an Actions Runtime release.
 
 ## actions-runtime-1.2.0
 
-Release candidate. Qualification is in progress.
-
 - Bundle official RCC 18.20.0 and add guarded provider plans, including
   selectable UV-native and Rattler/UV templates.
 - Add native catalog search, exact descriptions, and generation-bound calls

@@ -139,7 +139,7 @@ def build_package(
 
     # Ok, it seems we're good to go. Package everything based on the
     # package.yaml exclude rules.
-    # https://github.com/Sema4ai/actions/blob/master/action_server/docs/guides/01-package-yaml.md
+    # https://github.com/joshyorko/actions/blob/community/action_server/docs/guides/01-package-yaml.md
     import tempfile
     import zipfile
 

@@ -1593,7 +1593,7 @@ at 768px; a closed mobile sidebar must be hidden from visibility and focus until
 it is opened. Contract tests should cover both invariants, while real-browser
 verification remains a separate acceptance gate.
 
-The Runtime product-evidence lane is fixture-backed rather than a visual baseline: `npm run test:product-evidence` builds both Runtime and Canvas artifacts, serves the actual Runtime bundle through `scripts/product-evidence-server.mjs` on deterministic loopback port `4175`, and runs the strict, versioned `runtime-product-evidence-v1` API contract twice into isolated output directories. The loopback fixture admits only its declared run IDs and analytics resource, performs a streaming pre-dispatch admission that accepts only a completed empty body, does not buffer request bytes, enforces a 64 KiB cap, returns attributable 400 responses for non-empty or aborted bodies, returns 413 for declared or chunked overflow, and maps malformed, negative, or contradictory `Content-Length` parser errors to bounded 400 responses before closing the connection. It rejects unknown methods, paths, queries, and bodies, releases delayed responses when clients close, and the spec rejects browser requests outside `127.0.0.1:4175`. The spec uses finite Node `http`/`net` probes with sub-second timeouts for the body matrix, clicks the supported binary URL `/api/runs/run-passed/artifacts/result.json`, and awaits/asserts its exact status, content type, and bytes. Each run writes ignored screenshots and a manifest under its own `frontend/reports/product-evidence/{first,second}` directory; the manifest uses paths relative to that directory, hashes every screenshot, records source/Runtime/Canvas artifact hashes plus browser, OS, Node, and font-stack provenance, and hard-fails unless it has exactly seven complete records. The runner invokes `npm run validate:artifacts` before the browser runs and compares the two complete manifests byte-for-byte afterward. This proves repeatable fixture-backed Runtime rendering, Canvas artifact identity, and selected retrieval against the declared fixture, not a live Action Server deployment or final visual/design acceptance. Existing component visual specs remain separate and are not product evidence.
+The Runtime product-evidence lane is fixture-backed rather than a visual baseline: `npm run test:product-evidence` builds both Runtime and Canvas artifacts, serves the actual Runtime bundle through `scripts/product-evidence-server.mjs` on deterministic loopback port `4175`, and runs the strict, versioned `runtime-product-evidence-v1` API contract twice into isolated output directories. The loopback fixture admits only its declared run IDs and analytics resource, performs a streaming pre-dispatch admission that accepts only a completed empty body, does not buffer request bytes, enforces a 64 KiB cap, returns attributable 400 responses for non-empty or aborted bodies, returns 413 for declared or chunked overflow, and maps malformed, negative, or contradictory `Content-Length` parser errors to bounded 400 responses before closing the connection. It rejects unknown methods, paths, queries, and bodies, releases delayed responses when clients close, and the spec rejects browser requests outside `127.0.0.1:4175`. The spec uses finite Node `http`/`net` probes with sub-second timeouts for the body matrix, clicks the supported binary URL `/api/runs/run-passed/artifacts/binary-content?artifact_name=result.json`, and awaits/asserts its exact status, content type, and bytes. Each run writes ignored screenshots and a manifest under its own `frontend/reports/product-evidence/{first,second}` directory; the manifest uses paths relative to that directory, hashes every screenshot, records source/Runtime/Canvas artifact hashes plus browser, OS, Node, and font-stack provenance, and hard-fails unless it has exactly seven complete records. The runner invokes `npm run validate:artifacts` before the browser runs and compares the two complete manifests byte-for-byte afterward. This proves repeatable fixture-backed Runtime rendering, Canvas artifact identity, and selected retrieval against the declared fixture, not a live Action Server deployment or final visual/design acceptance. Existing component visual specs remain separate and are not product evidence.
 
 The build manifest validator rejects concrete Sema4AI product packages,
 vendored `actions-runtime-*` packages, `file:` dependencies, and GitHub npm
@@ -8996,3 +8996,32 @@ companion wheels, and dispatch `runtime-release.yml`. `actions-robot-utils`
 remains compatible with `actions-work-items>=0.6.0,<0.7.0` and retains its
 import of `ClaimRejected` from `actions.work_items._fencing` until a future
 public export floor is coordinated.
+
+### Exposure shutdown, private-root boundaries, and Cockpit controls
+
+`_community_expose_lifespan` (`_server.py`) cancels both the initial `call_later`
+timer handle and any in-flight `_start_community_expose` startup task (via
+`cancel_expose_startup`) before awaiting `community_tunnel_manager.stop()`. Dead
+third-party tunnel downloaders (`download_bore`, `download_cloudflared`, and
+their constants/location helpers) are removed from `_community_expose.py`;
+`bore` remains disabled because plain-HTTP exposure is rejected. The offline
+exposure feasibility helpers (`_exposure_policy.py`, `_exposure_state.py`,
+`_exposure_connectors.py`) are unit-tested modules not yet wired to HTTP/CLI
+routes. `foundry/bootstrap.py` enforces an explicit Linux-only platform guard
+(`sys.platform != "linux"`); Windows Foundry runtime parity remains deferred.
+
+`private_roots` (`package/private_paths.py`) rejects packaging or snapshotting
+when `settings.oauth2_settings` or `ACTION_SERVER_OAUTH2_SETTINGS` resolves
+inside the package root (outside excluded homes/datadir), naming the relative
+filename and remediation without leaking file contents.
+
+In the Runtime Cockpit, `RunHistory.tsx`, `Logs.tsx`, and `Robots.tsx` expose
+explicit cancellation (`POST /api/runs/{run_id}/cancel`) for active
+(`NOT_RUN`/`RUNNING`) runs, direct SPA `/artifacts/<runId>` links, and
+distinct `401`/`403` denied vs `404` missing vs unavailable artifact error
+states (`Artifacts.tsx`). `RunTaskDialog` sends `X-Actions-Robot-Dispatch-Id`
+on `/api/robots/run`; `Actions.tsx` drills down with exact
+`/runs?action=<name>&package=<pkg>`, renders `ActionPackage.version`, and
+gates legacy Work Items hooks on dialog open state. `runtime_release.py`
+companion PyPI preflight requires at least one non-yanked `.whl`
+(`bdist_wheel`) in PyPI's `urls` metadata.

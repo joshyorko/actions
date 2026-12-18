@@ -23,7 +23,7 @@ def _raise_deprecated_conda(found: Path):
         f"Using {found} is no longer supported.\n"
         "It's not a one to one mapping for but\n"
         f"`{cmd} package update` can be used to make most of the needed changes.\n"
-        "See: https://github.com/Sema4AI/actions/blob/master/action_server/docs/guides/01-package-yaml.md for more details."
+        "See: https://github.com/joshyorko/actions/blob/community/action_server/docs/guides/01-package-yaml.md for more details."
     )
 
 
@@ -452,7 +452,7 @@ class ActionPackageHandler:
                         bold_yellow(
                             "The `spec-version` field is missing from `package.yaml`.\n"
                             "It's recommended to update your package.yaml file to include the `spec-version` field.\n"
-                            "See: https://github.com/Sema4AI/actions/blob/master/action_server/docs/guides/01-package-yaml.md for more details."
+                            "See: https://github.com/joshyorko/actions/blob/community/action_server/docs/guides/01-package-yaml.md for more details."
                         )
                     )
 
@@ -530,7 +530,7 @@ class ActionPackageHandler:
                     log.critical(
                         "The `pythonpath` entries in `package.yaml` are only supported in `spec-version: v2`.\n"
                         f"Please update {self._original_package_yaml}\n  to include the `spec-version` field.\n"
-                        "See: https://github.com/Sema4AI/actions/blob/master/action_server/docs/guides/01-package-yaml.md for more details."
+                        "See: https://github.com/joshyorko/actions/blob/community/action_server/docs/guides/01-package-yaml.md for more details."
                     )
 
         package_root = self.package_root

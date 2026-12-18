@@ -1,9 +1,8 @@
 blank_issues_enabled: true
-version: 2.1
 contact_links:
-  - name: 🤔 Idea or question?
-    url: http://sema4ai-users.slack.com/
-    about: Join our Community Slack for more in-depth discussions.
+  - name: 💬 Questions & Discussions
+    url: https://github.com/joshyorko/actions/issues
+    about: Search existing issues or open a question in the community repository.
   - name: 🚨 Report a Security Vulnerability
-    about: Please refer to our security policy for more details.
-    url: https://robocorp.com/security
+    url: https://github.com/joshyorko/actions/security/advisories/new
+    about: Please use private GitHub security advisories for sensitive findings.

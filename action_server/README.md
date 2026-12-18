@@ -16,32 +16,33 @@ This installs the `action-server` command in the active Python environment.
 
 ### Standalone release binaries
 
-The standalone binaries are an alternative compatibility path when a Python environment is not wanted. The 1.0.1 binaries are unsigned and are not publisher-signed or notarized.
+The standalone binaries are an alternative compatibility path when a Python environment is not wanted. Release binaries ship for Linux x86-64, Linux ARM64, and Windows x86-64 (macOS binaries and wheels are paused; older releases remain unchanged). Binaries are unsigned and are not publisher-signed or notarized.
 
-#### For macOS (Apple Silicon)
-
-```sh
-curl -o action-server https://github.com/joshyorko/actions/releases/download/actions-runtime-1.0.1/actions-runtime-1.0.1-macos-arm64
-chmod a+x action-server
-```
-
-#### For Windows
+#### For Linux (x86-64)
 
 ```sh
-curl -o action-server.exe https://github.com/joshyorko/actions/releases/download/actions-runtime-1.0.1/actions-runtime-1.0.1-windows64.exe
-
-# Add to PATH or move to a folder that is in PATH
-setx PATH=%PATH%;%CD%
-```
-
-#### For Linux
-
-```sh
-curl -o action-server https://github.com/joshyorko/actions/releases/download/actions-runtime-1.0.1/actions-runtime-1.0.1-linux64
+curl -fL -o action-server https://github.com/joshyorko/actions/releases/download/actions-runtime-1.3.0/actions-runtime-1.3.0-linux64
 chmod a+x action-server
 
 # Add to PATH or move to a folder that is in PATH
 sudo mv action-server /usr/local/bin/
+```
+
+#### For Linux (ARM64)
+
+```sh
+curl -fL -o action-server https://github.com/joshyorko/actions/releases/download/actions-runtime-1.3.0/actions-runtime-1.3.0-linux-arm64
+chmod a+x action-server
+sudo mv action-server /usr/local/bin/
+```
+
+#### For Windows (x86-64)
+
+```sh
+curl -fL -o action-server.exe https://github.com/joshyorko/actions/releases/download/actions-runtime-1.3.0/actions-runtime-1.3.0-windows64.exe
+
+# Add to PATH or move to a folder that is in PATH
+setx PATH=%PATH%;%CD%
 ```
 
 ## 2. Run your first MCP tool

@@ -2294,3 +2294,13 @@ the projection on denial or invalid data. The real linked-Run control is
 An empty generic queue can return an empty counts map. Keep it navigable
 without fabricating individual counts. Child item IDs are item references
 and must never be submitted to `runs.get`.
+
+### `robot-utils` Work Items integration and lockfile coordination
+
+`actions-robot-utils` targets `actions-work-items>=0.6.0,<0.7.0` and keeps
+`from actions.work_items._fencing import ClaimRejected` so the optional
+`[work-items]` extra stays compatible with both published `0.6.0` and newer
+`0.6.x` releases until a coordinated public export floor bumps the dependency
+pin. `robot-utils/poetry.lock` stays pinned to published PyPI `actions-work-items`
+`0.6.0` while pre-release candidate SDK wheels are verified through
+`robot-utils/scripts/verify_clean_wheel.py --work-items-wheel <wheel>`.

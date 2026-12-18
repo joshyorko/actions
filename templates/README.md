@@ -6,6 +6,21 @@ These community templates help you create Python action packages for the [Action
 
 Follow the [Actions Runtime quickstart](../README.md#quickstart) to install the server, create a project, and run it.
 
+## Embedded starter templates
+
+`action-server new` ships eight offline starter templates bundled inside Actions Runtime (`action_server/src/actions/server/templates/action-templates.yaml`):
+
+- `minimal` — Bare-bones starting template.
+- `basic` — Offline word-count action using Actions Core.
+- `advanced` — Extended configuration features of Actions.
+- `canvas-query` — Local typed Action rendered in the Canvas MCP App View.
+- `mcp-v2-showcase` — Local example of the stateless core MCP protocol.
+- `uv-native` — Minimal typed Action using RCC-managed Python and UV without Conda channels.
+- `rattler-uv` — Typed Action using a named RCC channel for native packages and UV for PyPI.
+- `workflow-producer-consumer` — Producer-consumer workflow pattern using work items.
+
+`canvas-first-boot` is an isolated host-integration fixture and is intentionally excluded from the default embedded `action-server new` manifest. Additional templates can be refreshed explicitly from a trusted external catalog when online or used offline from a cached catalog.
+
 ## Dependency management
 
 Add project dependencies to its `package.yaml` file.
