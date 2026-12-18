@@ -43,7 +43,9 @@ and the SQLite/FileAdapter regression in
 `robot-utils/tests/test_work_items.py`.
 
 The [Robot Utils package](../../robot-utils/) offers optional payload checks
-and explicit error translation. Keep queue release, delivery, retries and
+and explicit error translation. Even `translate_errors(Exception, ...)` passes
+`EmptyQueue` and `ClaimRejected` through unchanged. Handle those signals in
+the worker loop. Keep queue release, delivery, retries and
 recovery in Work Items. Adding the helper package does not enroll any queue.
 
 ## Current Boundary

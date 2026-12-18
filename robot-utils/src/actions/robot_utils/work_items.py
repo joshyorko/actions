@@ -6,7 +6,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from actions.work_items import ApplicationException, BusinessException, WorkItemException
+from actions.work_items import (
+    ApplicationException,
+    BusinessException,
+    EmptyQueue,
+    WorkItemException,
+)
+from actions.work_items._fencing import ClaimRejected
 
 
 def require_payload(payload: object, *fields: str) -> dict[str, Any]:
@@ -37,7 +43,7 @@ def translate_errors(
         raise ValueError("specify the exception types to translate")
     try:
         yield
-    except WorkItemException:
+    except (WorkItemException, EmptyQueue, ClaimRejected):
         raise
     except errors:
         target = BusinessException if business else ApplicationException

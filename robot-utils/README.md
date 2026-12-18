@@ -94,6 +94,8 @@ missing, null and blank fields while preserving zero, false and extra fields.
 
 Translate only exception types you understand. Supply a static `code` and an
 optional safe `message`. The default maps to an application failure. Use
-`business=True` for a known business rule. Existing SDK exceptions keep their
-type and code. The robot owns domain rules and output schemas. Work Items owns
+`business=True` for a known business rule. Even a broad mapping preserves the original
+`BusinessException`, `ApplicationException`, `EmptyQueue` or `ClaimRejected`
+so the caller can handle queue exhaustion and rejected claims.
+The robot owns domain rules and output schemas. Work Items owns
 release, attempts, delivery and [opt-in recovery](../work-items/docs/recovery.md).

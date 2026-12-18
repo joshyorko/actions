@@ -4,7 +4,8 @@ from pathlib import Path
 
 from actions import workitems
 from actions.robot_utils.work_items import require_payload, translate_errors
-from actions.work_items import ApplicationException, BusinessException
+from actions.work_items import ApplicationException, BusinessException, EmptyQueue
+from actions.work_items._fencing import ClaimRejected
 
 
 class WorkItemTests(unittest.TestCase):
@@ -74,3 +75,13 @@ class WorkItemTests(unittest.TestCase):
             with translate_errors(Exception, code="OTHER"):
                 raise original
         self.assertIs(passed.exception, original)
+
+    def test_broad_mappings_preserve_queue_signals(self):
+        for kind in (EmptyQueue, ClaimRejected):
+            for business in (False, True):
+                with self.subTest(kind=kind, business=business):
+                    signal = kind("queue signal")
+                    with self.assertRaises(kind) as caught:
+                        with translate_errors(Exception, code="OTHER", business=business):
+                            raise signal
+                    self.assertIs(caught.exception, signal)
