@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.6.0 - Unreleased
+## 0.6.1 - Unreleased
+
+- Fix ordinary `DocumentDBAdapter` orphan recovery to return only the caller's own transitioned item IDs (`#391`), keeping native fenced recovery distinct.
+- Harden explicit SQLite work-item reconciliation and recovery checks.
+- Export `ClaimRejected` publicly from `actions.work_items` (and `actions_work_items`).
+
+## 0.6.0 - 2026-12-03
 
 - Add opt-in operation recovery, fenced replay, independent result publication and delivery acknowledgments. Reconcile large batches using bounded, resumable pages. The adapter matrix identifies the qualification status of each persistence engine. See the [candidate contract and rollback procedure](recovery.md).
 

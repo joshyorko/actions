@@ -21,7 +21,7 @@ from urllib.request import url2pathname
 EXPECTED_CORE = "1.0.2"
 EXPECTED_HELPER = "1.0.3"
 EXPECTED_RUNTIME = "1.0.4"
-RELEASE_RUNTIME = "1.3.0"
+RELEASE_RUNTIME = "1.4.0"
 EXPECTED_PUBLIC_PACKAGES = {
     "actions-core": {
         "version": EXPECTED_CORE,
@@ -55,6 +55,15 @@ EXPECTED_PUBLIC_PROFILES = {
             "url": "https://files.pythonhosted.org/packages/f2/ae/37f5718be4374e49b6a363e871a5866c024a0904d8010009b5ab7d2af6a7/actions_work_items-0.6.0-py3-none-any.whl",
             "sha256": "43bf0cbb11ae78f9e5acdc357a3702efd23b300d097e6977c1369b52adcd3a0f",
         },
+    },
+}
+# Published companion bases for candidate Runtime versions whose new companion
+# SDK wheel is not yet on PyPI. Public-only verification (candidate_sdk=None)
+# remains fail-closed until the companion SDK is published and pinned above.
+CANDIDATE_PUBLISHED_BASE_PROFILES = {
+    "1.4.0": {
+        "actions-core": EXPECTED_PUBLIC_PROFILES["1.3.0"]["actions-core"],
+        "actions-http-helper": EXPECTED_PUBLIC_PACKAGES["actions-http-helper"],
     },
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -406,7 +415,7 @@ def verify_public_package_report(
     report = json.loads(report_path.read_text(encoding="utf-8"))
     observed: dict[str, dict[str, str]] = {}
     expected_packages = dict(
-        public_profile(expected_runtime)
+        public_profile(expected_runtime, candidate_sdk=candidate_sdk)
     )
     if candidate_core is not None:
         expected_packages["actions-core"] = {
@@ -457,7 +466,7 @@ def install_command(
     candidate_sdk: Path | None = None,
     candidate_core: Path | None = None,
 ) -> list[str]:
-    expected_packages = public_profile(expected_runtime)
+    expected_packages = public_profile(expected_runtime, candidate_sdk=candidate_sdk)
     command = [
         str(python),
         "-m",
@@ -485,10 +494,18 @@ def install_command(
     return command
 
 
-def public_profile(expected_runtime: str) -> dict[str, dict[str, str]]:
+def public_profile(
+    expected_runtime: str,
+    *,
+    candidate_sdk: Path | None = None,
+) -> dict[str, dict[str, str]]:
     profile = EXPECTED_PUBLIC_PROFILES.get(expected_runtime)
     if profile is not None:
         return dict(profile)
+    if candidate_sdk is not None:
+        candidate_base = CANDIDATE_PUBLISHED_BASE_PROFILES.get(expected_runtime)
+        if candidate_base is not None:
+            return dict(candidate_base)
     if re.fullmatch(
         r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)",
         expected_runtime,
@@ -506,7 +523,7 @@ def verify_installed_companion_versions(
     candidate_core: Path | None = None,
     candidate_sdk: Path | None = None,
 ) -> None:
-    expected_packages = public_profile(expected_runtime)
+    expected_packages = public_profile(expected_runtime, candidate_sdk=candidate_sdk)
     if candidate_core is not None:
         expected_packages["actions-core"] = {
             "version": _distribution_version(candidate_core, "actions-core")

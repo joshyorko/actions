@@ -74,7 +74,7 @@ url = "../devutils"
 
 [[package]]
 name = "actions-work-items"
-version = "0.6.0"
+version = "0.6.1"
 description = "Robocorp-compatible runtime and FileAdapter with managed local and distributed backends"
 optional = false
 python-versions = ">=3.10,<4.0"
@@ -4021,4 +4021,4 @@ data-duckdb = ["duckdb"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.14"
-content-hash = "591ef9255e8c06f7b4493043351a3f2da59d21278a51d466c42047bba4207296"
+content-hash = "3ac8a83750ac68c46b3dbc2977eb039ea03e304809331770928337f6b846b426"

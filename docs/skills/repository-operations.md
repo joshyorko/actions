@@ -8985,17 +8985,26 @@ isolated install (verifying `actions-work-items` is not pulled) and an isolated
 candidate qualification). Keep `robot-utils` listed in `.github/dependabot.yml`
 and `.github/workflows/_gen_workflows.py` `owned_directories`.
 
-Coordinating a release that includes post-0.6.0 `work-items` changes and
-post-1.3.0 `action_server` changes requires explicit unused version identifiers
-in order: publish `actions-work-items` first (e.g., `0.6.1`), then bump
-`actions-runtime` above `1.3.0` (`runtime_release.py:publication_mode` keeps
-`1.3.0` qualification-only), update `action_server/pyproject.toml` /
-`poetry.lock` / `action_server/docs/ACTIONS_RUNTIME_CHANGELOG.md` and
-`verify_published_runtime_floor.py:EXPECTED_PUBLIC_PROFILES` to the published
-companion wheels, and dispatch `runtime-release.yml`. `actions-robot-utils`
-remains compatible with `actions-work-items>=0.6.0,<0.7.0` and retains its
-import of `ClaimRejected` from `actions.work_items._fencing` until a future
-public export floor is coordinated.
+Coordinating the `1.4.0` / `0.6.1` / `0.1.0` release line preserves exact
+release order and fail-closed registry checks:
+- `actions-core` (`1.1.2`) and `actions-http-helper` (`1.0.3`) have zero source
+  changes and remain at their published PyPI versions.
+- `actions-work-items` advances to `0.6.1` (patch-compatible: `#391` ordinary
+  DocumentDB orphan recovery return IDs, SQLite reconciliation hardening, and
+  public `ClaimRejected` export) and must be published first via
+  `work_items_release.yml`.
+- `actions-runtime` advances to `1.4.0` (`publication_mode` enabled, requiring
+  `actions-work-items>=0.6.1,<0.7.0`). `verify_published_runtime_floor.py`
+  retains historical `1.0.4` and `1.3.0` public-floor canaries in
+  `EXPECTED_PUBLIC_PROFILES` and adds `CANDIDATE_PUBLISHED_BASE_PROFILES["1.4.0"]`
+  so candidate qualification (`--candidate-sdk-wheelhouse`) binds published
+  Core `1.1.2` + Helper `1.0.3` + the candidate `0.6.1` wheel, while public-only
+  `1.4.0` verification (`candidate_sdk=None`) fails closed until `0.6.1` is
+  published on PyPI and pinned into `EXPECTED_PUBLIC_PROFILES["1.4.0"]`.
+- `actions-robot-utils` (`0.1.0`) publishes independently via
+  `robot_utils_release.yml`, stays compatible with `actions-work-items>=0.6.0,<0.7.0`,
+  and resolves `ClaimRejected` from `actions.work_items` on `>=0.6.1` with a
+  fallback to `actions.work_items._fencing` on published `0.6.0`.
 
 ### Exposure shutdown, private-root boundaries, and Cockpit controls
 
@@ -9007,8 +9016,12 @@ their constants/location helpers) are removed from `_community_expose.py`;
 `bore` remains disabled because plain-HTTP exposure is rejected. The offline
 exposure feasibility helpers (`_exposure_policy.py`, `_exposure_state.py`,
 `_exposure_connectors.py`) are unit-tested modules not yet wired to HTTP/CLI
-routes. `foundry/bootstrap.py` enforces an explicit Linux-only platform guard
-(`sys.platform != "linux"`); Windows Foundry runtime parity remains deferred.
+routes. `ExposureView` fails fast with `MCPError(-32602)` before worker launch
+when an exposed Action declares an `OAuth2Secret` parameter without configured
+outbound `IN_MEMORY_SECRETS`, rather than inheriting browser cookies or raising
+an opaque worker error. `foundry/bootstrap.py` enforces an explicit Linux-only
+platform guard (`sys.platform != "linux"`); Windows Foundry runtime parity
+remains deferred.
 
 `private_roots` (`package/private_paths.py`) rejects packaging or snapshotting
 when `settings.oauth2_settings` or `ACTION_SERVER_OAUTH2_SETTINGS` resolves

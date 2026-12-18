@@ -632,6 +632,89 @@ def test_same_build_candidate_report_binds_core_and_work_items_wheels(
     assert "actions-work-items==0.6.0" not in command
 
 
+def test_runtime_140_candidate_profile_fails_closed_without_sdk_and_accepts_candidate_061(
+    tmp_path,
+):
+    verifier = load_floor_verifier()
+    sdk_wheel = tmp_path / "actions_work_items-0.6.1-py3-none-any.whl"
+    with zipfile.ZipFile(sdk_wheel, "w") as archive:
+        archive.writestr(
+            "actions_work_items-0.6.1.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: actions-work-items\nVersion: 0.6.1\n",
+        )
+
+    # Without candidate_sdk, Runtime 1.4.0 fails closed until 0.6.1 is published and pinned.
+    with pytest.raises(RuntimeError, match="No exact public companion profile for Runtime 1.4.0"):
+        verifier.public_profile("1.4.0")
+
+    # With candidate_sdk, published Core 1.1.2 + Helper 1.0.3 + candidate SDK 0.6.1 are bound.
+    report = tmp_path / "pip-report.json"
+    base = verifier.CANDIDATE_PUBLISHED_BASE_PROFILES["1.4.0"]
+    items = [
+        {
+            "metadata": {"name": name, "version": expected["version"]},
+            "download_info": {
+                "url": expected["url"],
+                "archive_info": {"hashes": {"sha256": expected["sha256"]}},
+            },
+        }
+        for name, expected in base.items()
+    ]
+    items.append(
+        {
+            "metadata": {"name": "actions-work-items", "version": "0.6.1"},
+            "download_info": {
+                "url": sdk_wheel.resolve().as_uri(),
+                "archive_info": {
+                    "hashes": {
+                        "sha256": hashlib.sha256(sdk_wheel.read_bytes()).hexdigest()
+                    }
+                },
+            },
+        }
+    )
+    report.write_text(json.dumps({"install": items}))
+    observed = verifier.verify_public_package_report(
+        report, expected_runtime="1.4.0", candidate_sdk=sdk_wheel
+    )
+    assert observed["actions-core"]["version"] == "1.1.2"
+    assert observed["actions-http-helper"]["version"] == "1.0.3"
+    assert observed["actions-work-items"]["version"] == "0.6.1"
+    assert observed["actions-work-items"]["url"] == sdk_wheel.resolve().as_uri()
+
+    verifier.verify_installed_companion_versions(
+        {
+            "actions-core": "1.1.2",
+            "actions-http-helper": "1.0.3",
+            "actions-work-items": "0.6.1",
+        },
+        expected_runtime="1.4.0",
+        candidate_sdk=sdk_wheel,
+    )
+    with pytest.raises(RuntimeError, match="differ from the selected profile"):
+        verifier.verify_installed_companion_versions(
+            {
+                "actions-core": "1.1.2",
+                "actions-http-helper": "1.0.3",
+                "actions-work-items": "0.6.0",
+            },
+            expected_runtime="1.4.0",
+            candidate_sdk=sdk_wheel,
+        )
+
+    command = verifier.install_command(
+        Path("/consumer/python"),
+        tmp_path / "actions_runtime-1.4.0-cp312-cp312-manylinux.whl",
+        report,
+        expected_runtime="1.4.0",
+        candidate_sdk=sdk_wheel,
+    )
+    assert "actions-core==1.1.2" in command
+    assert "actions-http-helper==1.0.3" in command
+    assert str(sdk_wheel.resolve()) in command
+    assert "actions-work-items==0.6.0" not in command
+
+
 def _native_release_provenance_step():
     workflow = yaml.safe_load(
         (WORKFLOWS / "actions_runtime_binary_release.yml").read_text()

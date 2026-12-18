@@ -98,7 +98,7 @@ from ._workitem import Input, Output, WorkItem
 
 log = logging.getLogger(__name__)
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 
 def _build_task_context(

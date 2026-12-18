@@ -2297,10 +2297,11 @@ and must never be submitted to `runs.get`.
 
 ### `robot-utils` Work Items integration and lockfile coordination
 
-`actions-robot-utils` targets `actions-work-items>=0.6.0,<0.7.0` and keeps
-`from actions.work_items._fencing import ClaimRejected` so the optional
-`[work-items]` extra stays compatible with both published `0.6.0` and newer
-`0.6.x` releases until a coordinated public export floor bumps the dependency
-pin. `robot-utils/poetry.lock` stays pinned to published PyPI `actions-work-items`
-`0.6.0` while pre-release candidate SDK wheels are verified through
+`actions-work-items` `0.6.1` exports `ClaimRejected` publicly on
+`actions.work_items` and `actions_work_items` (same class as `_fencing.ClaimRejected`).
+`actions-robot-utils` (`0.1.0`) targets `actions-work-items>=0.6.0,<0.7.0` and
+resolves `ClaimRejected` via `getattr(actions.work_items, "ClaimRejected", ...)`
+so the optional `[work-items]` extra stays compatible with both published `0.6.0`
+and `0.6.1+`. `robot-utils/poetry.lock` stays pinned to published PyPI `0.6.0`
+while candidate `0.6.1` wheels are verified through
 `robot-utils/scripts/verify_clean_wheel.py --work-items-wheel <wheel>`.
