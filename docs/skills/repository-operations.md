@@ -8656,6 +8656,19 @@ reader exit. Run `test_worker_reader_retirement.py` with
 holds a real pipe reader open across child reap. The second covers actual
 pool construction, reuse, crash and disposal.
 
+### RCC provider startup reader cleanup
+
+Retain the original startup pipe reader separately from process-tree ownership.
+On startup failure, verify the same owner/process and owner/reader bindings,
+observe that reader under the remaining absolute cleanup deadline even when
+tree capture is unavailable, and keep reader evidence separate from
+process-signal authority and tree-reap completion. A fixture-reported provider
+PID may belong to a Python redirector's child; bind it to a captured
+root/descendant identity and birth before asserting cleanup. Run
+`test_provider_startup_cleanup.py` with direct and redirector fixtures,
+unknown-owner refusal, same-reader deadline retry, and fixed liveness-error
+cases.
+
 ### Inspecting individual Runs
 
 Request `id`, `numbered_id`, `start_time` and `status` as repeated `fields`
