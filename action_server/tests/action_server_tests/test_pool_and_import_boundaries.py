@@ -266,6 +266,67 @@ def test_non_snapshot_import_resolves_relative_to_datadir_not_cwd(
     assert get_action_package_cwd(settings, captured[0]).samefile(package)
 
 
+@pytest.mark.parametrize("location", ["inside", "outside"])
+def test_non_snapshot_import_persists_real_db_directory_across_cwds(
+    tmp_path, monkeypatch, location
+):
+    from actions.server import _action_package_handler
+    from actions.server._actions_run_helpers import get_action_package_cwd
+    from actions.server._models import ActionPackage, create_db
+
+    datadir = tmp_path / "data directory"
+    datadir.mkdir()
+    package = (datadir if location == "inside" else tmp_path) / "pkg with spaces"
+    package.mkdir()
+    (package / "actions.py").write_text(
+        "from actions import action\n"
+        "@action\n"
+        "def ping() -> str:\n"
+        '    """Return ok."""\n'
+        '    return "ok"\n',
+        encoding="utf-8",
+    )
+    other_cwd = tmp_path / "other working dir"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    monkeypatch.setattr(
+        _action_package_handler.ActionPackageHandler,
+        "uses_runtime_source_snapshots",
+        property(lambda self: False),
+    )
+    monkeypatch.setattr(
+        _action_package_handler.ActionPackageHandler,
+        "bootstrap_environment",
+        lambda self, **kwargs: ("synthetic-hash", {}),
+    )
+    monkeypatch.setattr(
+        _actions_import, "_get_actions_version", lambda *a, **k: (1, 1, 2)
+    )
+    with create_db(datadir / "server.db") as db:
+
+        def persist_package(_datadir, _env, _cwd, action_package, *args, **kwargs):
+            with db.transaction():
+                db.insert(action_package)
+
+        monkeypatch.setattr(_actions_import, "_add_actions_to_db", persist_package)
+        with db.connect():
+            _actions_import.import_action_package(
+                datadir=datadir,
+                action_package_dir=str(package),
+                disable_not_imported=False,
+                skip_lint=True,
+                whitelist="",
+                _prepared=[],
+            )
+            rows = db.all(ActionPackage)
+    assert len(rows) == 1
+    expected_dir = package.relative_to(datadir) if location == "inside" else package
+    assert Path(rows[0].directory) == expected_dir
+    settings = type("Settings", (), {"datadir": datadir})()
+    assert get_action_package_cwd(settings, rows[0]).samefile(package)
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason="uses a FIFO for worker synchronization"
 )

@@ -268,6 +268,43 @@ def test_daily_series_crosses_dst_without_shifting_utc_days(
     assert series[0].total == 0
 
 
+def test_summary_and_daily_series_both_bucket_unknown_status_in_other(temp_db):
+    now = datetime.now(timezone.utc)
+    today = now.date().isoformat()
+    with temp_db.transaction():
+        temp_db.insert(
+            ActionPackage(
+                id="other-pkg",
+                name="other-pkg",
+                directory=".",
+                conda_hash="x",
+                env_json="{}",
+            )
+        )
+        temp_db.insert(_create_test_action("other-action", "other-pkg", "other_act"))
+        with temp_db.cursor() as cursor:
+            temp_db.execute_query(
+                cursor,
+                """
+                INSERT INTO run (
+                    id, status, action_id, start_time, run_time,
+                    inputs, result, error_message, relative_artifacts_dir,
+                    numbered_id, request_id
+                ) VALUES (?, ?, ?, ?, NULL, '{}', NULL, NULL, 'r', 1, 'req-other')
+                """,
+                ["run-other-status", 99, "other-action", now.isoformat()],
+            )
+
+    summary = get_analytics_summary()
+    series = get_runs_by_day(1)
+
+    assert summary.total_runs == 1
+    assert summary.status_counts.other == 1
+    assert series[-1].date == today
+    assert series[-1].total == 1
+    assert series[-1].other == 1
+
+
 def test_runs_by_action_empty_db(temp_db):
     """Test runs by action with no data."""
     results = get_runs_by_action()

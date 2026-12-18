@@ -229,7 +229,7 @@ def get_runs_by_day(days: Annotated[int, Query(ge=1, le=366)] = 30) -> List[Runs
                     SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as not_run,
                     SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as running,
                     SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as cancelled,
-                    SUM(CASE WHEN status NOT IN (0, 1, 2, 3, 4) THEN 1 ELSE 0 END) as other
+                    SUM(CASE WHEN status IS NULL OR status NOT IN (0, 1, 2, 3, 4) THEN 1 ELSE 0 END) as other
                 FROM run
                 WHERE {date_expression} >= ? AND {date_expression} <= ?
                 AND NOT EXISTS (SELECT 1 FROM run_pin WHERE run_pin.run_id=run.id)
