@@ -13,12 +13,13 @@ from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 RCC_VERSION = "v18.19.8"
-PACKAGES = ("actions", "actions-http-helper", "devutils", "work-items", "action_server")
+PACKAGES = ("actions", "actions-http-helper", "devutils", "work-items", "robot-utils", "action_server")
 PYPROJECTS = (
     "actions",
     "actions-http-helper",
     "devutils",
     "work-items",
+    "robot-utils",
     "action_server",
 )
 ACTIVE_ENVIRONMENT_VARIABLES = (
@@ -172,10 +173,12 @@ def package_task(task: str) -> None:
                 continue
             else:
                 raise ValueError(f"Unsupported devutils task: {task}")
-        elif package == "work-items" and task == "lint":
+        elif package in ("work-items", "robot-utils") and task == "lint":
             poetry(package, "run", "ruff", "check", "src", "tests")
-        elif package == "work-items" and task == "typecheck":
+        elif package in ("work-items", "robot-utils") and task == "typecheck":
             poetry(package, "run", "mypy")
+        elif package == "robot-utils" and task == "test":
+            poetry(package, "run", "pytest", "tests")
         elif package == "work-items" and task == "test":
             poetry(
                 package,

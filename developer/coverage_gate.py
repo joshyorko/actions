@@ -14,12 +14,13 @@ import tempfile
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ("actions", "actions-http-helper", "devutils", "work-items", "action_server")
+PACKAGES = ("actions", "actions-http-helper", "devutils", "work-items", "robot-utils", "action_server")
 TEST_ARGUMENTS = {
     "actions": ["tests"],
     "actions-http-helper": ["tests"],
     "devutils": ["tests"],
     "work-items": ["tests", "-m", "not persistent_backend_service"],
+    "robot-utils": ["tests"],
     "action_server": ["tests", "-m", "not integration_test", "-rfE", "-n", "auto"],
 }
 THRESHOLDS = ROOT / ".coverage-thresholds.json"

@@ -81,6 +81,8 @@ The community release surface has one server distribution and separate library d
 
 “Action Server” names the executable and server product. “Actions Runtime” names its PyPI distribution; they are not parallel server packages.
 
+[Actions Robot Utils](./robot-utils/) is an independent source preview for robot logging, progress and optional Work Items validation. Build its wheel from this checkout. It is outside the Runtime release.
+
 ## Release status and roadmap
 
 Status checked **October 9, 2026**. This roadmap separates what people can install today from release candidates and architecture work that is still proposed.

@@ -35,8 +35,8 @@ def test_aggregate_uses_every_package_report_and_exact_source_inventory(
     summary = coverage_gate.summarize_reports(reports)
 
     assert summary == {
-        "statement_count": 50,
-        "covered_statements": 40,
+        "statement_count": 10 * len(coverage_gate.PACKAGES),
+        "covered_statements": 8 * len(coverage_gate.PACKAGES),
         "statement_percent": 80.0,
         "missing_source_files": {},
     }
