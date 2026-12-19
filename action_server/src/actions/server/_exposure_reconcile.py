@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+import psutil
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ._common.system_mutex import timed_acquire_mutex
@@ -66,10 +68,14 @@ class ControlPlane(Protocol):
         ...
 
 
+_UNSET: Any = object()
+
+
 class _Intent(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     key: str = Field(pattern=r"^[0-9a-f]{32}$")
     retired: bool = False
+    owned: bool = True
     remote_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -83,10 +89,31 @@ class _Journal(BaseModel):
         "preparing", "inactive", "active", "stopping", "destroying", "destroyed"
     ]
     owner: str | None = None
+    owner_pid: int | None = Field(default=None, gt=0)
+    owner_created: float | None = Field(default=None, allow_inf_nan=False)
     generation: int = Field(default=0, ge=0)
     expires: float | None = Field(default=None, allow_inf_nan=False)
     disposable: bool = False
+    persistent: bool = False
     resources: dict[str, _Intent] = Field(default_factory=dict)
+
+
+def _owner_process_alive(record: _Journal) -> bool | None:
+    """Return True if recorded owner process is alive, False if proven dead, None if unrecorded."""
+    if record.owner_pid is None:
+        return None
+    try:
+        process = psutil.Process(record.owner_pid)
+        if process.status() == psutil.STATUS_ZOMBIE:
+            return False
+        if record.owner_created is not None:
+            if abs(process.create_time() - record.owner_created) >= 0.05:
+                return False
+        return process.is_running()
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.AccessDenied, OSError):
+        return True
 
 
 class ExposureSession:
@@ -103,6 +130,8 @@ class ExposureSession:
         port: int,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        operation_timeout: float = 15.0,
+        borrowed_roles: Iterable[str] = (),
     ) -> None:
         parsed = urlsplit(endpoint)
         if (
@@ -117,16 +146,35 @@ class ExposureSession:
             or len(endpoint) > 265
         ):
             raise ValueError("Invalid exposure binding")
+        if (
+            isinstance(operation_timeout, bool)
+            or not isinstance(operation_timeout, (int, float))
+            or not math.isfinite(operation_timeout)
+            or operation_timeout <= 0
+        ):
+            raise ValueError("operation_timeout must be a positive finite number")
+        control_borrowed = getattr(control, "borrowed_roles", ())
+        resolved_borrowed = frozenset(borrowed_roles) | frozenset(control_borrowed)
+        if not resolved_borrowed <= set(_CREATE):
+            raise ValueError("Unknown borrowed role")
         self.manager = manager
         self.control = control
         self.profile = profile
         self.endpoint = endpoint
         self.port = port
         self.binding = binding
+        if (
+            hasattr(control, "set_binding")
+            and getattr(control, "_binding", None) is None
+        ):
+            control.set_binding(binding)
         self._owner: str | None = None
         self._clock = clock
         self._monotonic = monotonic
+        self._operation_timeout = float(operation_timeout)
+        self._borrowed_roles = resolved_borrowed
         self._expires = self._deadline = 0.0
+        self._persistent = False
         self._open = False
         self._watcher: asyncio.Task[None] | None = None
         self._revocations: list[Callable[[], None]] = []
@@ -189,10 +237,14 @@ class ExposureSession:
         owned_connector = local_owner and self.manager.is_active
         active = record.phase == "active"
         connector_running = self._connector_running() if local_owner else None
-        expired = active and (
-            record.expires is None
-            or self._clock() >= record.expires
-            or (local_owner and self._monotonic() >= self._deadline)
+        expired = (
+            active
+            and not record.persistent
+            and (
+                record.expires is None
+                or self._clock() >= record.expires
+                or (local_owner and self._monotonic() >= self._deadline)
+            )
         )
         return {
             "schema_version": 1,
@@ -203,6 +255,7 @@ class ExposureSession:
             "expires": record.expires,
             "url": record.endpoint,
             "disposable": record.disposable,
+            "persistent": record.persistent,
             "cleanup_pending": record.phase in ("stopping", "destroying")
             or expired
             or (active and local_owner and connector_running is not True),
@@ -216,9 +269,51 @@ class ExposureSession:
         """Read a possible teardown without probing or writing provider state."""
         return self.status()
 
+    def cleanup_receipt(self) -> dict[str, object]:
+        """Return structured N2.18/N2.19 cleanup receipt from the local journal."""
+        record = self._read()
+        st = self.status()
+        local_owner = self._owner is not None and self._owner == record.owner
+        if local_owner:
+            local_denied = not self.admitted() and not self.manager.is_active
+        else:
+            local_denied = (
+                not self.admitted()
+                and not self.manager.is_active
+                and record.phase != "active"
+            )
+        tunnel_intent = record.resources.get("tunnel")
+        if tunnel_intent is None or not tunnel_intent.owned:
+            connector_retired = True
+        else:
+            connector_retired = bool(tunnel_intent.retired)
+        app_intent = record.resources.get("application")
+        if app_intent is None or not app_intent.owned:
+            app_tokens_revoked = True
+        else:
+            app_tokens_revoked = bool(app_intent.retired)
+        return {
+            "profile": self.profile,
+            "phase": record.phase,
+            "local_denied": local_denied,
+            "connector_retired": connector_retired,
+            "app_tokens_revoked": app_tokens_revoked,
+            "remaining": st["remaining"],
+            "borrowed_remaining": [
+                name
+                for name in _REMOVE
+                if name in record.resources and not record.resources[name].owned
+            ],
+            "cleanup_pending": bool(st["cleanup_pending"]),
+        }
+
     def admitted(self) -> bool:
-        if self._open and not (
-            self._clock() < self._expires and self._monotonic() < self._deadline
+        if (
+            self._open
+            and not self._persistent
+            and not (
+                self._clock() < self._expires and self._monotonic() < self._deadline
+            )
         ):
             self._open = False
         if self._open and self._connector_running() is not True:
@@ -237,8 +332,10 @@ class ExposureSession:
 
     async def _watch(self, owner: str) -> None:
         while self._owner == owner and self.admitted():
-            await asyncio.sleep(
-                max(
+            if self._persistent:
+                delay = 1.0
+            else:
+                delay = max(
                     0.0,
                     min(
                         1.0,
@@ -246,7 +343,7 @@ class ExposureSession:
                         self._deadline - self._monotonic(),
                     ),
                 )
-            )
+            await asyncio.sleep(delay)
         if self._owner == owner:
             try:
                 await self.expire()
@@ -272,7 +369,7 @@ class ExposureSession:
             item.role != role
             or item.intent != intent.key
             or item.binding != self.binding
-            or not item.owned
+            or item.owned != intent.owned
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item.remote_id)
             or intent.remote_id not in (None, item.remote_id)
         ):
@@ -280,15 +377,33 @@ class ExposureSession:
         return item
 
     async def activate(
-        self, *, create: bool = False, ttl: float = 7200, disposable: bool = False
+        self,
+        *,
+        create: bool = False,
+        ttl: float | None = _UNSET,
+        disposable: bool = False,
+        persistent: bool = False,
     ) -> None:
-        if isinstance(ttl, bool) or not math.isfinite(ttl) or ttl <= 0:
-            raise ValueError("A positive, finite lease is required")
+        if persistent:
+            if ttl is not _UNSET and ttl is not None:
+                raise ValueError(
+                    "Cannot combine persistent mode with a finite TTL lease"
+                )
+            lease_ttl: float | None = None
+        else:
+            lease_ttl = 7200 if ttl is _UNSET else ttl
+            if (
+                lease_ttl is None
+                or isinstance(lease_ttl, bool)
+                or not math.isfinite(lease_ttl)
+                or lease_ttl <= 0
+            ):
+                raise ValueError("A positive, finite lease is required")
         with self._lock():
             record = self._read(create=create)
             if record.phase not in ("preparing", "inactive") or self.manager.is_active:
                 raise RuntimeError("Profile unavailable for activation")
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(self._operation_timeout):
                 if record.phase == "inactive":
                     if set(record.resources) != set(_CREATE) or any(
                         not item.remote_id for item in record.resources.values()
@@ -306,7 +421,10 @@ class ExposureSession:
                     if intent is None:
                         if record.phase != "preparing":
                             raise RuntimeError("Profile inventory missing")
-                        intent = record.resources[role] = _Intent(key=uuid4().hex)
+                        intent = record.resources[role] = _Intent(
+                            key=uuid4().hex,
+                            owned=role not in self._borrowed_roles,
+                        )
                         self._save(record)
                         created = await self.control.create(
                             role, intent.key, self.binding
@@ -329,11 +447,25 @@ class ExposureSession:
                         intent.remote_id = observed.remote_id
                         self._save(record)
                 self._owner = uuid4().hex
-                self._expires = self._clock() + ttl
-                self._deadline = self._monotonic() + ttl
+                self._persistent = persistent
+                if lease_ttl is None:
+                    self._expires = math.inf
+                    self._deadline = math.inf
+                    record.expires = None
+                else:
+                    self._expires = self._clock() + lease_ttl
+                    self._deadline = self._monotonic() + lease_ttl
+                    record.expires = self._expires
                 record.phase, record.owner = "active", self._owner
+                record.owner_pid = os.getpid()
+                try:
+                    record.owner_created = psutil.Process(
+                        record.owner_pid
+                    ).create_time()
+                except (psutil.Error, OSError):
+                    record.owner_created = None
+                record.persistent = persistent
                 record.generation += 1
-                record.expires = self._expires
                 self._save(record)
                 try:
                     tunnel = await self.manager.start(self.port)
@@ -391,6 +523,8 @@ class ExposureSession:
             "destroying" if record.disposable else "inactive",
             None,
         )
+        record.owner_pid = None
+        record.owner_created = None
         self._save(record)
         if cancelled:
             raise asyncio.CancelledError()
@@ -422,6 +556,44 @@ class ExposureSession:
             if pending is not False:
                 raise RuntimeError("Resource retirement unconfirmed")
 
+    def recover_crashed_owner(self) -> dict[str, object]:
+        """Transition an orphaned active/stopping journal when its owner PID is proven dead."""
+        with self._lock():
+            record = self._read()
+            if record.phase not in ("active", "stopping"):
+                return self.status()
+            if self._owner is not None and self._owner == record.owner:
+                raise RuntimeError(
+                    "Current process owns the active session; call stop() instead"
+                )
+            alive = _owner_process_alive(record)
+            if alive is True:
+                raise RuntimeError(
+                    "Recorded owner process is still running; refusing crash recovery"
+                )
+            if alive is None:
+                raise RuntimeError(
+                    "Cannot prove owner process exited (owner PID unrecorded)"
+                )
+            record.phase = "destroying" if record.disposable else "inactive"
+            record.owner = None
+            record.owner_pid = None
+            record.owner_created = None
+            self._save(record)
+            return self.status()
+
+    async def reconcile_cleanup(self, *, destroy: bool = False) -> dict[str, object]:
+        """Recover a crashed owner if proven dead and optionally finish pending destruction."""
+        record = self._read()
+        if record.phase in ("active", "stopping") and (
+            self._owner is None or self._owner != record.owner
+        ):
+            self.recover_crashed_owner()
+            record = self._read()
+        if destroy or record.phase == "destroying" or record.disposable:
+            await self.destroy()
+        return self.cleanup_receipt()
+
     async def destroy(self) -> None:
         with self._lock():
             record = await self._close_owned()
@@ -429,10 +601,16 @@ class ExposureSession:
                 return
             record.phase = "destroying"
             self._save(record)
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(self._operation_timeout):
                 for role in _REMOVE:
                     intent = record.resources.get(role)
                     if intent is None:
+                        continue
+                    if not intent.owned:
+                        # Borrowed/adopted resource: never retire or delete on teardown.
+                        # Dependent owned resources (dns, ingress) are already removed above.
+                        del record.resources[role]
+                        self._save(record)
                         continue
                     item = await self._resolve(role, intent)
                     if item is not None:

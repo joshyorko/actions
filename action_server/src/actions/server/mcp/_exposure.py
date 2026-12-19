@@ -1,19 +1,22 @@
-"""Private MCP surface for local feasibility checks. No listener is installed by default."""
+"""Private MCP surface for local feasibility checks and native exposure profiles."""
 
 from __future__ import annotations
 
 import asyncio
 import hmac
 import json
+import logging
 import math
 import re
 import threading
 import time
+from collections.abc import Collection, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Any, Callable, Protocol
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from starlette.responses import Response
@@ -25,11 +28,18 @@ from actions.server._community_expose_lifecycle import (
     _read_state,
     _write_state,
 )
-from actions.server._exposure_assertion import AccessAssertionVerifier, AssertionDenied
+from actions.server._exposure_assertion import (
+    AccessAssertionVerifier,
+    AssertionDenied,
+    InsufficientScopeError,
+    OAuthBearerVerifier,
+)
 
 from .gateway_metadata import McpRequestMetadataMiddleware
 from .resource_routing import ResourceRoutingProjection
 from .setup_mcp_server_v2 import ActionInfo, McpServerSetupHelper, _McpCatalog
+
+log = logging.getLogger(__name__)
 
 _ALLOWED_HEADERS = frozenset(
     {
@@ -42,6 +52,15 @@ _ALLOWED_HEADERS = frozenset(
         b"mcp-method",
         b"mcp-name",
     }
+)
+_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}\Z")
+_VALID_KINDS = frozenset({"tool", "resource", "template", "prompt"})
+_PRM_PATHS = (
+    ("/.well-known/oauth-protected-resource", b"/.well-known/oauth-protected-resource"),
+    (
+        "/.well-known/oauth-protected-resource/mcp",
+        b"/.well-known/oauth-protected-resource/mcp",
+    ),
 )
 
 
@@ -90,6 +109,49 @@ class StaticBearer:
         return principal.kind == "static"
 
 
+class OAuthResourceAuthenticator:
+    """External OAuth2 resource-server authenticator backed by OAuthBearerVerifier."""
+
+    def __init__(
+        self,
+        verifier: OAuthBearerVerifier,
+        *,
+        profile: str,
+        clock: Callable[[], float] = time.time,
+    ):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", profile):
+            raise ValueError("Invalid OAuth authenticator profile")
+        self.verifier = verifier
+        self.profile = profile
+        self.clock = clock
+
+    def authenticate(
+        self, headers: list[tuple[bytes, bytes]]
+    ) -> tuple[str, str, str, int]:
+        try:
+            token = self.verifier.verify(headers)
+        except InsufficientScopeError as exc:
+            raise PermissionError(str(exc)) from None
+        return "oauth", token.issuer, token.subject, token.expires
+
+    def current(self, principal: Principal) -> bool:
+        return (
+            principal.assertion_expires is not None
+            and self.clock() < principal.assertion_expires
+            and principal.profile == self.profile
+            and principal.kind == "oauth"
+            and principal.issuer == self.verifier.binding[0]
+        )
+
+
+def _valid_subject(subject: Any) -> bool:
+    return (
+        isinstance(subject, str)
+        and 0 < len(subject) <= 512
+        and not any(ord(c) < 32 or ord(c) == 127 for c in subject)
+    )
+
+
 class AccessEnrollment:
     """Operator-opened, single-use enrollment. No OAuth or assertion bytes are persisted."""
 
@@ -100,6 +162,7 @@ class AccessEnrollment:
         profile: str,
         approved_email: str,
         clock: Callable[[], float] = time.time,
+        record_pending: bool = False,
     ):
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", profile) or not re.fullmatch(
             r"[^@\s]+@[^@\s]+", approved_email
@@ -109,6 +172,7 @@ class AccessEnrollment:
         self.profile = profile
         self.email = approved_email
         self.clock = clock
+        self.record_pending = bool(record_pending)
         self._binding = sha256(
             repr((verifier.binding, profile, approved_email)).encode()
         ).hexdigest()
@@ -144,24 +208,127 @@ class AccessEnrollment:
             raise ValueError("Enrollment must have a live bounded window")
         with self._locked():
             state = self._read()
-            if state is not None and state.get("phase") != "revoked":
+            if state is not None and state.get("phase") not in (
+                "revoked",
+                "pending",
+            ):
                 raise PermissionError("Explicit local revocation is required")
             self._write(phase="enrolling", expires=min(now + seconds, lease_expires))
+
+    def seed_subject(self, issuer: str, subject: str) -> None:
+        """Explicitly seed a locally known Access subject during profile creation."""
+        if issuer != self.verifier.binding[0]:
+            raise ValueError("Issuer does not match configured Access verifier")
+        if not _valid_subject(subject):
+            raise ValueError("Invalid Access subject")
+        with self._locked():
+            self._read()
+            self._write(phase="bound", subject=subject)
+
+    def approve_pending(self, subject: str) -> None:
+        """Approve a locally recorded pending Access subject (N1.6 fallback)."""
+        if not _valid_subject(subject):
+            raise ValueError("Invalid Access subject")
+        with self._locked():
+            state = self._read()
+            if state is None:
+                raise PermissionError("No pending identity recorded")
+            if state.get("phase") == "bound" and state.get("subject") != subject:
+                raise PermissionError("Explicit local revocation is required")
+            if state.get("pending_subject") != subject:
+                raise PermissionError("No matching pending identity to approve")
+            values: dict[str, Any] = {"phase": "bound", "subject": subject}
+            if state.get("pending_alternate_shape") is True:
+                values["approved_alternate_shape"] = True
+            self._write(**values)
 
     def revoke(self):
         with self._locked():
             self._read()
             self._write(phase="revoked")
 
+    def reset(self) -> None:
+        """Clear enrollment binding back to revoked state."""
+        with self._locked():
+            self._read()
+            self._write(phase="revoked")
+
+    def status(self) -> dict[str, Any]:
+        """Return nonsecret enrollment state."""
+        state = self._read()
+        if state is None:
+            return {
+                "phase": "unconfigured",
+                "approved_email": self.email,
+                "subject": None,
+                "pending_subject": None,
+                "expires": None,
+            }
+        phase = state.get("phase", "unconfigured")
+        expires = state.get("expires")
+        if phase == "enrolling":
+            if (
+                isinstance(expires, bool)
+                or not isinstance(expires, (float, int))
+                or not self.clock() < expires
+            ):
+                phase = "expired"
+        return {
+            "phase": phase,
+            "approved_email": self.email,
+            "subject": state.get("subject") if phase == "bound" else None,
+            "pending_subject": state.get("pending_subject"),
+            "expires": expires,
+        }
+
+    def _record_pending_locked(
+        self,
+        state: dict[str, Any] | None,
+        subject: str,
+        *,
+        alternate_shape: bool = False,
+        fallback_phase: str = "pending",
+    ) -> None:
+        phase = state.get("phase", fallback_phase) if state else fallback_phase
+        if phase == "bound":
+            return
+        values: dict[str, Any] = {
+            "phase": phase,
+            "pending_subject": subject,
+        }
+        if state and "expires" in state and phase == "enrolling":
+            values["expires"] = state["expires"]
+        if alternate_shape:
+            values["pending_alternate_shape"] = True
+        self._write(**values)
+
     def authenticate(
         self, headers: list[tuple[bytes, bytes]]
     ) -> tuple[str, str, str, int]:
         identity = self.verifier.verify(headers)
-        if not identity.human_shape or identity.email != self.email:
+        if identity.email != self.email:
+            raise PermissionError("Unapproved identity")
+        if not identity.human_shape:
+            if not self.record_pending:
+                raise PermissionError("Unapproved identity")
+            with self._locked():
+                state = self._read()
+                if (
+                    state
+                    and state.get("phase") == "bound"
+                    and state.get("subject") == identity.subject
+                    and state.get("approved_alternate_shape") is True
+                ):
+                    return "access", identity.issuer, identity.subject, identity.expires
+                self._record_pending_locked(
+                    state, identity.subject, alternate_shape=True
+                )
             raise PermissionError("Unapproved identity")
         with self._locked():
             state = self._read()
             if not state:
+                if self.record_pending:
+                    self._record_pending_locked(None, identity.subject)
                 raise PermissionError("Local approval required")
             if state.get("phase") == "enrolling":
                 expiry = state.get("expires")
@@ -170,13 +337,18 @@ class AccessEnrollment:
                     or not isinstance(expiry, (float, int))
                     or not self.clock() < expiry
                 ):
-                    self._write(phase="expired")
+                    if self.record_pending:
+                        self._write(phase="expired", pending_subject=identity.subject)
+                    else:
+                        self._write(phase="expired")
                     raise PermissionError("Enrollment expired")
                 self._write(phase="bound", subject=identity.subject)
             elif (
                 state.get("phase") != "bound"
                 or state.get("subject") != identity.subject
             ):
+                if self.record_pending and state.get("phase") != "bound":
+                    self._record_pending_locked(state, identity.subject)
                 raise PermissionError("Identity is not enrolled")
         return "access", identity.issuer, identity.subject, identity.expires
 
@@ -201,6 +373,12 @@ class AccessEnrollment:
             and state.get("phase") == "bound"
             and state.get("subject") == principal.subject
         )
+
+
+def _contract_sha256(entry: Any) -> str:
+    return sha256(
+        entry.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")
+    ).hexdigest()
 
 
 def _fingerprint(kind: str, entry: Any, info: ActionInfo) -> tuple[Any, ...]:
@@ -230,6 +408,78 @@ def _entries(catalog: _McpCatalog):
         yield "prompt", p, catalog.prompt_name_to_action_info[p.name]
 
 
+def catalog_capability_pins(
+    helper: McpServerSetupHelper,
+    package_name: str,
+    names: Collection[str] | None = None,
+) -> list[dict[str, str]]:
+    """Capture deterministic capability contract pins for a package in the catalog."""
+    if not isinstance(package_name, str) or not package_name:
+        raise ValueError("package_name is required")
+    wanted = set(names) if names is not None else None
+    pins: list[dict[str, str]] = []
+    found_names: set[str] = set()
+    for kind, entry, info in _entries(helper._catalog):
+        if info.identity is None or info.identity[0] != package_name:
+            continue
+        action_name = info.identity[1]
+        if wanted is not None and action_name not in wanted:
+            continue
+        found_names.add(action_name)
+        pin: dict[str, str] = {
+            "name": action_name,
+            "kind": kind,
+            "contract_sha256": _contract_sha256(entry),
+        }
+        action_id = getattr(info.action, "id", None)
+        if isinstance(action_id, str) and action_id:
+            pin["action_id"] = action_id
+        pins.append(pin)
+    if wanted is not None and found_names != wanted:
+        missing = sorted(wanted - found_names)
+        raise ValueError(
+            f"Unknown capability selection for package {package_name!r}: {', '.join(missing)}"
+        )
+    pins.sort(key=lambda item: (item["kind"], item["name"]))
+    return pins
+
+
+def _validate_origin(origin: str) -> bytes:
+    parsed = urlsplit(origin)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in origin)
+    ):
+        raise ValueError(f"Invalid allowed origin: {origin!r}")
+    parsed.port
+    return origin.encode("ascii")
+
+
+def _validate_metadata_url(url: str) -> str:
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or any(
+            c in ('"', "\\", "\r", "\n") or c.isspace() or ord(c) < 32 or ord(c) == 127
+            for c in url
+        )
+    ):
+        raise ValueError("Invalid resource_metadata_url")
+    parsed.port
+    return url
+
+
 class ExposureView:
     """Serve approved ordinary callbacks only, with a new lease for each activation."""
 
@@ -237,16 +487,23 @@ class ExposureView:
         self,
         source: McpServerSetupHelper,
         *,
-        source_id: str,
+        source_id: str | None = None,
+        package_name: str | None = None,
         profile: str,
         hostname: str,
-        names: frozenset[str],
+        names: frozenset[str] | None = None,
+        approved_contracts: Mapping[tuple[str, str], str] | None = None,
         auth: Authenticator,
         ttl: float = 7200,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        allow_default_https_port: bool = False,
+        extra_allowed_origins: frozenset[str] = frozenset(),
+        protected_resource_metadata: dict[str, Any] | None = None,
+        resource_metadata_url: str | None = None,
+        on_observed: Callable[[float], None] | None = None,
     ):
-        if not (source_id and names and re.fullmatch(r"[a-z][a-z0-9-]{0,47}", profile)):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", profile):
             raise ValueError("Explicit profile, package and capabilities required")
         if (
             not re.fullmatch(r"[a-z0-9.-]{1,253}", hostname)
@@ -254,30 +511,107 @@ class ExposureView:
             or ttl <= 0
         ):
             raise ValueError("Invalid host or expiry")
+        if resource_metadata_url is not None and protected_resource_metadata is None:
+            raise ValueError(
+                "resource_metadata_url requires protected_resource_metadata"
+            )
+        self._prm_body: bytes | None = None
+        self._resource_metadata_url: str | None = None
+        if protected_resource_metadata is not None:
+            if not isinstance(protected_resource_metadata, dict):
+                raise ValueError("protected_resource_metadata must be a JSON object")
+            self._prm_body = json.dumps(
+                protected_resource_metadata, sort_keys=True
+            ).encode("utf-8")
+            default_meta_url = (
+                f"https://{hostname}/.well-known/oauth-protected-resource/mcp"
+            )
+            self._resource_metadata_url = _validate_metadata_url(
+                resource_metadata_url or default_meta_url
+            )
+
         self.source = source
         self.auth = auth
         self.profile = profile
         self.revision = uuid4().hex
         self.host = hostname.encode("ascii")
+        self._allow_default_https_port = bool(allow_default_https_port)
+        self._allowed_hosts = (
+            frozenset({self.host, self.host + b":443"})
+            if self._allow_default_https_port
+            else frozenset({self.host})
+        )
+        self._allowed_origins = frozenset(
+            {
+                b"https://" + self.host,
+                *(_validate_origin(origin) for origin in extra_allowed_origins),
+            }
+        )
         self.clock = clock
         self.monotonic = monotonic
         self.expires = clock() + ttl
         self._until = monotonic() + ttl
         self._closed = threading.Event()
-        self._approved = frozenset(
-            _fingerprint(kind, entry, info)
-            for kind, entry, info in _entries(source._catalog)
-            if info.identity is not None
-            and info.action.action_package_id == source_id
-            and info.action.name in names
-        )
-        if len(self._approved) != len(names):
-            raise ValueError("Unknown or ambiguous capability selection")
+        self._on_observed = on_observed
+        self._inflight_tasks: set[asyncio.Task[Any]] = set()
+
+        if package_name is not None:
+            if not package_name:
+                raise ValueError("Explicit profile, package and capabilities required")
+            self._pin_mode = "contract"
+            if approved_contracts is not None:
+                if not approved_contracts:
+                    raise ValueError(
+                        "Explicit profile, package and capabilities required"
+                    )
+                pinned: set[tuple[Any, ...]] = set()
+                for key_pair, digest in approved_contracts.items():
+                    if (
+                        not isinstance(key_pair, tuple)
+                        or len(key_pair) != 2
+                        or key_pair[0] not in _VALID_KINDS
+                        or not isinstance(key_pair[1], str)
+                        or not key_pair[1]
+                        or not isinstance(digest, str)
+                        or not _SHA256_HEX_RE.fullmatch(digest)
+                    ):
+                        raise ValueError("Invalid approved_contracts pin entry")
+                    pinned.add((key_pair[0], package_name, key_pair[1], digest))
+                self._approved = frozenset(pinned)
+            elif names:
+                pins = catalog_capability_pins(source, package_name, names)
+                self._approved = frozenset(
+                    (p["kind"], package_name, p["name"], p["contract_sha256"])
+                    for p in pins
+                )
+            else:
+                raise ValueError("Explicit profile, package and capabilities required")
+        else:
+            if not (source_id and names):
+                raise ValueError("Explicit profile, package and capabilities required")
+            self._pin_mode = "source_id"
+            self._approved = frozenset(
+                _fingerprint(kind, entry, info)
+                for kind, entry, info in _entries(source._catalog)
+                if info.identity is not None
+                and info.action.action_package_id == source_id
+                and info.action.name in names
+            )
+            if len(self._approved) != len(names):
+                raise ValueError("Unknown or ambiguous capability selection")
+
         # Only the SDK adapter is scoped. Callbacks, catalog and process pool
         # are borrowed from the same Runtime; no native adapter is registered.
         self._view = McpServerSetupHelper(compact_discovery=source.compact_discovery)
-        self._view.transport_security.allowed_hosts = [hostname]
-        self._view.transport_security.allowed_origins = ["https://" + hostname]
+        self._view.transport_security.allowed_hosts = (
+            [hostname, f"{hostname}:443"]
+            if self._allow_default_https_port
+            else [hostname]
+        )
+        self._view.transport_security.allowed_origins = [
+            "https://" + hostname,
+            *sorted(extra_allowed_origins),
+        ]
         sdk = self._view.server.streamable_http_app(
             streamable_http_path="/mcp",
             json_response=True,
@@ -289,9 +623,33 @@ class ExposureView:
         self._generation: _McpCatalog | None = None
         self.observed_at: float | None = None
 
+    def _entry_key(
+        self, kind: str, entry: Any, info: ActionInfo
+    ) -> tuple[Any, ...] | None:
+        if self._pin_mode == "contract":
+            if info.identity is None:
+                return None
+            return (kind, info.identity[0], info.identity[1], _contract_sha256(entry))
+        return _fingerprint(kind, entry, info)
+
     def revoke(self):
         with self.source._admission_lock:
             self._closed.set()
+
+    async def close_active_requests(self, timeout: float = 2.0) -> int:
+        """Revoke admission and actively cancel/close any in-flight public requests."""
+        self.revoke()
+        current = asyncio.current_task()
+        tasks = [
+            task
+            for task in list(self._inflight_tasks)
+            if not task.done() and task is not current
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
+        return len(tasks)
 
     def active(self) -> bool:
         if not (self.clock() < self.expires and self.monotonic() < self._until):
@@ -320,7 +678,7 @@ class ExposureView:
                     or self.source._catalog is not catalog
                     or not any(
                         candidate is info
-                        and _fingerprint(kind, entry, candidate) == key
+                        and self._entry_key(kind, entry, candidate) == key
                         for kind, entry, candidate in _entries(catalog)
                     )
                 ):
@@ -382,7 +740,8 @@ class ExposureView:
         selected = [
             (kind, entry, info, key)
             for kind, entry, info in _entries(catalog)
-            if (key := _fingerprint(kind, entry, info)) in self._approved
+            if (key := self._entry_key(kind, entry, info)) is not None
+            and key in self._approved
         ]
         revision = (
             catalog.invocation_generation,
@@ -444,23 +803,55 @@ class ExposureView:
             return
         headers = list(scope.get("headers", ()))
 
-        async def deny(status: int):
-            await Response(status_code=status)(scope, receive, send)
+        async def deny(status: int, extra_headers: dict[str, str] | None = None):
+            resp_headers = dict(extra_headers) if extra_headers else {}
+            if status == 401 and self._resource_metadata_url is not None:
+                resp_headers[
+                    "WWW-Authenticate"
+                ] = f'Bearer resource_metadata="{self._resource_metadata_url}"'
+            await Response(status_code=status, headers=resp_headers)(
+                scope, receive, send
+            )
 
         hosts = [v for k, v in headers if k.lower() == b"host"]
         origins = [v for k, v in headers if k.lower() == b"origin"]
+        valid_host = len(hosts) == 1 and hosts[0] in self._allowed_hosts
+        valid_origin = origins == [] or (
+            len(origins) == 1 and origins[0] in self._allowed_origins
+        )
         if (
             scope["type"] != "http"
-            or scope["path"] != "/mcp"
-            or scope.get("raw_path") != b"/mcp"
             or scope.get("root_path")
             or scope.get("query_string")
-            or hosts != [self.host]
-            or origins not in ([], [b"https://" + self.host])
+            or not valid_host
+            or not valid_origin
         ):
             return await deny(404)
+
+        if (
+            self._prm_body is not None
+            and (
+                scope["path"],
+                scope.get("raw_path"),
+            )
+            in _PRM_PATHS
+        ):
+            if scope["method"] != "GET":
+                return await deny(405, {"Allow": "GET"})
+            if not self.active():
+                return await deny(403)
+            await Response(
+                content=self._prm_body,
+                status_code=200,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )(scope, receive, send)
+            return
+
+        if scope["path"] != "/mcp" or scope.get("raw_path") != b"/mcp":
+            return await deny(404)
         if scope["method"] != "POST":
-            return await deny(405)
+            return await deny(405, {"Allow": "POST"})
         if not self.active():
             return await deny(403)
         if len(headers) > 100 or sum(len(k) + len(v) for k, v in headers) > 32768:
@@ -491,11 +882,25 @@ class ExposureView:
                     await deny(403)
                     return
                 if message["status"] == 200:
-                    self.observed_at = self.clock()
+                    now = self.clock()
+                    first_observed = self.observed_at is None
+                    self.observed_at = now
+                    if first_observed and self._on_observed is not None:
+                        try:
+                            self._on_observed(now)
+                        except Exception:
+                            log.warning(
+                                "Exposure observation callback failed", exc_info=True
+                            )
             await send(message)
 
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._inflight_tasks.add(current_task)
         token = _principal.set(principal)
         try:
             await self._app(clean, receive, authorized_send)
         finally:
             _principal.reset(token)
+            if current_task is not None:
+                self._inflight_tasks.discard(current_task)

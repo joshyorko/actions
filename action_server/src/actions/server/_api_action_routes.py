@@ -1,3 +1,4 @@
+import hmac
 import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
@@ -95,8 +96,8 @@ class APIKeyAuthBackend(AuthenticationBackend):
                 status_code=HTTP_403_FORBIDDEN, detail="Not authenticated"
             )
 
-        # Validate the token with the provider
-        if token != self.api_key:
+        # Validate the token with the provider using constant-time comparison
+        if not hmac.compare_digest(token.encode("utf-8"), self.api_key.encode("utf-8")):
             raise HTTPException(
                 status_code=HTTP_403_FORBIDDEN,
                 detail="Invalid authentication credentials",

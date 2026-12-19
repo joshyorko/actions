@@ -21,6 +21,15 @@ def _configured_oauth2_paths() -> list[Path]:
     return paths
 
 
+def _configured_exposure_secret_paths() -> list[tuple[str, Path]]:
+    paths: list[tuple[str, Path]] = []
+    for variable in ("ACTION_SERVER_EXPOSURE_TOKEN_FILE", "CLOUDFLARE_API_TOKEN_FILE"):
+        configured = os.environ.get(variable)
+        if configured:
+            paths.append((variable, Path(configured).expanduser()))
+    return paths
+
+
 def private_roots(root: Path, datadir: Path | None = None) -> set[Path]:
     from actions.server._settings import get_actions_home, get_robots_home
 
@@ -37,6 +46,13 @@ def private_roots(root: Path, datadir: Path | None = None) -> set[Path]:
                 f"Move the package root outside {variable}."
             )
         excluded.add(home)
+        if variable == "ACTIONS_HOME":
+            exposure_dir = (home / "exposure").resolve()
+            if root.is_relative_to(exposure_dir):
+                raise ActionServerValidationError(
+                    "Move the package root outside ACTIONS_HOME/exposure."
+                )
+            excluded.add(exposure_dir)
     if datadir is not None:
         data = datadir.resolve()
         if data == root:
@@ -69,6 +85,15 @@ def private_roots(root: Path, datadir: Path | None = None) -> set[Path]:
             relative = resolved_oauth2.relative_to(root)
             raise ActionServerValidationError(
                 f"Configured OAuth2 settings file {relative} is inside the package root. Move credentials outside source."
+            )
+    for env_name, secret_path in _configured_exposure_secret_paths():
+        resolved_secret = secret_path.resolve()
+        if resolved_secret.is_relative_to(root) and not any(
+            resolved_secret.is_relative_to(path) for path in excluded
+        ):
+            relative = resolved_secret.relative_to(root)
+            raise ActionServerValidationError(
+                f"Configured exposure secret file ({env_name}) {relative} is inside the package root. Move credentials outside source."
             )
     return {path.relative_to(root) for path in excluded if path.is_relative_to(root)}
 
