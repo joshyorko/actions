@@ -158,11 +158,11 @@ jobs:
 
       - name: Publish verified Robot Utils artifacts
         env:
-          POETRY_PYPI_TOKEN_PYPI: ${{ secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS || secrets.PYPI_TOKEN_ACTIONS_WORK_ITEMS }}
+          POETRY_PYPI_TOKEN_PYPI: ${{ secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS != '' && secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS || (github.ref == 'refs/tags/actions-robot-utils-0.1.0' && secrets.PYPI_TOKEN_ACTIONS_WORK_ITEMS || '') }}
         run: |
           set -Eeuo pipefail
           if [[ -z "${POETRY_PYPI_TOKEN_PYPI:-}" ]]; then
-            echo "PYPI_TOKEN_ACTIONS_ROBOT_UTILS (preferred) or PYPI_TOKEN_ACTIONS_WORK_ITEMS (initial upload fallback) is required for a tagged Robot Utils release" >&2
+            echo "PYPI_TOKEN_ACTIONS_ROBOT_UTILS is required for tagged Robot Utils releases (PYPI_TOKEN_ACTIONS_WORK_ITEMS fallback applies only to refs/tags/actions-robot-utils-0.1.0)" >&2
             exit 1
           fi
           poetry publish --no-interaction
