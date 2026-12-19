@@ -64,7 +64,7 @@ def test_robot_utils_release_workflow_verifies_artifacts_and_gates_publish():
     )
     assert (
         publish_step["env"]["POETRY_PYPI_TOKEN_PYPI"]
-        == "${{ secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS }}"
+        == "${{ secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS || secrets.PYPI_TOKEN_ACTIONS_WORK_ITEMS }}"
     )
 
 

@@ -9016,10 +9016,12 @@ release order and fail-closed registry checks:
 - `actions-robot-utils` (`0.1.0`) publishes independently via
   `robot_utils_release.yml`, stays compatible with `actions-work-items>=0.6.0,<0.7.0`,
   and resolves `ClaimRejected` from `actions.work_items` on `>=0.6.1` with a
-  lazy fallback to `actions.work_items._fencing` on published `0.6.0`. Initial
-  PyPI publication requires configuring `PYPI_TOKEN_ACTIONS_ROBOT_UTILS` on the
-  `pypi` environment (account-scoped token for first upload, then rotate to a
-  project-scoped token).
+  lazy fallback to `actions.work_items._fencing` on published `0.6.0`. The
+  protected `pypi` publish step prefers dedicated
+  `PYPI_TOKEN_ACTIONS_ROBOT_UTILS` and falls back to the existing
+  `PYPI_TOKEN_ACTIONS_WORK_ITEMS` reference for the initial `0.1.0` upload
+  (subject to PyPI accepting its scope); configure a dedicated project-scoped
+  `PYPI_TOKEN_ACTIONS_ROBOT_UTILS` token for subsequent releases.
 
 ### Exposure shutdown, private-root boundaries, and Cockpit controls
 
