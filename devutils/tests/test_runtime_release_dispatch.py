@@ -707,6 +707,16 @@ def test_verify_read_only_and_confirm_exact_published_state(tmp_path, monkeypatc
     monkeypatch.setattr(release, "pypi_files", lambda version: [])
     monkeypatch.setattr(
         release,
+        "pypi_project_files",
+        lambda distribution, version: [
+            {
+                "filename": f"{distribution.replace('-', '_')}-{version}-py3-none-any.whl",
+                "packagetype": "bdist_wheel",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        release,
         "github_state",
         lambda version: {"release": None, "tag_sha": None, "tag_ref": None},
     )
@@ -885,6 +895,16 @@ def test_verify_requires_every_exact_companion_version(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "pypi_files", lambda version: [])
     monkeypatch.setattr(
         release,
+        "pypi_project_files",
+        lambda distribution, version: [
+            {
+                "filename": f"{distribution.replace('-', '_')}-{version}-py3-none-any.whl",
+                "packagetype": "bdist_wheel",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        release,
         "github_state",
         lambda version: {"release": None, "tag_sha": None, "tag_ref": None},
     )
@@ -898,6 +918,27 @@ def test_verify_requires_every_exact_companion_version(tmp_path, monkeypatch):
 
     with pytest.raises(release.ReleaseError, match="actions-work-items==0.7.0"):
         release.verify_bundle(bundle, expect_unpublished=True)
+
+    # Sdist-only or yanked-only companion files must not satisfy wheel availability.
+    for bad_files in (
+        [{"filename": "actions_work_items-0.7.0.tar.gz", "packagetype": "sdist"}],
+        [
+            {
+                "filename": "actions_work_items-0.7.0-py3-none-any.whl",
+                "packagetype": "bdist_wheel",
+                "yanked": True,
+            }
+        ],
+    ):
+        monkeypatch.setattr(
+            release,
+            "pypi_project_files",
+            lambda distribution, version, bad=bad_files: (
+                bad if distribution == "actions-work-items" else [{"filename": "ok.whl"}]
+            ),
+        )
+        with pytest.raises(release.ReleaseError, match="actions-work-items==0.7.0"):
+            release.verify_bundle(bundle, expect_unpublished=True)
 
 
 def test_github_missing_ref_does_not_hide_transport_failures(tmp_path, monkeypatch):
@@ -940,7 +981,11 @@ def test_preflight_stops_builds_for_missing_companions_or_existing_release(
     with pytest.raises(release.ReleaseError, match="companion"):
         release.preflight(plan)
     monkeypatch.setattr(
-        release, "pypi_project_files", lambda project, version: ["file"]
+        release,
+        "pypi_project_files",
+        lambda project, version: [
+            {"filename": f"{project.replace('-', '_')}-{version}-py3-none-any.whl"}
+        ],
     )
     monkeypatch.setattr(
         release, "github_state", lambda version: {"release": None, "tag_ref": None}
@@ -1020,3 +1065,41 @@ def test_release_draft_identity_depends_on_exact_bundle(tmp_path):
         release.load_bundle(bundle)["approval_summary"]["body"]
         != release.load_bundle(other)["approval_summary"]["body"]
     )
+
+
+def test_verify_bundle_checks_companions_via_pypi_client(tmp_path):
+    release, _, _, bundle = make_bundle(tmp_path, runtime_version="1.4.0")
+
+    class MissingCompanionPyPI(release.PyPIClient):
+        def list_files(self, version):
+            return []
+
+        def list_project_files(self, distribution, version):
+            if distribution == "actions-work-items":
+                return [
+                    {
+                        "filename": f"actions_work_items-{version}.tar.gz",
+                        "packagetype": "sdist",
+                    }
+                ]
+            return [
+                {
+                    "filename": f"{distribution.replace('-', '_')}-{version}-py3-none-any.whl",
+                    "packagetype": "bdist_wheel",
+                }
+            ]
+
+    class EmptyGitHub(release.GitHubClient):
+        def state(self, version):
+            return {"release": None, "tag_sha": None, "tag_ref": None}
+
+    with pytest.raises(
+        release.ReleaseError,
+        match="required companion is unavailable from PyPI: actions-work-items",
+    ):
+        release.verify_bundle(
+            bundle,
+            pypi_client=MissingCompanionPyPI(),
+            github_client=EmptyGitHub(),
+            expect_unpublished=True,
+        )

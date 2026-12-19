@@ -111,8 +111,13 @@ def _log_mutex_info(filename):
     try:
         try:
             with open(filename, "r") as stream:
-                curr_pid = stream.readline().strip()[-1]
-                curr_pid.replace("PID:", "").strip()
+                line = stream.readline(64)
+                pid_text = line.removeprefix("PID:").strip()
+                curr_pid = (
+                    pid_text
+                    if line.startswith("PID:") and pid_text.isdecimal()
+                    else "<unknown>"
+                )
         except BaseException:
             log.exception("Unable to get locking pid.")
             curr_pid = "<unable to get locking pid>"

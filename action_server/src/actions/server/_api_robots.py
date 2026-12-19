@@ -1031,7 +1031,24 @@ class RobotRunResponseAPI(BaseModel):
     message: Optional[str] = None  # Optional status message
 
 
-@robots_api_router.post("/run", response_model=RobotRunResponseAPI)
+class _RobotLaunchResponse(fastapi.responses.JSONResponse):
+    """Always dispatch the single committed Run, including after a send failure."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        from anyio import CancelScope
+
+        background, self.background = self.background, None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if background is not None:
+                with CancelScope(shield=True):
+                    await background()
+
+
+@robots_api_router.post(
+    "/run", response_model=RobotRunResponseAPI, response_class=_RobotLaunchResponse
+)
 async def run_robot_task(
     request: RobotRunRequestAPI,
     background_tasks: fastapi.BackgroundTasks,
@@ -1043,10 +1060,106 @@ async def run_robot_task(
     The task is executed asynchronously and the run status can be monitored
     via the /api/runs/{run_id} endpoint.
     """
+    import hashlib
+    import json
+
+    from starlette.concurrency import run_in_threadpool
+
+    from actions.server._models import RunStatus, get_db
+
+    header = "x-actions-robot-dispatch-id"
+    queue = http_request.headers.get("x-workitem-queue", "")
+    if header not in http_request.headers:
+        return _submit_robot_task(
+            request, background_tasks, queue, f"run-{uuid.uuid4()}", ""
+        )
+
+    identifiers = http_request.headers.getlist(header)
+    try:
+        if len(identifiers) != 1 or str(uuid.UUID(identifiers[0])) != identifiers[0]:
+            raise ValueError
+    except ValueError:
+        raise fastapi.HTTPException(
+            status_code=422, detail="Supply one canonical Robot dispatch UUID."
+        ) from None
+    if len(http_request.headers.getlist("x-workitem-queue")) > 1:
+        raise fastapi.HTTPException(
+            status_code=422, detail="Supply only one Work Item queue."
+        )
+
+    # Run.id is the unique key. request_id only compares launch parameters.
+    run_id = (
+        f"run-{uuid.uuid5(uuid.NAMESPACE_URL, 'actions:robot:v1:' + identifiers[0])}"
+    )
+    payload = json.dumps(
+        [
+            run_id,
+            request.robot_package_path,
+            request.task_name,
+            request.inputs or {},
+            request.use_secrets,
+            queue,
+        ],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    fingerprint = "robot-v1-" + hashlib.sha256(payload.encode()).hexdigest()
+    state = get_global_runs_state()
+    db = get_db()
+    owned_tasks = fastapi.BackgroundTasks()
+
+    def submit_or_replay():
+        with state.robot_dispatch_lock, db.connect():
+            previous = state.robot_dispatch_receipt(run_id)
+            if previous is None:
+                return _submit_robot_task(
+                    request, owned_tasks, queue, run_id, fingerprint
+                )
+            stored, status, owned = previous
+            if stored != fingerprint:
+                raise fastapi.HTTPException(
+                    status_code=409,
+                    detail="Robot dispatch ID was used with a different request.",
+                )
+            terminal = {
+                RunStatus.PASSED: "PASSED",
+                RunStatus.FAILED: "FAILED",
+                RunStatus.CANCELLED: "CANCELLED",
+            }
+            label = terminal.get(status, "RECONCILIATION_REQUIRED")
+            if owned and status in (RunStatus.NOT_RUN, RunStatus.RUNNING):
+                label = "REQUESTED" if status == RunStatus.NOT_RUN else "RUNNING"
+            return RobotRunResponseAPI(
+                run_id=run_id,
+                status=label,
+                message="Existing Robot dispatch. No new task scheduled.",
+            )
+
+    # The request can disappear before FastAPI has a response to send. Keep
+    # ownership of the single callback until it is handed to the response.
+    admission = asyncio.create_task(run_in_threadpool(submit_or_replay))
+    try:
+        receipt = await asyncio.shield(admission)
+    except asyncio.CancelledError:
+        from anyio import CancelScope
+
+        with CancelScope(shield=True):
+            await admission
+            await owned_tasks()
+        raise
+    background_tasks.tasks.extend(owned_tasks.tasks)
+    return receipt
+
+
+def _submit_robot_task(
+    request: RobotRunRequestAPI,
+    background_tasks: fastapi.BackgroundTasks,
+    workitem_queue: str,
+    run_id: str,
+    request_id: str,
+) -> RobotRunResponseAPI:
     import datetime
     import json
-    import uuid
-    from pathlib import Path
 
     from actions.server._models import RUN_ID_COUNTER, Counter, Run, RunStatus, get_db
 
@@ -1061,117 +1174,172 @@ async def run_robot_task(
     settings = get_settings()
     db = get_db()
 
-    # Extract work item queue header if present
-    workitem_queue = http_request.headers.get("x-workitem-queue", "")
-
-    run_id = f"run-{uuid.uuid4()}"
     relative_artifacts_path = f"runs/{run_id}"
     from actions.server._artifact_storage import get_artifact_storage
-
-    artifacts_dir = get_artifact_storage().create_run_artifacts_dir(
-        relative_artifacts_path
+    from actions.server._runs_state_cache import (
+        LegacyRobotPackageBusy,
+        LegacyRobotUnavailable,
     )
 
-    # Create initial run record
-    run_kwargs = dict(
-        id=run_id,
-        status=RunStatus.NOT_RUN,
-        action_id="",  # No action ID for robot runs
-        start_time=datetime_to_str(datetime.datetime.now(datetime.timezone.utc)),
-        run_time=None,
-        inputs=json.dumps(request.inputs or {}),
-        result=None,
-        error_message=None,
-        relative_artifacts_dir=relative_artifacts_path,
-        request_id="",  # No request ID for robot runs yet
-        run_type="robot",
-        robot_package_path=request.robot_package_path,
-        robot_task_name=request.task_name,
-        robot_env_hash="",  # Will be populated when environment is created
-    )
-
-    # Insert the run record with an atomic numbered ID
-    with db.transaction():
-        with db.cursor() as cursor:
-            db.execute_update_returning(
-                cursor,
-                "UPDATE counter SET value=value+1 WHERE id=? RETURNING value",
-                [RUN_ID_COUNTER],
+    state = get_global_runs_state()
+    try:
+        with state.admit_legacy_robot(
+            run_id,
+            settings.max_processes,
+            package_root=os.path.normcase(os.path.realpath(request.robot_package_path)),
+            keyed=bool(request_id),
+        ) as runtime_info:
+            # Create initial run record
+            run_kwargs = dict(
+                id=run_id,
+                status=RunStatus.NOT_RUN,
+                action_id="",  # No action ID for robot runs
+                start_time=datetime_to_str(
+                    datetime.datetime.now(datetime.timezone.utc)
+                ),
+                run_time=None,
+                inputs=json.dumps(request.inputs or {}),
+                result=None,
+                error_message=None,
+                relative_artifacts_dir=relative_artifacts_path,
+                request_id=request_id,
+                run_type="robot",
+                robot_package_path=request.robot_package_path,
+                robot_task_name=request.task_name,
+                robot_env_hash="",  # Will be populated when environment is created
             )
-            counter_record = cursor.fetchall()
-            if not counter_record:
-                raise RuntimeError(
-                    f"Error. No counter found for run_id. Counters in db: {db.all(Counter)}"
+
+            # Insert the run record with an atomic numbered ID
+            with db.transaction():
+                with db.cursor() as cursor:
+                    db.execute_update_returning(
+                        cursor,
+                        "UPDATE counter SET value=value+1 WHERE id=? RETURNING value",
+                        [RUN_ID_COUNTER],
+                    )
+                    counter_record = cursor.fetchall()
+                    if not counter_record:
+                        raise RuntimeError(
+                            f"Error. No counter found for run_id. Counters in db: {db.all(Counter)}"
+                        )
+                    run_kwargs["numbered_id"] = counter_record[0][0]
+                    run = Run(**run_kwargs)  # type: ignore[arg-type]
+                    db.insert(run)
+
+                artifacts_dir = get_artifact_storage().create_run_artifacts_dir(
+                    relative_artifacts_path
                 )
-            run_kwargs["numbered_id"] = counter_record[0][0]
-            run = Run(**run_kwargs)  # type: ignore[arg-type]
-            db.insert(run)
-
-    get_artifact_storage().bind_run(run.id, run.relative_artifacts_dir, run.__dict__)
-
-    # Notify run state listeners
-    get_global_runs_state().on_run_inserted(run)
-
-    # Schedule background task to execute the robot
-    async def _execute_robot():
-        # Use robots RCC instance (uses ROBOTS_HOME / ~/.robots) to avoid holotree lock contention with actions
-        rcc = get_rcc_robots()
-
-        # Set up paths
-        package_path = Path(request.robot_package_path)
-        if not package_path.exists():
-            raise RuntimeError(f"Robot package not found: {package_path}")
-
-        # Detect which config format is used: robot.yaml (older) or package.yaml (newer)
-        robot_yaml = package_path / "robot.yaml"
-        package_yaml = package_path / "package.yaml"
-
-        # Determine the config file for RCC task run and the env file for environment creation
-        if robot_yaml.exists():
-            # Older robot.yaml format - uses separate conda.yaml for dependencies
-            robot_config_file = robot_yaml
-
-            # Find conda.yaml for environment creation
-            # It's typically in the same directory, referenced in environmentConfigs
-            conda_yaml = package_path / "conda.yaml"
-            if not conda_yaml.exists():
-                # Try to find it from environmentConfigs in robot.yaml
-                try:
-                    with open(robot_yaml, "r") as f:
-                        robot_data = yaml.safe_load(f)
-                    env_configs = robot_data.get("environmentConfigs", [])
-                    for env_config in env_configs:
-                        if env_config.endswith("conda.yaml"):
-                            potential_conda = package_path / env_config
-                            if potential_conda.exists():
-                                conda_yaml = potential_conda
-                                break
-                except Exception:
-                    pass
-
-            if not conda_yaml.exists():
-                raise RuntimeError(
-                    f"conda.yaml not found in {package_path} (required for robot.yaml format)"
+                get_artifact_storage().bind_run(
+                    run.id, run.relative_artifacts_dir, run.__dict__
                 )
 
-            env_config_file = conda_yaml
-            log.info(
-                f"Using robot.yaml format with conda.yaml for environment: {robot_config_file}"
-            )
-        elif package_yaml.exists():
-            # Newer package.yaml format - dependencies are inline
-            robot_config_file = package_yaml
-            env_config_file = package_yaml
-            log.info(f"Using package.yaml format: {robot_config_file}")
-        else:
-            raise RuntimeError(f"No robot.yaml or package.yaml found in {package_path}")
+    except LegacyRobotPackageBusy as exc:
+        raise fastapi.HTTPException(status_code=409, detail=str(exc)) from None
+    except LegacyRobotUnavailable as exc:
+        raise fastapi.HTTPException(
+            status_code=503 if exc.shutting_down else 429, detail=str(exc)
+        ) from None
+
+    try:
+        state.on_run_inserted(run)
+    except Exception:
+        # The durable receipt already exists. A listener failure cannot drop
+        # the only callback responsible for terminalizing this Run.
+        log.exception("Unable to notify listeners of new Robot Run")
+    progress = runtime_info
+
+    def _check_cancelled():
+        if runtime_info.is_canceled():
+            raise RuntimeError("Robot run cancelled")
+
+    def _execute_robot_impl():
+        import time
+
+        initial_time = time.monotonic()
+
+        def _finish_robot():
+            with state.legacy_terminal_commit(run.id, runtime_info) as cancelled:
+                if cancelled:
+                    run.status = RunStatus.CANCELLED
+                    run.result = None
+                    run.error_message = "Robot run cancelled"
+                run.run_time = time.monotonic() - initial_time
+                with db.transaction():
+                    db.update(run, "status", "result", "error_message", "run_time")
+            try:
+                state.on_run_changed(
+                    run,
+                    {
+                        "status": run.status,
+                        "result": run.result,
+                        "error_message": run.error_message,
+                        "run_time": run.run_time,
+                    },
+                )
+            except Exception:
+                log.exception("Unable to notify listeners of terminal robot run")
 
         try:
+            _check_cancelled()
+            # Use robots RCC instance (uses ROBOTS_HOME / ~/.robots) to avoid holotree lock contention with actions
+            rcc = get_rcc_robots()
+
+            # Set up paths
+            package_path = Path(request.robot_package_path)
+            if not package_path.exists():
+                raise RuntimeError(f"Robot package not found: {package_path}")
+
+            # Detect which config format is used: robot.yaml (older) or package.yaml (newer)
+            robot_yaml = package_path / "robot.yaml"
+            package_yaml = package_path / "package.yaml"
+
+            # Determine the config file for RCC task run and the env file for environment creation
+            if robot_yaml.exists():
+                # Older robot.yaml format - uses separate conda.yaml for dependencies
+                robot_config_file = robot_yaml
+
+                # Find conda.yaml for environment creation
+                # It's typically in the same directory, referenced in environmentConfigs
+                conda_yaml = package_path / "conda.yaml"
+                if not conda_yaml.exists():
+                    # Try to find it from environmentConfigs in robot.yaml
+                    try:
+                        with open(robot_yaml, "r") as f:
+                            robot_data = yaml.safe_load(f)
+                        env_configs = robot_data.get("environmentConfigs", [])
+                        for env_config in env_configs:
+                            if env_config.endswith("conda.yaml"):
+                                potential_conda = package_path / env_config
+                                if potential_conda.exists():
+                                    conda_yaml = potential_conda
+                                    break
+                    except Exception:
+                        pass
+
+                if not conda_yaml.exists():
+                    raise RuntimeError(
+                        f"conda.yaml not found in {package_path} (required for robot.yaml format)"
+                    )
+
+                env_config_file = conda_yaml
+                log.info(
+                    f"Using robot.yaml format with conda.yaml for environment: {robot_config_file}"
+                )
+            elif package_yaml.exists():
+                # Newer package.yaml format - dependencies are inline
+                robot_config_file = package_yaml
+                env_config_file = package_yaml
+                log.info(f"Using package.yaml format: {robot_config_file}")
+            else:
+                raise RuntimeError(
+                    f"No robot.yaml or package.yaml found in {package_path}"
+                )
+
             # Update run status to running
             run.status = RunStatus.RUNNING
             with db.transaction():
                 db.update(run, "status")
-            get_global_runs_state().on_run_changed(run, {"status": RunStatus.RUNNING})
+            state.on_run_changed(run, {"status": RunStatus.RUNNING})
 
             # Get environment variables for the robot task
             # Use env_config_file (conda.yaml or package.yaml) for environment creation
@@ -1182,7 +1350,9 @@ async def run_robot_task(
                     env_config_file, devenv=False
                 ),
                 devenv=False,
+                progress_reporter=progress,
             )
+            _check_cancelled()
             if not env_result.success:
                 raise RuntimeError(
                     f"Failed to create robot environment: {env_result.message}"
@@ -1245,6 +1415,8 @@ async def run_robot_task(
             output_file = artifacts_dir / "__action_server_output.txt"
 
             # Run the robot task
+            _check_cancelled()
+            before_task = runtime_info.launch_count
             with robot_task_environment(env_vars) as env_file:
                 rcc_args.extend(["-e", str(env_file)])
                 result = rcc._run_rcc(
@@ -1252,7 +1424,14 @@ async def run_robot_task(
                     timeout=3600,  # 1 hour timeout
                     cwd=str(package_path),
                     show_interactive_output=True,
+                    progress_reporter=progress,
                 )
+
+            # A cancelled child may already have produced diagnostics. Only
+            # collect that task's output after an actual task spawn, never
+            # from a cancelled preparation or a refused launch.
+            if runtime_info.launch_count == before_task:
+                _check_cancelled()
 
             # Save output to file for logs page
             try:
@@ -1267,12 +1446,13 @@ async def run_robot_task(
             # terminal status. The collector uses the configured storage key.
             from actions.server._robot_artifacts import collect_robot_artifacts
 
-            collect_robot_artifacts(
-                package_path,
-                robot_config_file,
-                get_artifact_storage(),
-                run.relative_artifacts_dir,
-            )
+            if runtime_info.launch_count > before_task:
+                collect_robot_artifacts(
+                    package_path,
+                    robot_config_file,
+                    get_artifact_storage(),
+                    run.relative_artifacts_dir,
+                )
 
             if result.success:
                 run.status = RunStatus.PASSED
@@ -1286,27 +1466,18 @@ async def run_robot_task(
                 run.status = RunStatus.FAILED
                 run.error_message = result.message
 
-            with db.transaction():
-                db.update(run, "status", "result", "error_message")
-
-            get_global_runs_state().on_run_changed(
-                run,
-                {
-                    "status": run.status,
-                    "result": run.result,
-                    "error_message": run.error_message,
-                },
-            )
+            _finish_robot()
 
         except Exception as e:
             log.exception("Error executing robot task")
             run.status = RunStatus.FAILED
+            run.result = None
             run.error_message = str(e)
-            with db.transaction():
-                db.update(run, "status", "error_message")
-            get_global_runs_state().on_run_changed(
-                run, {"status": RunStatus.FAILED, "error_message": str(e)}
-            )
+            _finish_robot()
+
+    def _execute_robot():
+        with db.connect():
+            _execute_robot_impl()
 
     background_tasks.add_task(_execute_robot)
 

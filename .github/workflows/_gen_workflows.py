@@ -91,6 +91,7 @@ def collect_deps_pyprojects(root_pyproject: Path, found=None) -> Iterator[Path]:
         "actions-runtime": "action_server",
         "actions-http-helper": "actions-http-helper",
         "actions-work-items": "work-items",
+        "actions-robot-utils": "robot-utils",
         "actions-local-devutils": "devutils",
     }
     for key in dependencies:
@@ -2784,7 +2785,7 @@ class ActionServerUnifiedRuntimeRelease(BaseWorkflow):
         step = super().upload_artifact(name, path, if_clause, pinned)
         step["with"]["if-no-files-found"] = "error"
         if name not in {"runtime-release-plan", "runtime-release-bundle"}:
-            step["with"]["overwrite"] = "${{ github.run_attempt > 1 }}"
+            step["with"]["name"] = name + "-attempt-${{ github.run_attempt }}"
         return step
 
     def __init__(self):
@@ -2840,6 +2841,27 @@ class ActionServerUnifiedRuntimeRelease(BaseWorkflow):
         ] = "${{ matrix.os == 'ubuntu-24.04-arm' && '20.19.3' || '20.x' }}"
         return step
 
+    def retained_artifact_lookup(self, label):
+        return {
+            "name": f"Find retained {label}",
+            "id": "retained",
+            "timeout-minutes": 3,
+            "env": {"GH_TOKEN": "${{ github.token }}"},
+            "run": f"uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release_retry.py lookup runtime-release-{label}",
+        }
+
+    def retained_artifact_download(self, label, path):
+        return {
+            "name": f"Download retained {label} by ID",
+            "if": "${{ steps.retained.outputs.found == 'true' }}",
+            "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+            "with": {
+                "artifact-ids": "${{ steps.retained.outputs.artifact_id }}",
+                "path": path,
+                "merge-multiple": True,
+            },
+        }
+
     def resolve_steps(self):
         community_checkout = self.exact_checkout("Checkout exact community dispatch")
         community_checkout["with"] = {
@@ -2863,6 +2885,13 @@ test "$GITHUB_REF" = "refs/heads/community"
                 "timeout-minutes": 10,
                 "env": {"GH_TOKEN": "${{ github.token }}"},
                 "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py resolve --root . --output release-plan.json --preflight",
+            },
+            self.retained_artifact_lookup("plan"),
+            self.retained_artifact_download("plan", "retained-plan"),
+            {
+                "name": "Preserve original release plan",
+                "if": "${{ steps.retained.outputs.found == 'true' }}",
+                "run": "uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release_retry.py reuse-plan release-plan.json retained-plan/release-plan.json",
             },
             {
                 "name": "Pin exact resolved source SHA",
@@ -2901,6 +2930,7 @@ PY
             self.upload_artifact(
                 name="runtime-release-plan",
                 path="release-plan.json",
+                if_clause="${{ steps.retained.outputs.found == 'false' }}",
                 pinned=True,
             ),
         ]
@@ -3453,6 +3483,8 @@ PY
         return [
             self.resolved_checkout("Checkout release workflow control"),
             *self.setup_python(pinned=True),
+            self.retained_artifact_lookup("bundle"),
+            self.retained_artifact_download("bundle", "retained-bundle"),
             {
                 "name": "Download all producer artifacts",
                 "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
@@ -3465,20 +3497,37 @@ PY
             {
                 "name": "Stage canonical release plan",
                 "shell": "bash",
-                "run": "cp artifacts/runtime-release-plan/release-plan.json release-plan.json",
+                "env": {"RETAINED_BUNDLE": "${{ steps.retained.outputs.found }}"},
+                "run": """set -Eeuo pipefail
+cp artifacts/runtime-release-plan/release-plan.json release-plan.json
+if [[ "$RETAINED_BUNDLE" == "true" ]]; then
+  test -d artifacts/runtime-release-bundle
+  mv artifacts/runtime-release-bundle downloaded-bundle
+else
+  test ! -e artifacts/runtime-release-bundle
+fi
+""",
             },
             {
                 "name": "Assemble canonical release bundle",
                 "id": "assembled",
                 "timeout-minutes": 15,
                 "run": """set -Eeuo pipefail
-uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py assemble --plan release-plan.json --artifacts artifacts --output release-bundle
+retained_args=()
+if [[ "${{ steps.retained.outputs.found }}" == "true" ]]; then
+  retained_args=(--retained-bundle retained-bundle)
+fi
+uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release.py assemble --plan release-plan.json --artifacts artifacts --output release-bundle --require-attempt-names "${retained_args[@]}"
+if [[ "${{ steps.retained.outputs.found }}" == "true" ]]; then
+  uv run --no-project --python 3.12 --with packaging==25.0 python action_server/scripts/runtime_release_retry.py compare-bundle release-bundle retained-bundle
+fi
 echo "bundle_digest=$(sha256sum release-bundle/release-bundle.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 """,
             },
             self.upload_artifact(
                 name="runtime-release-bundle",
                 path="release-bundle/",
+                if_clause="${{ steps.retained.outputs.found == 'false' }}",
                 pinned=True,
             ),
         ]

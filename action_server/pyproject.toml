@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "actions-runtime"
-version = "1.3.0"
+version = "1.4.0"
 description = "Actions Runtime — serve Python actions through HTTP and MCP"
 authors = ["Joshua Yorko"]
 maintainers = ["Joshua Yorko"]
@@ -52,7 +52,7 @@ cryptography = ">=50.0.0,<51.0.0"
 requests_oauthlib = "^2.0"
 watchfiles = "^1.1.1"
 mcp = "^2.0.0"
-actions-work-items = { version = ">=0.6.0,<0.7.0" }
+actions-work-items = { version = ">=0.6.1,<0.7.0" }
 # Scheduling dependencies
 croniter = "^2.0.0"
 pytz = "^2024.1"

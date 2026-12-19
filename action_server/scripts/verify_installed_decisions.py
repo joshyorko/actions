@@ -94,10 +94,12 @@ def write_bytes(path, value):
     return path
 
 
-def prepare_rcc(root: Path, rcc: Path) -> Path:
+def prepare_rcc(
+    root: Path, rcc: Path, *, package_bytes: bytes = PREPARED_PACKAGE
+) -> Path:
     home = root / "prepared-rcc-home"
     home.mkdir(mode=0o700)
-    package = write_bytes(root / "package.yaml", PREPARED_PACKAGE)
+    package = write_bytes(root / "package.yaml", package_bytes)
     env = {
         key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL") if key in os.environ
     }
@@ -131,8 +133,7 @@ def prepare_rcc(root: Path, rcc: Path) -> Path:
         details = parse_published_artifact_details(payload)
         receipt = PreparedRccEnvironment(
             robocorp_home=home,
-            package_yaml_digest="sha256:"
-            + hashlib.sha256(PREPARED_PACKAGE).hexdigest(),
+            package_yaml_digest="sha256:" + hashlib.sha256(package_bytes).hexdigest(),
             build_identity=RccBuildIdentity(
                 specification_digest=details.specification_digest,
                 artifact_digest=details.artifact_digest,

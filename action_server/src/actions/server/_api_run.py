@@ -1,6 +1,7 @@
 import logging
 import os
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Dict, List, Literal, Optional, Sequence
 
@@ -10,6 +11,9 @@ from fastapi.routing import APIRouter
 from starlette.responses import FileResponse
 
 from actions.server._models import Run, RunDetailModel, RunListItemModel
+
+from ._artifact_response import ArtifactFileResponse
+from ._artifact_storage import ArtifactStorageError, open_artifact
 
 log = logging.getLogger(__name__)
 run_api_router = APIRouter(prefix="/api/runs")
@@ -33,11 +37,19 @@ def list_runs(
 
 @run_api_router.get("/summary", response_model=List[RunListItemModel])
 def list_run_summaries(
-    run_type: Optional[str] = fastapi.Query(
-        default=None, description="Filter by run type (e.g., 'action', 'robot')"
-    ),
-    limit: int = fastapi.Query(default=200, ge=1, le=200),
-    offset: int = fastapi.Query(default=0, ge=0),
+    run_type: Annotated[
+        Optional[str],
+        fastapi.Query(description="Filter by run type (e.g., 'action', 'robot')"),
+    ] = None,
+    limit: Annotated[int, fastapi.Query(ge=1, le=200)] = 200,
+    offset: Annotated[int, fastapi.Query(ge=0)] = 0,
+    search: Annotated[Optional[str], fastapi.Query(max_length=200)] = None,
+    day: Optional[date] = None,
+    status: Optional[
+        Literal["not_run", "running", "passed", "failed", "cancelled"]
+    ] = None,
+    action: Annotated[Optional[str], fastapi.Query(max_length=200)] = None,
+    package: Annotated[Optional[str], fastapi.Query(max_length=200)] = None,
 ):
     from ._models import RUN_LIST_MAX_ITEMS, RUN_SUMMARY_UNAVAILABLE_MESSAGE
     from ._runs_state_cache import get_global_runs_state
@@ -46,7 +58,14 @@ def list_run_summaries(
     with global_runs_state.semaphore:
         try:
             runs = global_runs_state.get_current_run_summaries(
-                offset=offset, limit=min(limit, RUN_LIST_MAX_ITEMS), run_type=run_type
+                offset,
+                min(limit, RUN_LIST_MAX_ITEMS),
+                run_type,
+                search=search,
+                day=day,
+                status=status,
+                action=action,
+                package=package,
             )
             return [RunListItemModel.from_run(run) for run in runs]
         except (TypeError, ValueError):
@@ -94,12 +113,69 @@ def show_run(run_id: str = fastapi.Path(title="ID for run")):
     return RunDetailModel(**run.__dict__)
 
 
+@dataclass
+class ScheduleOrigin:
+    state: Literal["linked", "none", "ambiguous", "unavailable"]
+    schedule_id: Optional[str] = None
+    execution_id: Optional[str] = None
+
+
+@run_api_router.get(
+    "/{run_id}/schedule-execution",
+    response_model=ScheduleOrigin,
+    response_model_exclude_none=True,
+)
+def get_schedule_origin(run_id: str) -> ScheduleOrigin:
+    """Inspect a Run's recorded Schedule link without reading its inputs or result."""
+    from ._models import get_db
+
+    db = get_db()
+    with db.connect(), db.cursor() as cursor:
+        db.execute_query(
+            cursor,
+            "SELECT e.schedule_id, e.id FROM run r "
+            "LEFT JOIN schedule_execution e ON e.run_id = r.id "
+            "WHERE r.id = ? AND NOT EXISTS "
+            "(SELECT 1 FROM run_pin WHERE run_pin.run_id = r.id) LIMIT 2",
+            [run_id],
+        )
+        matches = cursor.fetchall()
+    if not matches:
+        raise fastapi.HTTPException(status_code=404, detail="Unknown Run")
+    if len(matches) > 1:
+        return ScheduleOrigin("ambiguous")
+    schedule_id, execution_id = matches[0]
+    if execution_id is None:
+        return ScheduleOrigin("none")
+    if not all(
+        isinstance(value, str) and 0 < len(value) <= 256
+        for value in (schedule_id, execution_id)
+    ):
+        return ScheduleOrigin("unavailable")
+    return ScheduleOrigin("linked", schedule_id, execution_id)
+
+
 @run_api_router.get("/{run_id}/fields", response_model=dict)
 def show_run_fields(
     run_id: str = fastapi.Path(title="ID for run"),
     fields: Optional[List[str]] = fastapi.Query(default=None),
 ):
     import dataclasses
+
+    if fields and set(fields) == {"id", "numbered_id", "status", "start_time"}:
+        from ._runs_state_cache import get_global_runs_state
+
+        state = get_global_runs_state()
+        if state.is_scoped_run(run_id):
+            raise fastapi.HTTPException(
+                status_code=404, detail=f"Unknown run id: {run_id}"
+            )
+        try:
+            with state.semaphore:
+                return dataclasses.asdict(state.get_run_fields_metadata(run_id))
+        except KeyError:
+            # Keep artifact-only Run fallback and its existing validation unchanged.
+            pass
 
     run = get_run_by_id(run_id)
     dct = dataclasses.asdict(run)
@@ -285,7 +361,7 @@ def get_run_log_html(run_id: str = fastapi.Path(title="ID for run")):
         raise HTTPException(
             status_code=404, detail="log.html not available for requested run."
         )
-    return FileResponse(log_html)
+    return ArtifactFileResponse(log_html)
 
 
 def _write_index_updating_sample(stream, contents, robolog_files):
@@ -328,7 +404,7 @@ def _write_updating_sample(stream, contents, start_index, end_index, robolog_fil
             # We are reading contents that may change, so, it's not impossible that the
             # file was there but now it's gone (if there is too much logging and it starts
             # rotating the files).
-            with open(f, "rb") as fsrc:
+            with open_artifact(f) as fsrc:
                 while True:
                     try:
                         chunk = fsrc.read(1024 * 8)
@@ -453,6 +529,31 @@ def get_run_artifact_text(
     return ret
 
 
+@run_api_router.get("/{run_id}/console")
+def get_run_console(run_id: str = fastapi.Path(title="ID for run")):
+    """Return a bounded tail snapshot of the Runtime console artifact."""
+    from fastapi import HTTPException
+
+    from ._artifact_storage import get_artifact_storage
+
+    run = get_run_by_id(run_id)
+    try:
+        path = get_artifact_storage().read_path(
+            run.relative_artifacts_dir, "__action_server_output.txt"
+        )
+        with open_artifact(path) as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            limit = 256 * 1024
+            stream.seek(max(0, size - limit))
+            content = stream.read(limit)
+    except (ArtifactStorageError, FileNotFoundError):
+        raise HTTPException(
+            status_code=404, detail="Console output unavailable"
+        ) from None
+    return {"text": content.decode("utf-8", "replace"), "truncated": size > limit}
+
+
 @run_api_router.get("/{run_id}/artifacts/binary-content", response_class=FileResponse)
 def get_run_artifact_binary(
     run_id: str = fastapi.Path(title="ID for run"),
@@ -462,15 +563,25 @@ def get_run_artifact_binary(
 ):
     import mimetypes
 
-    from ._artifact_storage import ArtifactStorageNotFoundError, get_artifact_storage
+    from ._artifact_storage import (
+        ArtifactStorageConfigurationError,
+        ArtifactStorageNotFoundError,
+        get_artifact_storage,
+    )
 
     run = get_run_by_id(run_id)
     try:
         path = get_artifact_storage().read_path(
             run.relative_artifacts_dir, artifact_name
         )
-    except ArtifactStorageNotFoundError:
-        log.critical("Unable to get missing artifact: %s", artifact_name)
-        return None
+    except (ArtifactStorageNotFoundError, ArtifactStorageConfigurationError):
+        raise fastapi.HTTPException(
+            status_code=404, detail="Artifact unavailable"
+        ) from None
     media_type = mimetypes.guess_type(artifact_name)[0] or "application/octet-stream"
-    return FileResponse(path, media_type=media_type)
+    return ArtifactFileResponse(
+        path,
+        media_type=media_type,
+        filename=path.name,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )

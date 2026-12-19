@@ -2,6 +2,7 @@
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
@@ -86,6 +87,12 @@ def request_for(kind="direct"):
 
 @pytest.fixture
 def admitted(database_location, foundry_package_store):
+    with admitted_robot(database_location, foundry_package_store) as case:
+        yield case
+
+
+@contextmanager
+def admitted_robot(database_location, foundry_package_store):
     refs = _refs()
     actor = Actor(principal_id=str(uuid4()))
     with _runtime_database(database_location, refs.workspace, ()) as db:

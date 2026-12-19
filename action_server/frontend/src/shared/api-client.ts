@@ -2,7 +2,7 @@
 
 import { Dispatch, SetStateAction } from "react";
 import { API_BASE_URL } from "./constants";
-import { ArtifactInfo, AsyncLoaded, Run } from "./types";
+import { ArtifactInfo, AsyncLoaded } from "./types";
 
 export const baseUrl = API_BASE_URL;
 
@@ -112,13 +112,4 @@ export const cancelRun = async (runId?: string, requestId?: string) => {
       );
   }
   return loadAsync(`${baseUrl}/api/runs/${resolvedRunId}/cancel`, "POST");
-};
-
-export const fetchRuns = async (runType?: string): Promise<Run[]> => {
-  const query =
-    runType && runType !== "all"
-      ? `?run_type=${encodeURIComponent(runType)}`
-      : "";
-  const result = await loadAsync<Run[]>(`${baseUrl}/api/runs${query}`, "GET");
-  return result.data || [];
 };

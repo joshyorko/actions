@@ -318,3 +318,124 @@ def test_docdb_release_accepts_legacy_exception_keyword():
         "message": "failed",
     }
     assert collection.update[1]["$set"]["timestamps.released_at"].tzinfo == timezone.utc
+
+
+def test_docdb_recover_orphaned_reports_only_caller_owned_transitions():
+    from datetime import timedelta
+
+    from actions.work_items._fencing import ClaimRejected
+
+    class Collection:
+        def __init__(self, docs, raced_ids=()):
+            self.docs = [dict(doc) for doc in docs]
+            self.raced_ids = set(raced_ids)
+            self.updates = []
+
+        def _matches(self, doc, query):
+            if "_id" in query and doc["_id"] != query["_id"]:
+                return False
+            if doc.get("state") != query.get("state"):
+                return False
+            cutoff = query["timestamps.reserved_at"]["$lt"]
+            reserved_at = doc.get("timestamps", {}).get("reserved_at")
+            return reserved_at is not None and reserved_at < cutoff
+
+        def find(self, query, projection=None):
+            assert projection == {"item_id": 1}
+            return [
+                {"_id": doc["_id"], "item_id": doc["item_id"]}
+                for doc in self.docs
+                if self._matches(doc, query)
+            ]
+
+        def find_one_and_update(self, query, update, projection=None):
+            assert projection == {"item_id": 1}
+            self.updates.append((query, update))
+            for doc in self.docs:
+                if self._matches(doc, query):
+                    if doc["item_id"] in self.raced_ids:
+                        doc["state"] = "PENDING"
+                        doc["timestamps"].pop("reserved_at", None)
+                        return None
+                    doc["state"] = update["$set"]["state"]
+                    for field in update.get("$unset", {}):
+                        if field == "timestamps.reserved_at":
+                            doc["timestamps"].pop("reserved_at", None)
+                    return {"_id": doc["_id"], "item_id": doc["item_id"]}
+            return None
+
+        def update_many(self, query, update):
+            modified = 0
+            for doc in self.docs:
+                if self._matches(doc, query):
+                    doc["state"] = update["$set"]["state"]
+                    doc["timestamps"].pop("reserved_at", None)
+                    modified += 1
+            return type("UpdateResult", (), {"modified_count": modified})()
+
+    now = datetime.now(timezone.utc)
+    expired_time = now - timedelta(hours=1)
+    fresh_time = now - timedelta(minutes=1)
+    bound_queues = []
+
+    adapter = DocumentDBAdapter.__new__(DocumentDBAdapter)
+    adapter.queue_name = "jobs"
+    adapter.orphan_timeout_minutes = 30
+    adapter._bind_legacy_queue = lambda queue: bound_queues.append(queue)
+
+    # No-op when no expired reservations exist.
+    empty_coll = Collection(
+        [
+            {
+                "_id": 1,
+                "item_id": "fresh-only",
+                "state": "RESERVED",
+                "timestamps": {"reserved_at": fresh_time},
+            }
+        ]
+    )
+    adapter._collection = lambda queue=None: empty_coll
+    assert adapter.recover_orphaned_work_items() == []
+    assert bound_queues == ["jobs"]
+    assert empty_coll.docs[0]["state"] == "RESERVED"
+
+    # Mixed fresh/expired + competing caller that already transitioned exp-2.
+    mixed_coll = Collection(
+        [
+            {
+                "_id": 10,
+                "item_id": "exp-1",
+                "state": "RESERVED",
+                "timestamps": {"reserved_at": expired_time},
+            },
+            {
+                "_id": 11,
+                "item_id": "exp-2",
+                "state": "RESERVED",
+                "timestamps": {"reserved_at": expired_time},
+            },
+            {
+                "_id": 12,
+                "item_id": "fresh-1",
+                "state": "RESERVED",
+                "timestamps": {"reserved_at": fresh_time},
+            },
+        ],
+        raced_ids={"exp-2"},
+    )
+    adapter._collection = lambda queue=None: mixed_coll
+    recovered = adapter.recover_orphaned_work_items()
+    assert recovered == ["exp-1"]
+    assert len(mixed_coll.updates) == 2
+    assert mixed_coll.docs[0]["state"] == "PENDING"
+    assert "reserved_at" not in mixed_coll.docs[0]["timestamps"]
+    assert mixed_coll.docs[2]["state"] == "RESERVED"
+    assert adapter.recover_orphaned_work_items() == []
+
+    # Enrolled native recovery queue remains distinct and fails closed.
+    def reject_enrolled(queue=None):
+        raise ClaimRejected("legacy queue access is disabled for an enrolled recovery queue")
+
+    adapter._collection = reject_enrolled
+    with pytest.raises(ClaimRejected, match="legacy queue access"):
+        adapter.recover_orphaned_work_items()

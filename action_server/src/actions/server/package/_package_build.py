@@ -40,7 +40,10 @@ def build_package(
     from actions.server.package.package_exclude import PackageExcludeHandler
 
     from .._errors_action_server import ActionServerValidationError
+    from .private_paths import private_member, private_roots, read_member
 
+    input_dir = input_dir.resolve(strict=True)
+    excluded = private_roots(input_dir, Path(datadir) if datadir else None)
     # We expect a package.yaml to be there!
     package_yaml = input_dir / "package.yaml"
     if not package_yaml.exists():
@@ -48,8 +51,9 @@ def build_package(
 
     # Additional validations based on the package.yaml
     try:
-        with open(package_yaml, "r", encoding="utf-8") as stream:
-            package_yaml_contents = yaml.safe_load(stream)
+        package_yaml_contents = yaml.safe_load(
+            read_member(input_dir, package_yaml, excluded)[0]
+        )
     except Exception:
         raise ActionServerValidationError(
             f"Error loading file as yaml ({package_yaml})."
@@ -135,17 +139,27 @@ def build_package(
 
     # Ok, it seems we're good to go. Package everything based on the
     # package.yaml exclude rules.
-    # https://github.com/Sema4ai/actions/blob/master/action_server/docs/guides/01-package-yaml.md
+    # https://github.com/joshyorko/actions/blob/community/action_server/docs/guides/01-package-yaml.md
+    import tempfile
     import zipfile
 
-    with zipfile.ZipFile(output_file, "w") as zip_file:
-        for path, relative_path in exclude_handler.collect_files_excluding_patterns(
-            input_dir
-        ):
-            # Don't add the .zip itself.
-            if os.path.samefile(path, output_file):
-                continue
-            zip_file.writestr(relative_path, path.read_bytes())
+    # Commit only a complete archive. Never truncate an earlier good build
+    # when a selected input fails validation.
+    with tempfile.TemporaryDirectory(dir=output_file.parent.resolve()) as scratch:
+        archive = Path(scratch) / target_zip_name
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            for path, relative_path in exclude_handler.collect_files_excluding_patterns(
+                input_dir
+            ):
+                if (
+                    path.is_relative_to(archive.parent)
+                    or path == output_file.parent.resolve() / output_file.name
+                    or private_member(Path(relative_path), excluded)
+                ):
+                    continue
+                payload, _ = read_member(input_dir, path, excluded)
+                zip_file.writestr(relative_path, payload)
+        os.replace(archive, output_file)
 
     log.info(f"Created {output_file}")
     try:

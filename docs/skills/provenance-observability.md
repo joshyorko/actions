@@ -551,3 +551,129 @@ ancestry, process group and executable bytes; source-cwd equality alone can miss
 a live execution. A failed observer before cancellation is not a cancellation
 result. Prove early child termination while Runtime remains alive, with a
 bounded deadline shorter than the fixture's natural completion.
+
+### Exposure evidence
+
+Keep legacy connector startup, public challenge verification and authenticated
+MCP observation distinct. Record a nonsecret activation identifier, policy
+revision, absolute expiry, last verification time and pending cleanup steps
+when available. Separate local denial, stream closure, connector retirement
+and provider grant revocation. Redact bearer values, assertion headers,
+cookies, token files and management credentials from logs and receipts.
+Never infer an authenticated client or provider revocation from a process ID.
+
+The scoped exposure canary regression uses a synthetic ASGI request and a real
+local Action worker. It checks the captured worker IPC, Action request metadata
+and environment, Run record, artifacts and Python logs for synthetic ingress
+credentials and identity. Its test-specific database connection wrapper does
+not qualify ordinary listener wiring, hosted ingress or provider OAuth.
+
+For the opt-in invoice Canvas bridge, the sealed page metadata contains a
+result handle, bounded rows and paging offsets; query provenance remains in the
+Run receipt and is not projected into that page. An authenticated app audience
+and current Run read grant are required for page calls. A source-level fixture
+does not establish an installed host or a general Knowledge inspection path.
+
+### Error-marked host results and retained Knowledge
+
+Reject a host error even if it includes page metadata. Clear stale rows
+after invalid or denied retrieval and authorize each next page and export.
+An opaque handle grants no authority. The invoice page supplies a handle,
+offset and current row count. Source revision, query identity, Workspace
+and Run linkage must come from independently authorized receipts.
+
+Run `test_retained_knowledge_output_transport.py` for a synthetic published
+corpus with Run, Attempt, Workspace and digest evidence. Its foreign Workspace
+control must fail before provider access. This exercises source transport
+and does not establish an installed host integration.
+
+### Action identity and native catalog evidence
+
+The Actions page shows database Action and package IDs separately from
+the MCP catalog revision. Match both package and Action names from
+`/api/catalog/v1/search`, then pass exact tool names and the observed
+revision to `/api/catalog/v1/describe`. Inspect at most 16 names per
+description. A partial result cannot establish absence. Discard changed
+revisions and mismatched identities. A false `catalog_callable` requires
+the native direct tool for that entry. Catalog membership and schema
+availability do not establish execution health or confer permission.
+The product-evidence server admits only the exact synthetic search and
+description request bodies for the selected Action. Wait for both the
+revision and direct-tool status before capturing the loaded page. A fixture
+HTTP error must still fail the browser gate.
+
+### Legacy Robot Run status
+
+The Robot launch acknowledgement supplies a Run ID. Poll the bounded Run
+fields projection for queued, running, passed, failed or cancelled status.
+Fetch the full result only on explicit inspection. For unkeyed launches,
+check Run History after a lost response before submitting again. A polling error or a
+stopped observer leaves the outcome unconfirmed. Closing the dialog stops
+observation only. The Run detail link identifies the observed Run and
+does not imply a delegation relationship.
+
+For a Runtime verified to support it, send one canonical UUID in
+`X-Actions-Robot-Dispatch-Id` on `POST /api/robots/run`. Persist it before
+the initial request. Give each logical worker a different UUID and a separate
+package and output directory. Workers may share `X-Workitem-Queue`.
+The listener's `--max-processes` limit includes reserved and running Robot
+slots. A fresh request at capacity returns 429. Admission closes during drain.
+An older Runtime can ignore an unknown header, so verify support before enabling
+retries. Keep a single-worker fallback for older installations.
+
+To recover a response, repeat the identical request with the same UUID on
+the same retained database. Matching requests return the original Run without
+another background task, even at capacity. Object key order is immaterial.
+Omitted, null and empty input maps are equivalent. Changing the package
+path, task, inputs, secrets option or queue returns 409. Overlapping keyed
+launches from one package directory also conflict. A retained nonterminal
+Run without local ownership returns `RECONCILIATION_REQUIRED`. Do not use
+a new UUID to force a retry. Reconcile the queue claim and any external
+effect separately. A terminal Run alone does not settle a Work Item.
+
+The retained Run is the receipt. Its unique ID is derived from the UUID.
+The request ID column records a versioned request fingerprint. Neither
+freezes mutable package contents. Deleting Run history or restoring an older
+database can remove the receipt. Stop automatic retries across that boundary.
+This contract assumes one listener. It does not coordinate separate hosts.
+
+After a quiesced local restore, check application and Run read grants
+together. In `test_offline_runtime_recovery.py`, the authorized caller can
+resolve the published object after relocation and a foreign caller cannot.
+The second Run has a durable launch intent without a terminal receipt.
+Reopening its SQL state must require reconciliation before another launch.
+The fixture uses a synthetic Robot adapter and local storage.
+
+Run summaries shorten Robot package paths longer than 256 Unicode code
+points. A 256-character value ending in an ellipsis is ambiguous, even
+when a literal path matches it. Show unconfirmed linkage in either case.
+Catalog queries permit at most 12 distinct tokens and 256 characters.
+A package-only search avoids rejected names. Confirm exact identities
+before displaying the description and retain partial-page uncertainty.
+
+The cockpit Overview takes its last update time from the Run pages query
+and the connection indicator from the WebSocket subscription. A recent
+snapshot can be visible while the subscription is offline. Refresh the
+same query and keep counts scoped to loaded, accessible Runs.
+
+A Logs deep link that receives HTTP 404 must show a bounded unavailable
+state. Check `runtime-shell.test.tsx` and `RunInspectionProjection.test.tsx`
+together to verify that neither metadata nor detail errors display a raw
+upstream denial.
+
+### Schedule provenance during Run inspection
+
+After opening the inputs and result on the Logs page, inspect
+`GET /api/runs/{run_id}/schedule-execution`. Only an exact
+`ScheduleExecution.run_id` match establishes a link. An ambiguous match,
+a missing historical link, or an older Runtime cannot establish parentage.
+Request IDs do not prove a Schedule relationship. The lookup uses the same
+unpinned database scope as the metadata view. It reads at most two identities
+and leaves the Run list, summary and detail contracts unchanged.
+Treat 401 and 403 as denied. Register the route in `protected-api` within
+`test_auth_route_inventory.py` and `test_auth_all_protected_routes_327.py` so
+missing or wrong API keys deny with 403 before reading the body or touching
+owned state. A 404 cannot distinguish an older Runtime
+from an absent or scoped Run. Retry a transient lookup independently
+of the Run detail request. Overview has no managed Workspace session
+for counting pending approvals, even when all Run totals are available.

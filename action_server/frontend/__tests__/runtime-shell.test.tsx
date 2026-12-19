@@ -60,7 +60,7 @@ beforeEach(() => {
     }
     if (path.startsWith("/api/runs/")) {
       return new Response(
-        JSON.stringify({ detail: `Unknown run id: ${path.split("/").at(-1)}` }),
+        JSON.stringify({ detail: `Unknown run id: ${path.split("/api/runs/")[1].split("/")[0]}` }),
         { status: 404 },
       );
     }
@@ -161,7 +161,7 @@ describe("Actions Runtime shell", () => {
       ).toBeInTheDocument(),
     );
     await waitFor(() => {
-      expect(screen.getByText("No runs yet")).toBeInTheDocument();
+      expect(screen.getByText("No runs in the loaded history")).toBeInTheDocument();
       expect(screen.getByText("No actions available")).toBeInTheDocument();
     });
   });
@@ -209,12 +209,15 @@ describe("Actions Runtime shell", () => {
   it.each([
     ["/actions", /No actions available yet/],
     ["/runs", /No runs recorded yet/],
-    ["/logs/run-1", /Unknown run id: run-1/],
-    ["/artifacts/run-1", /could not be found/],
+    ["/logs/run-1", /Run not found or no longer available/],
+    ["/artifacts/run-1", /Run not found or no longer available/],
   ])("preserves supported deep link %s", async (path, content) => {
     renderRuntimeAt(path);
 
     await waitFor(() => expect(screen.getByText(content)).toBeInTheDocument());
+    if (path === "/logs/run-1" || path === "/artifacts/run-1") {
+      expect(screen.queryByText(/Unknown run id: run-1/)).not.toBeInTheDocument();
+    }
   });
 
   it("loads run inputs and results from the detail endpoint", async () => {
@@ -234,6 +237,13 @@ describe("Actions Runtime shell", () => {
     };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
+      if (path.includes("/api/runs/run-detail/fields?")) {
+        const { id, numbered_id, status, start_time } = detail;
+        return Response.json({ id, numbered_id, status, start_time });
+      }
+      if (path.endsWith("/api/runs/run-detail/console")) {
+        return Response.json({ text: "", truncated: false });
+      }
       if (path.endsWith("/api/runs/run-detail")) {
         return new Response(JSON.stringify(detail), { status: 200 });
       }
@@ -253,8 +263,8 @@ describe("Actions Runtime shell", () => {
 
     await waitFor(() => expect(screen.getByText("Run #7")).toBeInTheDocument());
     await user.click(screen.getByText("Show run inputs and result"));
-    expect(screen.getByText(/input-detail-secret/)).toBeInTheDocument();
-    expect(screen.getByText(/result-detail-secret/)).toBeInTheDocument();
+    expect(await screen.findByText(/input-detail-secret/)).toBeInTheDocument();
+    expect(await screen.findByText(/result-detail-secret/)).toBeInTheDocument();
   });
 
   it("loads run history from the bounded summary endpoint", async () => {
@@ -345,10 +355,11 @@ describe("Actions Runtime shell", () => {
       ).toBeInTheDocument(),
     );
     expect(screen.getByText("run-199")).toBeInTheDocument();
-    expect(requestedPages).toEqual([
-      { offset: 0, runType: "all" },
-      { offset: 200, runType: "all" },
-    ]);
+    expect(requestedPages[0]).toEqual({ offset: 0, runType: "all" });
+    expect(requestedPages.at(-1)).toEqual({ offset: 200, runType: "all" });
+    expect(requestedPages.every(({ offset, runType }) =>
+      (offset === 0 || offset === 200) && runType === "all"
+    )).toBe(true);
   });
 
   it("shows a bounded reconnect status when the summary socket is rejected", async () => {

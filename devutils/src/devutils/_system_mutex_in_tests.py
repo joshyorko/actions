@@ -236,7 +236,13 @@ else:  # Linux
                     try:
                         try:
                             with open(filename, "r") as stream:
-                                curr_pid = stream.readline().strip()[-1]
+                                line = stream.readline(64)
+                                pid_text = line[4:].strip()
+                                curr_pid = (
+                                    pid_text
+                                    if line.startswith("PID:") and pid_text.isdecimal()
+                                    else "<unknown>"
+                                )
                         except BaseException:
                             log.exception("Unable to get locking pid.")
                             curr_pid = "<unable to get locking pid>"

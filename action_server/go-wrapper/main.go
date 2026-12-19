@@ -259,15 +259,7 @@ func makeAssetExpansion(targetDirectory string, zipHash string) error {
 				fmt.Fprintf(os.Stderr, "Version is a local version, overriding existing assets (pid: %d)\n", os.Getpid())
 			}
 		} else {
-			// Notify that the version is not a local version, so we don't override the assets.
-			// Still, go on to do the launch with the existing assets.
-			fmt.Fprintf(os.Stderr, `
-The app_hash in "%s" does not match the app_hash of this executable and the version 
-does not include "local" in the version (%s). Assets will not be overridden.
-Please remove the contents to force an update. Proceeding with the launch with existing assets.`,
-				version,
-				targetDirectory)
-			return nil
+			return fmt.Errorf("refusing to run existing assets for %s: embedded archive digest differs. Use a fresh private home or verify the existing installation before retrying", version)
 		}
 	}
 

@@ -9,6 +9,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -1311,6 +1312,131 @@ def test_two_database_instances_preserve_concurrent_atomic_updates():
 
     with first.connect():
         assert first.first(SharedCounter).value == 40
+
+
+@pytest.mark.integration_test
+@pytest.mark.postgresql
+def test_postgresql_restricted_role_can_recover_from_denied_nested_write():
+    """A healthy restricted role can acquire and roll back a real savepoint."""
+    url = os.environ.get("ACTIONS_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("ACTIONS_TEST_DATABASE_URL is not configured")
+    database = Database(url)
+    with database.connect():
+        connection = database._tlocal.conn
+        if connection.execute("SHOW is_superuser").fetchone() == ("on",):
+            pytest.skip("PostgreSQL superusers bypass object privilege checks")
+        with database.transaction():
+            database.execute("CREATE TEMPORARY TABLE privilege_probe (value INTEGER)")
+            database.execute(
+                "REVOKE INSERT ON pg_temp.privilege_probe FROM CURRENT_USER"
+            )
+            with pytest.raises(DBError) as denied:
+                with database.transaction():
+                    assert database._tlocal.in_transaction == 2
+                    database.execute("INSERT INTO pg_temp.privilege_probe VALUES (1)")
+            assert getattr(denied.value.__context__, "sqlstate", None) == "42501"
+            assert database._tlocal.in_transaction == 1
+            assert connection.info.transaction_status.name == "INTRANS"
+            database.execute("GRANT INSERT ON pg_temp.privilege_probe TO CURRENT_USER")
+            with database.transaction():
+                database.execute("INSERT INTO pg_temp.privilege_probe VALUES (2)")
+        assert database._tlocal.in_transaction == 0
+        assert connection.execute(
+            "SELECT value FROM pg_temp.privilege_probe"
+        ).fetchall() == [(2,)]
+
+
+@pytest.mark.integration_test
+@pytest.mark.postgresql
+def test_postgresql_failed_savepoint_preserves_connection():
+    """Exercise SAVEPOINT on a healthy connection and after a real SQL abort."""
+    url = os.environ.get("ACTIONS_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("ACTIONS_TEST_DATABASE_URL is not configured")
+    database = Database(url)
+    with database.connect():
+        connection = database._tlocal.conn
+        with database.transaction():
+            database.execute("CREATE TEMPORARY TABLE depth_probe (value INTEGER)")
+            with database.transaction():
+                database.execute("INSERT INTO depth_probe VALUES (1)")
+            assert database._tlocal.in_transaction == 1
+
+        with pytest.raises(DBError) as failure:
+            with database.transaction():
+                with pytest.raises(DBError) as division:
+                    database.execute("SELECT 1/0")
+                assert getattr(division.value.__context__, "sqlstate", None) == "22012"
+                with database.transaction():
+                    pytest.fail("nested body ran after failed SAVEPOINT")
+        assert getattr(failure.value.__context__, "sqlstate", None) == "25P02"
+        assert database._tlocal.in_transaction == 0
+        assert connection.info.transaction_status.name == "IDLE"
+        with database.transaction():
+            with database.transaction():
+                database.execute("INSERT INTO depth_probe VALUES (2)")
+        assert database._tlocal.conn is connection
+        assert connection.execute("SELECT sum(value) FROM depth_probe").fetchone() == (
+            3,
+        )
+
+
+@pytest.mark.integration_test
+@pytest.mark.postgresql
+def test_postgresql_concurrent_nested_rollback_recovers_transaction_depth():
+    url = os.environ.get("ACTIONS_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("ACTIONS_TEST_DATABASE_URL is not configured")
+
+    schema = f"actions_nested_{uuid.uuid4().hex}"
+    owner = Database(url)
+    with owner.connect():
+        with owner.transaction():
+            owner.execute(f"CREATE SCHEMA {schema}")
+            owner.execute(
+                f"CREATE TABLE {schema}.probe (id TEXT PRIMARY KEY, value INTEGER)"
+            )
+            owner.execute(
+                f"INSERT INTO {schema}.probe VALUES ('rollback', 0), ('commit', 0)"
+            )
+
+    database = Database(_postgresql_schema_url(url, schema))
+    ready = Barrier(2)
+
+    def exercise(row_id: str) -> tuple[int, int, int]:
+        with database.connect():
+            ready.wait(timeout=10)
+            with database.transaction():
+                outer_depth = database._tlocal.in_transaction
+                if row_id == "rollback":
+                    with pytest.raises(RuntimeError, match="nested rollback"):
+                        with database.transaction():
+                            database.execute(
+                                "UPDATE probe SET value=100 WHERE id=?", [row_id]
+                            )
+                            raise RuntimeError("nested rollback")
+                with database.transaction():
+                    nested_depth = database._tlocal.in_transaction
+                    database.execute(
+                        "UPDATE probe SET value=value+1 WHERE id=?", [row_id]
+                    )
+            return outer_depth, nested_depth, database._tlocal.in_transaction
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(exercise, row_id) for row_id in ("rollback", "commit")
+            ]
+            assert [future.result(timeout=30) for future in futures] == [(1, 2, 0)] * 2
+        with database.connect():
+            with database.cursor() as cursor:
+                database.execute_query(
+                    cursor, "SELECT id, value FROM probe ORDER BY id"
+                )
+                assert cursor.fetchall() == [("commit", 1), ("rollback", 1)]
+    finally:
+        _drop_postgresql_schema(owner, schema)
 
 
 @pytest.mark.integration_test

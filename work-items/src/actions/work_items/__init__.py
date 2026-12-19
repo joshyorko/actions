@@ -92,12 +92,13 @@ from ._exceptions import (
     EmptyQueue,
     WorkItemException,
 )
+from ._fencing import ClaimRejected
 from ._types import Address, Email, ExceptionType, JSONType, PathType, State
 from ._workitem import Input, Output, WorkItem
 
 log = logging.getLogger(__name__)
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 
 def _build_task_context(
@@ -399,6 +400,7 @@ __all__ = [
     "Address",
     "Email",
     # Exceptions
+    "ClaimRejected",
     "EmptyQueue",
     "WorkItemException",
     "BusinessException",

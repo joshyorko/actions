@@ -53,7 +53,7 @@ def _reload_action_generation(
         old_helper_state = {
             key: copy(value)
             for key, value in helper.__dict__.items()
-            if key.startswith("_")
+            if key.startswith("_") and key != "_admission_lock"
         }
         pool_committed = False
 
@@ -176,6 +176,17 @@ class _ConfiguredAPIKeyMiddleware:
 
 
 class _ArtifactStaticFiles(StaticFiles):
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        from ._artifact_response import ArtifactFileResponse
+
+        # Evaluate conditional headers only once the selected file is open.
+        return ArtifactFileResponse(
+            full_path,
+            status_code=status_code,
+            stat_result=stat_result,
+            is_not_modified=self.is_not_modified,
+        )
+
     def get_path(self, scope) -> str:
         from starlette._utils import get_route_path
         from starlette.exceptions import HTTPException
@@ -428,14 +439,16 @@ async def _community_expose_lifespan(
     file_watcher,
     expose_later: typing.Callable[[typing.Any], None],
     get_tunnel_manager: typing.Callable[[], typing.Any],
+    cancel_expose_startup: Optional[typing.Callable[[], typing.Awaitable[None]]] = None,
 ):
     import psutil
 
     loop = asyncio.get_event_loop()
     _LoopHolder.loop = loop
+    expose_timer: Optional[asyncio.TimerHandle] = None
     if expose:
         log.debug("Exposing action server...")
-        loop.call_later(1 / 15.0, partial(expose_later, loop))
+        expose_timer = loop.call_later(1 / 15.0, partial(expose_later, loop))
     else:
         log.debug("Not exposing action server...")
 
@@ -444,6 +457,13 @@ async def _community_expose_lifespan(
     finally:
         active_error = sys.exc_info()[1]
         watcher_shutdown_error = None
+        if expose_timer is not None:
+            expose_timer.cancel()
+        if cancel_expose_startup is not None:
+            try:
+                await cancel_expose_startup()
+            except Exception:
+                log.exception("Error cancelling community expose startup.")
         if file_watcher is not None:
             # Stop reloads while the database and process pool are still live.
             file_watcher.stop()
@@ -1002,13 +1022,35 @@ def start_server(
 
         return (host, port)
 
+    expose_cancelled = False
+    expose_poll_handle: Optional[asyncio.TimerHandle] = None
+    expose_startup_task: Optional[asyncio.Task] = None
+
     def expose_later(loop):
+        nonlocal expose_poll_handle, expose_startup_task
+        if expose_cancelled:
+            return
         if not server.started:
-            loop.call_later(1 / 15.0, partial(expose_later, loop))
+            expose_poll_handle = loop.call_later(1 / 15.0, partial(expose_later, loop))
             return
 
         (_, port) = _get_currrent_host()
-        asyncio.create_task(_start_community_expose(port, settings))
+        expose_startup_task = asyncio.create_task(
+            _start_community_expose(port, settings)
+        )
+
+    async def _cancel_expose_startup() -> None:
+        nonlocal expose_cancelled, expose_poll_handle, expose_startup_task
+        expose_cancelled = True
+        if expose_poll_handle is not None:
+            expose_poll_handle.cancel()
+            expose_poll_handle = None
+        if expose_startup_task is not None and not expose_startup_task.done():
+            expose_startup_task.cancel()
+            try:
+                await expose_startup_task
+            except asyncio.CancelledError:
+                pass
 
     # Community expose task holder
     community_tunnel_manager = None
@@ -1066,6 +1108,7 @@ def start_server(
             file_watcher=file_watcher,
             expose_later=expose_later,
             get_tunnel_manager=lambda: community_tunnel_manager,
+            cancel_expose_startup=_cancel_expose_startup,
         ):
             yield
 
@@ -1144,7 +1187,15 @@ def start_server(
     ):
         kwargs = settings.to_uvicorn()
         config = uvicorn.Config(app=app, **kwargs, timeout_graceful_shutdown=5)
-        server = uvicorn.Server(config)
+
+        class _RuntimeServer(uvicorn.Server):
+            async def shutdown(self, sockets=None):
+                from ._runs_state_cache import get_global_runs_state
+
+                get_global_runs_state().stop_legacy_robots()
+                await super().shutdown(sockets=sockets)
+
+        server = _RuntimeServer(config)
         server._log_started_message = _on_started_message  # type: ignore[assignment]
 
         asyncio.run(server.serve())

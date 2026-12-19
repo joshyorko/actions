@@ -29,6 +29,25 @@ authority. `cancel_pending` is not terminal cancellation. Internal child Runs
 need host-side delegation and lineage; they must not manufacture MCP Task
 receipts or infer model publication.
 
+## Ordinary robot input failures
+
+For an unreleased input, leaving `with item:` normally, including via
+`continue`, calls `done()`. Writing an output with `status="FAIL"` does not
+release its parent. Re-raise a caught `BusinessException` or
+`ApplicationException` inside the block after writing a reporter output.
+The SDK records the failure and consumes those exceptions, allowing the loop
+to advance. Other exceptions mark the input failed and propagate. If the
+consumer must continue without raising, explicitly call `item.fail(...)`
+first. See `Input.__exit__` in `work-items/src/actions/work_items/_workitem.py`
+and the SQLite/FileAdapter regression in
+`robot-utils/tests/test_work_items.py`.
+
+The [Robot Utils package](../../robot-utils/) offers optional payload checks
+and explicit error translation. Even `translate_errors(Exception, ...)` passes
+`EmptyQueue` and `ClaimRejected` through unchanged. Handle those signals in
+the worker loop. Keep queue release, delivery, retries and
+recovery in Work Items. Adding the helper package does not enroll any queue.
+
 ## Current Boundary
 
 `actions-work-items` exposes `actions.work_items`, `actions.workitems`, and `actions_work_items`. Preserve import identity and the producer-consumer lifecycle: reserve input, create parent-linked output, then release done or failed.
@@ -83,6 +102,16 @@ Its review binding protects a sealed invoice result and the input, source,
 application and deployment revisions; it is not a generic decision receipt.
 A decision adapter must preserve these bindings and cannot treat model
 confidence as the `review` grant.
+
+Native OpenAI Decisions qualification can run locally through the real
+`OpenAIDecisionsProvider` and `DecisionService` while stubbing only
+`requests.Session`. Assert the exact `/v1/decisions` request, project header,
+request ID and usage mapping, then verify the stored `NEEDS_REVIEW` receipt and
+an explicit review decision. Provider refusal, malformed answer evidence and
+input/response/time budget failures are retained as sanitized failed decision
+records; these failures must not invoke another provider or enqueue Work Items.
+This proves local adapter and receipt behavior only; it does not qualify OpenAI
+project credit eligibility or a live hosted request.
 
 `InvoiceReviewService` makes a pending proposal over an already sealed invoice
 result. Merely opening the Canvas or offering a proposal creates no Work Item.
@@ -157,6 +186,13 @@ quiescence or protect path-based target writes from an adversarial same-user
 process. Other absolute references and external stores require separate
 qualification. Unit and SDK readback evidence does not establish installed
 whole-Runtime recovery.
+
+Run `test_offline_runtime_recovery.py` for a detached local backup with a
+completed SDK input, an attachment, a sealed Run output and a recorded
+Robot launch intent. Reopen the SDK at the relocated root. Confirm the
+attachment is readable and the completed item cannot be reserved again.
+Change each pinned database, the attachment and the sealed object in
+separate cases. Each rejected restore must leave the target absent.
 
 The datadir capture and offline authorization APIs rely on POSIX filesystem
 contracts. Capture requires explicit offline acknowledgement and `O_NOFOLLOW`;
@@ -443,9 +479,38 @@ private additive `FencedQueue` contract. Its immutable `WorkItemClaim` contains
 item, canonical owner UUID and monotonic epoch. These are trusted SDK identities,
 not a remote authentication protocol or a Run Attempt token. Claims and expiry
 use SQLite time under `BEGIN IMMEDIATE`; worker timestamps are audit fields only.
-Reclaiming an expired item increments its epoch, including after adapter restart.
+By default, reclaiming an expired item increments its epoch, including after
+adapter restart. Expiry itself does not change the stored state.
 Completion and parent-linked JSON output insertion share one transaction. A
 stale, expired, wrong-queue or terminal claim cannot finish, output or renew.
+
+For ordinary SQLite work with uncertain external effects, every consumer
+must select `reserve_fenced(..., reclaim_expired=False)` to leave expired
+claims alone while reserving pending work. This option is per call. A worker
+using the default can still take over an expired item. Retain the original
+claim and application evidence before performing the effect.
+
+After cancellation, reconcile the application outcome independently.
+When it remains unknown, a trusted controller may use
+`quarantine_expired_fenced(claim, evidence_sha256=...)`. The operation
+requires the exact expired queue, item, owner and epoch. Only the caller that
+retires it gets `True`. A `False` result requires rereading the current state.
+The item becomes locally `FAILED` with `EXPIRED_CLAIM_EFFECT_UNKNOWN`,
+no active lease, and no new output. The digest references retained evidence.
+It cannot establish whether the external effect happened. Do not replay
+the effect without destination reconciliation. Test takeover contention in
+`test_sqlite_fencing.py` and enrolled-queue rejection in `test_recovery.py`.
+These controls belong to ordinary SQLite queues. A Runtime cancellation
+receipt alone neither identifies the SDK claim nor authorizes its mutation.
+
+For an installed-wheel cancellation regression, run the
+`work-items/scripts/verify_ordinary_cancel.py` script with `--wheel` and an
+independently recorded `--sha256` from outside the checkout, using an
+environment already installed from that wheel. The driver checks wheel origin
+and loaded module bytes, terminates an isolated synthetic worker, waits for
+SQLite lease expiry, and checks the held claim and quarantine after reopening.
+This does not determine external effect outcomes or qualify a managed Runtime
+or service backend.
 
 An item entering fenced mode permanently rejects legacy ID-only release,
 output creation, payload/file mutation and deletion. Checks hold the same write
@@ -2126,6 +2191,17 @@ and Redis AOF. Read the per-suite JUnit results, wheel hash, and cleanup receipt
 A native DocumentDB dogfood run also needs engine-specific failover and restore
 evidence from the [owner-run acceptance procedure](../../work-items/docs/recovery.md#owner-run-native-acceptance).
 
+The installed recovery gate records its ordinary SQLite interruption control
+in `wheel.sqlite_cancellation`. Require a fresh store and real lease expiry.
+The terminal queue status records the abandoned local attempt only.
+
+The standalone Compose gate must reject native enrollment before creating
+recovery collections, then accept ordinary queue operations. The installed
+wheel gate sets `ACTIONS_RECOVERY_SERVICES=owned` and requires a writable
+replica set. There, verify ordinary recovery refusal both before and after
+the enrolled queue's first submission. Neither topology substitutes for the
+other in `test_mongodb_ordinary_recovery_enforces_topology_boundary`.
+
 On MongoDB the ordinary and recovery clients contend on an immutable metadata
 document in the queue collection. It has no item ID or queue state. Reads of
 ordinary Work Items filter it out, and item deletion retains the binding.
@@ -2145,3 +2221,87 @@ with the same wheel. Read its provisioning, restart, SDK topology refusal and cl
 fields independently of the direct service matrix. The shared crash tests cover worker
 exit, reservation replay, stale finalization and lost delivery acknowledgments on
 four backends. Native primary failover and AWS DocumentDB require separate evidence.
+
+### Ordinary DocumentDB orphan recovery
+
+Ordinary `DocumentDBAdapter.recover_orphaned_work_items()` returns the IDs whose
+expired reservations this call atomically moved to pending. Concurrent callers
+cannot both report the same transition; a fresh reservation remains in progress.
+Each call gathers its candidates before transitioning any, and each candidate is
+rechecked before its transition. Re-reservation is a new reservation, not proof
+that processing or external effects are safe to repeat. This legacy API is
+separate from enrolled native recovery and its fenced claims.
+
+The MongoDB service regression exercises no-op, mixed expiry, competing callers,
+re-reservation and refusal of enrolled queues on the repository-owned replica set.
+`test_docdb_recover_orphaned_reports_only_caller_owned_transitions` in
+`test_persistent_backend_compat.py` also covers the caller-owned return contract
+in the portable suite without replacing the MongoDB replica-set service gate.
+The installed-wheel gate records these cases separately in
+`ordinary-mongo-recovery.xml` and `ordinary-mongo-recovery.log`. Keep both
+callers behind the barrier until they have read the same expired set, then
+compare each result with that caller's successful conditional writes through
+the guarded collection. A barrier before the scan cannot ensure contention.
+
+Floci's DocumentDB lane
+uses a standalone MongoDB engine; neither that emulator nor the replica-set test
+establishes AWS DocumentDB compatibility or production failover behavior.
+
+Managed HTTP capability discovery requires a Workspace ID and a managed
+caller. Each operation rechecks advertised capabilities and permissions.
+Legacy Work Item navigation supplies neither authority. A denied managed
+operation must never fall back to legacy CRUD.
+
+### Host-bound read inspection
+
+`ManagedWorkItems` requires a host-supplied authenticated client, an explicit
+Workspace and a session identity that changes on a grant or principal
+change. Negotiate read permission and validate queue identity before
+display. Reauthorize each operation, clear data after denial, and never
+substitute legacy storage. The legacy page has no production session
+bridge. Exercise the HTTP grant and revocation fixture on both backends
+and check the React contract separately.
+
+Use `test_frontend_fixture_matches_real_granted_and_revoked_handler_contract`
+to compare the frontend fixture to backend responses. Assert each backend
+identity separately, then compare the granted projection, queue binding and
+revocation. Exercise a host session change in `ManagedSession.test.tsx` and
+check the prior selection disappears before the new session is authorized.
+
+For managed SQL expiry, construct a new process with the same database
+and current grants. In `test_expired_managed_claim_is_reclaimed_by_fresh_process`,
+verify a higher epoch and managed renewal by the new owner. Check that the
+old claim cannot renew or finish with outputs through the fenced SQL queue.
+Require the original review to survive without an extra Work Item, Run or Attempt.
+An unlaunched claim is distinct from a mid-effect cancellation. The latter
+requires reconciliation before retry.
+
+A host-injected reader may observe a claim in `items.get` without receiving
+`items.claim`. Verify the claim belongs to the selected queue and item and
+that its epoch and lease deadline are present together. Display recorded
+values without inferring live ownership from the browser clock. Parent,
+child, Run and review references identify records. They grant no permission
+to act on them. Use `test_managed_ui_fixture.py` with both SQL backends
+and the managed session and item component tests.
+
+For the host-bound reader, use the exact per-state counts and server time
+from `queues.list`. Queue and item pages can have independent continuation
+cursors. Never add up a bounded page as a queue total. Offer `runs.get` only
+when advertised and only for an ID on the selected item. Verify the Run
+and Deployment identities before showing bounded Attempt metadata. Clear
+the projection on denial or invalid data. The real linked-Run control is
+`test_native_work_item_run_projects_pinned_run_logs_and_artifacts`.
+An empty generic queue can return an empty counts map. Keep it navigable
+without fabricating individual counts. Child item IDs are item references
+and must never be submitted to `runs.get`.
+
+### `robot-utils` Work Items integration and lockfile coordination
+
+`actions-work-items` `0.6.1` exports `ClaimRejected` publicly on
+`actions.work_items` and `actions_work_items` (same class as `_fencing.ClaimRejected`).
+`actions-robot-utils` (`0.1.0`) targets `actions-work-items>=0.6.0,<0.7.0` and
+resolves `ClaimRejected` via `getattr(actions.work_items, "ClaimRejected", ...)`
+so the optional `[work-items]` extra stays compatible with both published `0.6.0`
+and `0.6.1+`. `robot-utils/poetry.lock` stays pinned to published PyPI `0.6.0`
+while candidate `0.6.1` wheels are verified through
+`robot-utils/scripts/verify_clean_wheel.py --work-items-wheel <wheel>`.

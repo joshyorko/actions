@@ -7,6 +7,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,66 @@ def _harness():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("name", ["actions-core", "actions-http-helper"])
+def test_candidate_wheel_tracks_the_project_version_and_identity(tmp_path, name):
+    harness = _harness()
+    package = tmp_path / "project"
+    package.mkdir()
+    wheelhouse = tmp_path / "dist"
+    wheelhouse.mkdir()
+    manifest = package / "pyproject.toml"
+    manifest.write_text(f'[tool.poetry]\nname="{name}"\nversion="2.1.3a2"\n')
+    stem = name.replace("-", "_") + "-2.1.3a2"
+    wheel = wheelhouse / f"{stem}-py3-none-any.whl"
+
+    def build(version):
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr(
+                f"{stem}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            )
+
+    with pytest.raises(RuntimeError, match="candidate wheel"):
+        harness.candidate_wheel(package, wheelhouse, name)
+    build("2.1.3")
+    with pytest.raises(RuntimeError, match="metadata"):
+        harness.candidate_wheel(package, wheelhouse, name)
+    build("2.1.3a2")
+    assert harness.candidate_wheel(package, wheelhouse, name) == (wheel, "2.1.3a2")
+    (wheelhouse / f"{stem}-py2-none-any.whl").write_bytes(wheel.read_bytes())
+    with pytest.raises(RuntimeError, match="candidate wheel"):
+        harness.candidate_wheel(package, wheelhouse, name)
+
+
+def test_artifact_probe_and_runtime_share_only_the_owned_cache(tmp_path, monkeypatch):
+    from actions.server._rcc_runtime_adapter import bind_actions_rcc_home
+    from actions.server._settings import get_actions_home
+
+    harness = _harness()
+    environment = harness.child_environment(
+        {"PATH": os.environ["PATH"], "ACTIONS_HOME": str(tmp_path / "ambient")},
+        task_root=tmp_path / "private",
+        extra={
+            "ACTIONS_REAL_RCC_ARTIFACT_TEST": "1",
+            "ROBOCORP_HOME": str(tmp_path / "owned"),
+        },
+    )
+    for name in ("HOME", "ACTIONS_HOME"):
+        if name in environment:
+            monkeypatch.setenv(name, environment[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+    dispatched = {}
+    get_actions_home.cache_clear()
+    try:
+        bind_actions_rcc_home(dispatched)
+    finally:
+        get_actions_home.cache_clear()
+    assert environment["ROBOCORP_HOME"] == str(tmp_path / "owned")
+    assert dispatched["ROBOCORP_HOME"] == environment["ROBOCORP_HOME"]
+    assert not (tmp_path / "ambient").exists()
 
 
 def test_dakota_acceptance_harness_describes_candidate_wheel_proof():
@@ -392,6 +453,52 @@ def test_wrapper_exit_accepts_only_completed_numeric_zero():
         _harness().classify_wrapper_exit({"status": "completed", "exitCode": 0})
         == "PASS"
     )
+
+
+def test_direct_probes_preserve_runtime_materialization_identity(tmp_path):
+    harness = _harness()
+    runtime = harness.child_environment(
+        {"PATH": os.environ["PATH"]},
+        task_root=tmp_path / "runtime",
+        extra={
+            "ACTIONS_REAL_RCC_ARTIFACT_TEST": "1",
+            "ROBOCORP_HOME": str(tmp_path / "private-store"),
+            "ACTIONS_RUNTIME_RCC_PROVIDER": "http://127.0.0.1:12345",
+        },
+    )
+    probes = harness.lifecycle_environment(runtime)
+    for name in ("HOME", "ROBOCORP_HOME", "ACTIONS_HOME"):
+        assert probes[name] == runtime[name]
+    assert "ACTIONS_RUNTIME_RCC_PROVIDER" not in probes
+    assert "ACTIONS_RUNTIME_RCC_PROVIDER" in runtime
+    with pytest.raises(ValueError, match="cache"):
+        harness.lifecycle_environment(
+            dict(runtime, ACTIONS_HOME=str(tmp_path / "other"))
+        )
+
+
+def test_outage_probe_targets_each_trust_layer_without_serving_content():
+    harness = _harness()
+    probe = harness.UnavailableProviderProbe("127.0.0.1", 0)
+    digest = "sha256:" + "1" * 64
+    metadata = f"/{digest}/metadata.json"
+    provenance = f"/{digest}/provenance.json"
+
+    def status(path):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(probe.url + path, timeout=3)
+        return error.value.code
+
+    try:
+        assert status(metadata) == 503
+        with probe.metadata_absent(digest):
+            assert status(metadata) == 404
+            assert status(metadata.replace("1111", "2222")) == 503
+            assert status(provenance) == 503
+        assert status(metadata) == 503
+        assert [r["status"] for r in probe.requests] == [503, 404, 503, 503, 503]
+    finally:
+        probe.close()
 
 
 def test_unavailable_provider_probe_counts_and_rejects_attempted_requests():

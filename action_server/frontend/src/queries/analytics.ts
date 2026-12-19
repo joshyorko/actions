@@ -1,11 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
 import { baseUrl } from '@/shared/api-client';
+import { RuntimeApiError } from '@/shared/runtime-api';
 
 export interface AnalyticsSummary {
   total_runs: number;
   success_rate: number;
   avg_duration_ms: number;
   runs_today: number;
+  completed_runs: number;
+  duration_samples: number;
+  status_counts?: {
+    not_run: number;
+    running: number;
+    passed: number;
+    failed: number;
+    cancelled: number;
+    other: number;
+  };
 }
 
 export interface RunsByDay {
@@ -13,6 +24,10 @@ export interface RunsByDay {
   total: number;
   passed: number;
   failed: number;
+  not_run: number;
+  running: number;
+  cancelled: number;
+  other: number;
 }
 
 export interface RunsByAction {
@@ -22,13 +37,14 @@ export interface RunsByAction {
   passed: number;
   failed: number;
   avg_duration_ms: number;
+  duration_samples: number;
 }
 
 // Fetch analytics data from the specified endpoint
-async function fetchAnalytics<T>(endpoint: string): Promise<T> {
-  const response = await fetch(`${baseUrl}/api/analytics/${endpoint}`);
+async function fetchAnalytics<T>(endpoint: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(`${baseUrl}/api/analytics/${endpoint}`, { signal });
   if (!response.ok) {
-    throw new Error(`Failed to fetch ${endpoint}: ${response.statusText}`);
+    throw new RuntimeApiError(response.status, 'Analytics data unavailable.');
   }
   return response.json() as Promise<T>;
 }
@@ -42,7 +58,7 @@ const ANALYTICS_CONFIG = {
 export function useAnalyticsSummary() {
   return useQuery({
     queryKey: ['analytics', 'summary'],
-    queryFn: () => fetchAnalytics<AnalyticsSummary>('summary'),
+    queryFn: ({ signal }) => fetchAnalytics<AnalyticsSummary>('summary', signal),
     ...ANALYTICS_CONFIG,
   });
 }
@@ -50,7 +66,7 @@ export function useAnalyticsSummary() {
 export function useRunsByDay(days: number = 30) {
   return useQuery({
     queryKey: ['analytics', 'runs-by-day', days],
-    queryFn: () => fetchAnalytics<RunsByDay[]>(`runs-by-day?days=${days}`),
+    queryFn: ({ signal }) => fetchAnalytics<RunsByDay[]>(`runs-by-day?days=${days}`, signal),
     ...ANALYTICS_CONFIG,
   });
 }
@@ -58,7 +74,7 @@ export function useRunsByDay(days: number = 30) {
 export function useRunsByAction() {
   return useQuery({
     queryKey: ['analytics', 'runs-by-action'],
-    queryFn: () => fetchAnalytics<RunsByAction[]>('runs-by-action'),
+    queryFn: ({ signal }) => fetchAnalytics<RunsByAction[]>('runs-by-action', signal),
     ...ANALYTICS_CONFIG,
   });
 }

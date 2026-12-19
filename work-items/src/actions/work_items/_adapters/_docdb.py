@@ -1047,21 +1047,31 @@ class DocumentDBAdapter(BaseAdapter):
 
         try:
             coll = self._collection()
-            result = coll.update_many(
-                {
-                    "state": ProcessingState.RESERVED.value,
-                    "timestamps.reserved_at": {"$lt": cutoff_time},
-                },
-                {
-                    "$set": {"state": ProcessingState.PENDING.value},
-                    "$unset": {"timestamps.reserved_at": ""},
-                },
-            )
+            self._bind_legacy_queue(self.queue_name)
+            expired = {
+                "state": ProcessingState.RESERVED.value,
+                "timestamps.reserved_at": {"$lt": cutoff_time},
+            }
+            # Bound this call to its initial candidates, even if workers reserve
+            # recovered items again while this call is still in progress.
+            candidates = list(coll.find(expired, {"item_id": 1}))
+            recovered = []
+            for candidate in candidates:
+                doc = coll.find_one_and_update(
+                    {**expired, "_id": candidate["_id"]},
+                    {
+                        "$set": {"state": ProcessingState.PENDING.value},
+                        "$unset": {"timestamps.reserved_at": ""},
+                    },
+                    projection={"item_id": 1},
+                )
+                if doc is not None:
+                    recovered.append(doc["item_id"])
 
-            if result.modified_count > 0:
-                LOGGER.warning("Recovered %d orphaned work items", result.modified_count)
+            if recovered:
+                LOGGER.warning("Recovered %d orphaned work items", len(recovered))
 
-            return []  # DocumentDB doesn't easily return affected IDs
+            return recovered
 
         except ConnectionFailure as e:
             LOGGER.error("MongoDB connection error: %s", e)

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
-import { useRuntimeRun } from "@/queries/runtime";
+import { useRunMetadata } from "@/queries/runMetadata";
 
 import { Button } from "@/core/components/ui/Button";
 import { ErrorBanner } from "@/core/components/ui/ErrorBanner";
@@ -13,7 +14,34 @@ import {
   TableRow,
 } from "@/core/components/ui/Table";
 import { baseUrl, fetchRunArtifactsList } from "@/shared/api-client";
-import { ArtifactInfo, AsyncLoaded } from "@/shared/types";
+import { getRuntimeConsole, RuntimeApiError } from "@/shared/runtime-api";
+import { ArtifactInfo, AsyncLoaded, RunStatus } from "@/shared/types";
+
+const formatArtifactListError = (errorMessage: string): string => {
+  if (/^(401|403)\b/.test(errorMessage)) {
+    return "Access to artifacts is not authorized.";
+  }
+  if (/^404\b/.test(errorMessage)) {
+    return "Artifacts are not available for this Run.";
+  }
+  return "Artifacts are temporarily unavailable. Check the Runtime connection and retry.";
+};
+
+const formatRunMetadataError = (error: unknown, runId: string): string => {
+  if (error instanceof RuntimeApiError) {
+    if (error.status === 401 || error.status === 403) {
+      return "Access denied for this Run.";
+    }
+    if (error.status === 404) {
+      return "Run not found or no longer available.";
+    }
+    return "Run details are temporarily unavailable. Check the Runtime connection and retry.";
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return `Run ${runId} could not be found.`;
+};
 
 const formatBytes = (size: number) => {
   if (!size) {
@@ -29,9 +57,14 @@ const formatBytes = (size: number) => {
 };
 
 export const ArtifactsPage = () => {
-  const navigate = useNavigate();
   const { runId } = useParams<{ runId: string }>();
-  const runQuery = useRuntimeRun(runId ?? "");
+  return <RunArtifacts key={runId} runId={runId} />;
+};
+
+const RunArtifacts = ({ runId }: { runId: string | undefined }) => {
+  const navigate = useNavigate();
+  const runQuery = useRunMetadata(runId ?? "");
+  const [previewRunId, setPreviewRunId] = useState<string | null>(null);
   const [artifactState, setArtifactState] = useState<
     AsyncLoaded<ArtifactInfo[]>
   >({
@@ -39,14 +72,36 @@ export const ArtifactsPage = () => {
     data: undefined,
   });
 
+  const consoleAvailable = Boolean(
+    artifactState.data?.some((item) => item.name === "__action_server_output.txt"),
+  );
+  const previewOpen = Boolean(runId && previewRunId === runId && consoleAvailable);
+
+  const preview = useQuery({
+    queryKey: ["run-console", runId],
+    queryFn: ({ signal }) => getRuntimeConsole(runId!, signal),
+    enabled: previewOpen,
+    staleTime: 0,
+  });
+
   const run = runQuery.data;
+  const requestGeneration = useRef(0);
+  const refreshArtifacts = useCallback(() => {
+    if (!runId) return;
+    const generation = ++requestGeneration.current;
+    void fetchRunArtifactsList(encodeURIComponent(runId), (value) => {
+      if (requestGeneration.current === generation) setArtifactState(value);
+    });
+  }, [runId]);
 
   useEffect(() => {
-    if (!runId) {
-      return;
-    }
-    fetchRunArtifactsList(runId, setArtifactState);
-  }, [runId]);
+    if (!artifactState.isPending && !consoleAvailable) setPreviewRunId(null);
+  }, [artifactState.isPending, consoleAvailable]);
+
+  useEffect(() => {
+    refreshArtifacts();
+    return () => { requestGeneration.current += 1; };
+  }, [refreshArtifacts]);
 
   if (!runId) {
     return (
@@ -68,8 +123,7 @@ export const ArtifactsPage = () => {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="max-w-md rounded-md border border-destructive/20 bg-destructive/5 p-6 text-center text-sm text-destructive">
-          Run <span className="font-mono font-semibold">{runId}</span> could not
-          be found.
+          {formatRunMetadataError(runQuery.error, runId)}
           <div className="mt-4">
             <Button variant="secondary" onClick={() => navigate("/runs")}>
               Back to run history
@@ -102,7 +156,42 @@ export const ArtifactsPage = () => {
           </span>
           <span className="mx-2 text-muted-foreground/50">•</span>
           {new Date(run.start_time).toLocaleString()}
+          <span className="mx-2">•</span>
+          {run.status === RunStatus.RUNNING || run.status === RunStatus.NOT_RUN
+            ? "Provisional snapshot: artifacts may still change"
+            : [
+                  RunStatus.PASSED,
+                  RunStatus.FAILED,
+                  RunStatus.CANCELLED,
+                ].includes(run.status)
+              ? "Run ended: artifact snapshot"
+              : "Artifact snapshot; Run status unknown"}
+          {artifactState.data && (
+            <span> • {artifactState.data.length} artifacts</span>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              refreshArtifacts();
+              void runQuery.refetch();
+            }}
+          >
+            Refresh
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => navigate(`/logs/${encodeURIComponent(runId)}`)}
+          >
+            Inspect run
+          </Button>
         </div>
+        {runQuery.error && (
+          <div className="p-4" role="alert">
+            Run status could not be refreshed. The displayed status may be out of date.
+          </div>
+        )}
         <div className="p-6">
           {artifactState.isPending ? (
             <div className="text-sm text-muted-foreground">
@@ -111,12 +200,12 @@ export const ArtifactsPage = () => {
           ) : artifactState.errorMessage ? (
             <div className="mb-4">
               <ErrorBanner
-                message={`Unable to load artifacts: ${artifactState.errorMessage}`}
+                message={formatArtifactListError(artifactState.errorMessage)}
               />
             </div>
           ) : !artifactState.data || artifactState.data.length === 0 ? (
             <div className="rounded-md border border-dashed border-border bg-muted/50 p-12 text-center text-sm text-muted-foreground">
-              This run did not produce artifacts.
+              No artifacts are available in this snapshot.
             </div>
           ) : (
             <div className="rounded-md border border-border">
@@ -141,11 +230,26 @@ export const ArtifactsPage = () => {
                         {formatBytes(artifact.size_in_bytes)}
                       </TableCell>
                       <TableCell className="text-right">
+                        {artifact.name === "__action_server_output.txt" && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-expanded={previewOpen}
+                            aria-controls="console-preview"
+                            onClick={() =>
+                              setPreviewRunId(previewOpen ? null : runId)
+                            }
+                          >
+                            {previewOpen
+                              ? "Close console preview"
+                              : "Preview console"}
+                          </Button>
+                        )}
                         <Button asChild size="sm" variant="ghost">
                           <a
-                            href={`${baseUrl}/api/runs/${runId}/artifacts/${encodeURIComponent(artifact.name)}`}
-                            target="_blank"
-                            rel="noreferrer"
+                            href={`${baseUrl}/api/runs/${encodeURIComponent(runId)}/artifacts/binary-content?artifact_name=${encodeURIComponent(artifact.name)}`}
+                            download={artifact.name.split("/").pop()}
+                            aria-label={`Download ${artifact.name}`}
                           >
                             Download
                           </a>
@@ -155,6 +259,35 @@ export const ArtifactsPage = () => {
                   ))}
                 </TableBody>
               </Table>
+              {previewOpen && (
+                <section id="console-preview" aria-label="Console preview" className="space-y-2 p-4">
+                  <h2 className="font-semibold">Console preview snapshot</h2>
+                  <Button variant="ghost" size="sm" onClick={() => void preview.refetch()}>
+                    Refresh console preview
+                  </Button>
+                  {preview.isFetching ? (
+                    <p>Loading console preview…</p>
+                  ) : preview.error ? (
+                    <div>
+                      <ErrorBanner message={`Console preview unavailable: ${preview.error.message}`} />
+                      <Button variant="ghost" size="sm" onClick={() => void preview.refetch()}>
+                        Retry console preview
+                      </Button>
+                    </div>
+                  ) : preview.data ? (
+                    <>
+                      {preview.data.truncated && (
+                        <p>
+                          Showing the last 256 KiB; earlier output is omitted.
+                        </p>
+                      )}
+                      <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words">
+                        {preview.data.text || "Console output is empty."}
+                      </pre>
+                    </>
+                  ) : null}
+                </section>
+              )}
             </div>
           )}
         </div>

@@ -31,7 +31,7 @@ def redis_adapter(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def mongo_adapter(monkeypatch):
+def mongo_adapter(tmp_path, monkeypatch):
     import pymongo
 
     from actions.work_items import DocumentDBAdapter
@@ -45,6 +45,7 @@ def mongo_adapter(monkeypatch):
     monkeypatch.setenv("RC_WORKITEM_QUEUE_NAME", "service_jobs")
     monkeypatch.setenv("RC_WORKITEM_OUTPUT_QUEUE_NAME", "service_results")
     monkeypatch.setenv("RC_WORKITEM_ORPHAN_TIMEOUT_MINUTES", "0")
+    monkeypatch.setenv("RC_WORKITEM_FILES_DIR", str(tmp_path / "mongo-files"))
     adapter = DocumentDBAdapter()
     yield adapter
     client.drop_database(database)
@@ -73,7 +74,8 @@ def _exercise_atomic_fifo_recovery(adapter):
     # Put the cutoff strictly after both reservations. MongoDB stores datetimes at
     # millisecond precision, so a zero-minute cutoff can equal the newest timestamp.
     adapter.orphan_timeout_minutes = -1
-    adapter.recover_orphaned_work_items()
+    recovered = adapter.recover_orphaned_work_items()
+    assert sorted(recovered) == sorted([first, second])
     assert adapter.get_item(first)["state"] == State.PENDING.value
     assert adapter.get_item(second)["state"] == State.PENDING.value
 
@@ -145,6 +147,91 @@ def test_mongodb_service_atomic_fifo_recovery_attachments_routing_cleanup(mongo_
         )
         == 0
     )
+
+
+def test_mongodb_ordinary_recovery_reports_only_own_transitions(mongo_adapter, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from threading import Barrier, local
+
+    adapter = mongo_adapter
+    adapter.orphan_timeout_minutes = 30
+    assert adapter.recover_orphaned_work_items() == []
+    expired = [adapter.seed_input({"expired": i}) for i in range(12)]
+    fresh = adapter.seed_input({"fresh": True})
+    assert {adapter.reserve_input() for _ in range(len(expired) + 1)} == {*expired, fresh}
+    collection = adapter._db[f"{adapter.queue_name}_work_items"]
+    collection.update_many(
+        {"item_id": {"$in": expired}},
+        {"$set": {"timestamps.reserved_at": datetime.now(timezone.utc) - timedelta(hours=1)}},
+    )
+    barrier = Barrier(2)
+    caller = local()
+    open_collection = adapter._collection
+
+    class ObservedCollection:
+        def __init__(self, *args, **kwargs):
+            self.guarded = open_collection(*args, **kwargs)
+
+        def find(self, *args, **kwargs):
+            # Synchronize only the candidate scan. The authority marker and
+            # every conditional update are handled by the real MongoDB server.
+            candidates = list(self.guarded.find(*args, **kwargs))
+            assert sorted(doc["item_id"] for doc in candidates) == sorted(expired)
+            barrier.wait(timeout=10)
+            return iter(candidates)
+
+        def find_one_and_update(self, *args, **kwargs):
+            doc = self.guarded.find_one_and_update(*args, **kwargs)
+            if doc is not None:
+                caller.transitions.append(doc["item_id"])
+            return doc
+
+    def recover():
+        caller.transitions = []
+        result = adapter.recover_orphaned_work_items()
+        assert sorted(result) == sorted(caller.transitions)
+        return result
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(adapter, "_collection", ObservedCollection)
+        calls = [pool.submit(recover) for _ in range(2)]
+        results = [call.result(timeout=30) for call in calls]
+    assert not (set(results[0]) & set(results[1]))
+    assert sorted(results[0] + results[1]) == sorted(expired)
+    assert adapter.get_item(fresh)["state"] == State.IN_PROGRESS.value
+    assert adapter.recover_orphaned_work_items() == []
+    reclaimed = [adapter.reserve_input() for _ in expired]
+    assert sorted(reclaimed) == sorted(expired)
+    assert adapter.recover_orphaned_work_items() == []
+
+
+def test_mongodb_ordinary_recovery_enforces_topology_boundary(mongo_adapter):
+    from actions.work_items._fencing import ClaimRejected
+    from actions.work_items.recovery import open_recovery_queue
+
+    hello = mongo_adapter._client.admin.command("hello")
+    if not hello.get("setName"):
+        # The normal Compose gate runs standalone. It must refuse native
+        # enrollment without changing the ordinary queue's authority.
+        assert os.environ.get("ACTIONS_RECOVERY_SERVICES") != "owned", (
+            "The installed recovery gate requires its writable replica set"
+        )
+        before = set(mongo_adapter._db.list_collection_names())
+        with pytest.raises(NotImplementedError, match="writable replica-set primary"):
+            open_recovery_queue(mongo_adapter)
+        assert set(mongo_adapter._db.list_collection_names()) == before
+        assert mongo_adapter.recover_orphaned_work_items() == []
+        item = mongo_adapter.seed_input({"ordinary": True})
+        assert mongo_adapter.reserve_input() == item
+        mongo_adapter.release_input(item, State.DONE)
+        return
+
+    queue = open_recovery_queue(mongo_adapter)
+    with pytest.raises(ClaimRejected, match="legacy queue access"):
+        mongo_adapter.recover_orphaned_work_items()
+    queue.submit("synthetic-operation", {})
+    with pytest.raises(ClaimRejected, match="legacy queue access"):
+        mongo_adapter.recover_orphaned_work_items()
 
 
 def test_redis_legacy_writer_and_enrollment_choose_one_authority(redis_adapter):

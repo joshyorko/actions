@@ -80,15 +80,22 @@ def test_develop_mode_substitutes_neutral_internal_helper(tmp_path: Path):
     assert 'actions-http-helper = "^1.0.0"' in (consumer / "pyproject.toml").read_text()
 
 
-def test_make_release_rejects_master_before_any_other_release_operation(tmp_path):
-    task = build_common_tasks(tmp_path, "actions", tag_prefix="actions-core")[
+@pytest.fixture
+def release_task(tmp_path, monkeypatch):
+    # Invoke changes the process cwd even if the release command is mocked.
+    # Restore it before pytest can discard a passing test's directory.
+    monkeypatch.chdir(tmp_path)
+    return build_common_tasks(tmp_path, "actions", tag_prefix="actions-core")[
         "make_release"
     ]
+
+
+def test_make_release_rejects_master_before_any_other_release_operation(release_task):
     context = Context()
     context.run = Mock(return_value=SimpleNamespace(stdout="master\n"))
 
     with pytest.raises(SystemExit) as error:
-        task(context)
+        release_task(context)
 
     assert error.value.code == 1
     assert [call.args[0] for call in context.run.call_args_list] == [
@@ -97,11 +104,8 @@ def test_make_release_rejects_master_before_any_other_release_operation(tmp_path
 
 
 def test_make_release_rejects_noncanonical_community_repository_before_tagging(
-    tmp_path,
+    release_task,
 ):
-    task = build_common_tasks(tmp_path, "actions", tag_prefix="actions-core")[
-        "make_release"
-    ]
     context = Context()
     context.run = Mock(
         side_effect=[
@@ -111,7 +115,7 @@ def test_make_release_rejects_noncanonical_community_repository_before_tagging(
     )
 
     with pytest.raises(SystemExit) as error:
-        task(context)
+        release_task(context)
 
     assert error.value.code == 1
     assert [call.args[0] for call in context.run.call_args_list] == [
@@ -144,11 +148,8 @@ def test_get_tag_fails_when_release_tags_exist_but_none_is_reachable(monkeypatch
 
 
 def test_make_release_rejects_invalid_module_version_before_creating_tag(
-    tmp_path, monkeypatch
+    release_task, monkeypatch
 ):
-    task = build_common_tasks(tmp_path, "actions", tag_prefix="actions-core")[
-        "make_release"
-    ]
     commands = iter(
         [
             SimpleNamespace(stdout="community\n"),
@@ -165,7 +166,7 @@ def test_make_release_rejects_invalid_module_version_before_creating_tag(
     )
 
     with pytest.raises(SystemExit) as error:
-        task(context)
+        release_task(context)
 
     assert error.value.code == 1
     assert not any(
@@ -174,10 +175,7 @@ def test_make_release_rejects_invalid_module_version_before_creating_tag(
     )
 
 
-def test_make_release_rejects_already_existing_current_tag(tmp_path, monkeypatch):
-    task = build_common_tasks(tmp_path, "actions", tag_prefix="actions-core")[
-        "make_release"
-    ]
+def test_make_release_rejects_already_existing_current_tag(release_task, monkeypatch):
     responses = iter(
         [
             SimpleNamespace(stdout="community\n"),
@@ -195,7 +193,7 @@ def test_make_release_rejects_already_existing_current_tag(tmp_path, monkeypatch
     )
 
     with pytest.raises(SystemExit) as error:
-        task(context)
+        release_task(context)
 
     assert error.value.code == 1
     commands = [call.args[0] for call in context.run.call_args_list]
@@ -204,10 +202,7 @@ def test_make_release_rejects_already_existing_current_tag(tmp_path, monkeypatch
     assert not any(command.startswith("git push") for command in commands)
 
 
-def test_make_release_tags_only_a_valid_community_commit(tmp_path, monkeypatch):
-    task = build_common_tasks(tmp_path, "actions", tag_prefix="actions-core")[
-        "make_release"
-    ]
+def test_make_release_tags_only_a_valid_community_commit(release_task, monkeypatch):
     commands = []
 
     def run(command, **kwargs):
@@ -231,7 +226,7 @@ def test_make_release_tags_only_a_valid_community_commit(tmp_path, monkeypatch):
         "devutils.invoke_utils.get_tag", lambda prefix: "actions-core-1.0.1"
     )
 
-    task(context)
+    release_task(context)
 
     assert commands[:4] == [
         "git rev-parse --abbrev-ref HEAD",
@@ -247,11 +242,8 @@ def test_make_release_tags_only_a_valid_community_commit(tmp_path, monkeypatch):
 
 
 def test_make_release_does_not_tag_commit_outside_community_ancestry(
-    tmp_path, monkeypatch
+    release_task, monkeypatch
 ):
-    task = build_common_tasks(tmp_path, "actions", tag_prefix="actions-core")[
-        "make_release"
-    ]
     commands = []
 
     def run(command, **kwargs):
@@ -268,7 +260,7 @@ def test_make_release_does_not_tag_commit_outside_community_ancestry(
     context.run = Mock(side_effect=run)
 
     with pytest.raises(SystemExit) as error:
-        task(context)
+        release_task(context)
 
     assert error.value.code == 1
     assert not any(

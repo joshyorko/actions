@@ -138,6 +138,25 @@ const runs = [
   },
 ];
 const knownRunIds = new Set(runs.map((run) => run.id));
+const fixtureToday = "2026-01-06";
+const statuses = ["not_run", "running", "passed", "failed", "cancelled"];
+function packageName(run) {
+  return actions.find(pkg => pkg.actions.some(action => action.id === run.action_id))?.name;
+}
+function metrics(rows) {
+  const passed = rows.filter(run => run.status === 2).length;
+  const failed = rows.filter(run => run.status === 3).length;
+  const durations = rows.filter(run => [2, 3].includes(run.status) && run.run_time !== null);
+  return {
+    total: rows.length,
+    passed,
+    failed,
+    duration_samples: durations.length,
+    avg_duration_ms: durations.length
+      ? Math.round(1000 * durations.reduce((sum, run) => sum + run.run_time, 0) / durations.length)
+      : 0,
+  };
+}
 const runSummaries = runs.map(
   ({
     id,
@@ -193,7 +212,28 @@ const contentLengthValues = (req) =>
       values.push(req.rawHeaders[index + 1]);
     return values;
   }, []);
-const admitEmptyRequestBody = (req) => {
+const catalogEntry = {
+  name: "sum",
+  action: actions[0].actions[0].name,
+  package: actions[0].name,
+  catalog_callable: false,
+  input_schema_available: true,
+  output_schema_available: true,
+};
+const revision = "fixture-catalog-v1";
+const catalogRequests = new Map([
+  ["/api/catalog/v1/search", {
+    body: { query: catalogEntry.action, package: catalogEntry.package, limit: 50 },
+    response: { revision, stale: false, catalog_truncated: false, next_page_token: null, results: [catalogEntry] },
+  }],
+  ["/api/catalog/v1/describe", {
+    body: { names: [catalogEntry.name], revision },
+    response: { revision, stale: false, missing: [], results: [{
+      ...catalogEntry, input_schema: JSON.parse(schema), output_schema: JSON.parse(schema), schema_truncated: false,
+    }] },
+  }],
+]);
+const admitRequestBody = (req, catalog) => {
   const lengths = contentLengthValues(req);
   if (lengths.length > 1 && new Set(lengths).size > 1)
     return Promise.resolve(
@@ -217,6 +257,7 @@ const admitEmptyRequestBody = (req) => {
       ),
     );
   return new Promise((resolve) => {
+    const expectedBody = catalog && Buffer.from(JSON.stringify(catalog.body));
     let received = 0;
     let settled = false;
     const finish = (result) => {
@@ -229,6 +270,7 @@ const admitEmptyRequestBody = (req) => {
       resolve(result);
     };
     const onData = (chunk) => {
+      const offset = received;
       received += chunk.length;
       if (received > MAX_REQUEST_BODY_BYTES)
         finish(
@@ -237,6 +279,8 @@ const admitEmptyRequestBody = (req) => {
             `Request body exceeds ${MAX_REQUEST_BODY_BYTES / 1024} KiB`,
           ),
         );
+      else if (expectedBody && !expectedBody.subarray(offset, received).equals(chunk))
+        finish(bodyAdmissionError(400, "Unexpected catalog request"));
     };
     const onEnd = () =>
       finish(
@@ -245,11 +289,11 @@ const admitEmptyRequestBody = (req) => {
               400,
               "Content-Length does not match request body",
             )
-          : received === 0
+          : received === (expectedBody?.length ?? 0)
             ? null
             : bodyAdmissionError(
                 400,
-                "Only an empty request body is supported",
+                catalog ? "Incomplete catalog request" : "Only an empty request body is supported",
               ),
       );
     const onAborted = () =>
@@ -286,37 +330,39 @@ const dispatchRequest = (req, res) => {
       version: "fixture-v1",
       mtime_uuid: "fixture-v1",
     });
-  if (
-    req.method === "GET" &&
-    url.pathname === "/api/runs/summary" &&
-    [...url.searchParams.keys()].every(
-      (key) => key === "limit" || key === "offset" || key === "run_type",
-    ) &&
-    url.searchParams.getAll("limit").length === 1 &&
-    Number(url.searchParams.get("limit")) >= 1 &&
-    Number(url.searchParams.get("limit")) <= 200 &&
-    url.searchParams.getAll("offset").length <= 1 &&
-    Number(url.searchParams.get("offset") ?? "0") >= 0 &&
-    url.searchParams.getAll("run_type").length <= 1 &&
-    state === "loading"
-  )
-    return delayed(req, res, runSummaries);
-  if (
-    req.method === "GET" &&
-    url.pathname === "/api/runs/summary" &&
-    [...url.searchParams.keys()].every(
-      (key) => key === "limit" || key === "offset" || key === "run_type",
-    ) &&
-    url.searchParams.getAll("limit").length === 1 &&
-    Number(url.searchParams.get("limit")) >= 1 &&
-    Number(url.searchParams.get("limit")) <= 200 &&
-    url.searchParams.getAll("offset").length <= 1 &&
-    Number(url.searchParams.get("offset") ?? "0") >= 0 &&
-    url.searchParams.getAll("run_type").length <= 1
-  )
+  if (req.method === "GET" && url.pathname === "/api/runs/summary") {
+    const params = url.searchParams;
+    const limit = Number(params.get("limit"));
+    const offset = Number(params.get("offset") ?? "0");
+    const type = params.get("run_type");
+    const status = params.get("status");
+    const day = params.get("day");
+    const action = params.get("action");
+    const pkg = params.get("package");
+    const search = params.get("search")?.toLowerCase();
+    if (
+      [...params.keys()].some(key =>
+        !["limit", "offset", "run_type", "status", "day", "action", "package", "search"].includes(key) ||
+        params.getAll(key).length !== 1
+      ) ||
+      !Number.isInteger(limit) || limit < 1 || limit > 200 ||
+      !Number.isInteger(offset) || offset < 0 ||
+      (day !== null && !/^\d{4}-\d{2}-\d{2}$/.test(day)) ||
+      (status !== null && !statuses.includes(status))
+    ) return reject(res, 404, "Unsupported summary filter");
+    const page = runSummaries.filter(run =>
+      (!type || run.run_type === type) &&
+      (!day || run.start_time.slice(0, 10) === day) &&
+      (!action || run.action_name === action) &&
+      (!pkg || packageName(run) === pkg) &&
+      (!search || [run.id, run.action_name, run.robot_task_name].some(value => value?.toLowerCase().includes(search))) &&
+      (status === null || run.status === statuses.indexOf(status))
+    ).slice(offset, offset + limit);
+    if (state === "loading") return delayed(req, res, page);
     return state === "error"
       ? send(res, 500, { detail: "Fixture API error: runs unavailable." })
-      : send(res, 200, state === "empty" ? [] : runSummaries);
+      : send(res, 200, state === "empty" ? [] : page);
+  }
   if (
     req.method === "GET" &&
     url.pathname === "/api/actionPackages" &&
@@ -360,6 +406,27 @@ const dispatchRequest = (req, res) => {
     );
   if (
     req.method === "GET" &&
+    runId &&
+    knownRunIds.has(runId) &&
+    url.pathname === `/api/runs/${runId}/fields` &&
+    url.searchParams.toString() ===
+      "fields=id&fields=numbered_id&fields=status&fields=start_time"
+  ) {
+    const { id, numbered_id, status, start_time } = runs.find((run) => run.id === runId);
+    return send(res, 200, { id, numbered_id, status, start_time });
+  }
+  if (
+    req.method === "GET" &&
+    runId &&
+    url.pathname === `/api/runs/${runId}/console` &&
+    !url.search
+  )
+    return send(res, 200, {
+      text: state === "empty" ? "" : artifactText["__action_server_output.txt"],
+      truncated: false,
+    });
+  if (
+    req.method === "GET" &&
     /^\/api\/runs\/[^/]+\/artifacts$/.test(url.pathname) &&
     !url.search
   )
@@ -373,12 +440,18 @@ const dispatchRequest = (req, res) => {
     return send(res, 200, state === "empty" ? {} : artifactText);
   if (
     req.method === "GET" &&
-    /^\/api\/runs\/[^/]+\/artifacts\/(result\.json|nested%2Ftrace\.txt)$/.test(
-      url.pathname,
-    ) &&
-    !url.search
-  )
-    return send(res, 200, '{"result":5}\n', "application/octet-stream");
+    knownRunIds.has(runId) &&
+    url.pathname === `/api/runs/${runId}/artifacts/binary-content` &&
+    url.searchParams.size === 1 &&
+    state !== "empty" &&
+    artifactList.some(({ name }) => name === url.searchParams.get("artifact_name"))
+  ) {
+    const name = url.searchParams.get("artifact_name").split("/").pop();
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (name === "result.json") return send(res, 200, { result: 5 });
+    return send(res, 200, "Synthetic trace\n", "text/plain");
+  }
   if (
     req.method === "GET" &&
     /^\/api\/runs\/[^/]+\/log\.html$/.test(url.pathname) &&
@@ -390,23 +463,47 @@ const dispatchRequest = (req, res) => {
       "<!doctype html><title>Fixture log</title><pre>deterministic-v1</pre>",
       "text/html",
     );
-  if (
-    req.method === "GET" &&
-    url.pathname === "/api/analytics/summary" &&
-    !url.search
-  )
-    return send(
-      res,
-      200,
-      url.pathname.endsWith("summary")
-        ? {
-            total_runs: 5,
-            success_rate: 0.4,
-            avg_duration_ms: 2062,
-            runs_today: 5,
-          }
-        : [],
-    );
+  if (req.method === "GET" && url.pathname.startsWith("/api/analytics/")) {
+    const rows = state === "empty" ? [] : runs;
+    const metricsResponse = (payload) => {
+      if (state === "error") return send(res, 500, { detail: "Fixture metrics unavailable" });
+      if (state === "loading") return delayed(req, res, payload);
+      return send(res, 200, payload);
+    };
+    if (url.pathname === "/api/analytics/summary" && !url.search) {
+      const stats = metrics(rows);
+      const completed = stats.passed + stats.failed;
+      const status_counts = { not_run: 0, running: 0, passed: 0, failed: 0, cancelled: 0, other: 0 };
+      for (const run of rows) status_counts[statuses[run.status] ?? "other"]++;
+      return metricsResponse({
+        total_runs: rows.length, completed_runs: completed, status_counts,
+        success_rate: completed ? Number((100 * stats.passed / completed).toFixed(1)) : 0,
+        avg_duration_ms: stats.avg_duration_ms, duration_samples: stats.duration_samples,
+        runs_today: rows.filter(run => run.start_time.slice(0, 10) === fixtureToday).length,
+      });
+    }
+    if (url.pathname === "/api/analytics/runs-by-action" && !url.search) {
+      const groups = actions.flatMap(pkg => pkg.actions.map(action => ({
+        package_name: pkg.name, action_name: action.name,
+        ...metrics(rows.filter(run => run.run_type === "action" && run.action_id === action.id)),
+      })));
+      return metricsResponse(groups.filter(group => group.total).sort((a, b) => b.total - a.total));
+    }
+    const days = Number(url.searchParams.get("days"));
+    if (url.pathname === "/api/analytics/runs-by-day" &&
+      url.searchParams.size === 1 && [1, 7, 30].includes(days)) {
+      const midnight = Date.parse(fixtureToday + "T00:00:00Z");
+      return metricsResponse(Array.from({ length: days }, (_, index) => {
+        const date = new Date(midnight - (days - 1 - index) * 86400000).toISOString().slice(0, 10);
+        const bucket = { date, total: 0, passed: 0, failed: 0, not_run: 0, running: 0, cancelled: 0, other: 0 };
+        for (const run of rows.filter(item => item.start_time.startsWith(date))) {
+          bucket.total++;
+          bucket[statuses[run.status] ?? "other"]++;
+        }
+        return bucket;
+      }));
+    }
+  }
   if (
     req.method === "GET" &&
     ["/api/ws", "/api/ws/summary"].includes(url.pathname) &&
@@ -457,7 +554,11 @@ const dispatchRequest = (req, res) => {
       404,
       `Unsupported fixture request: ${req.method} ${url.pathname}${url.search}`,
     );
-  if (req.method !== "GET" || url.search)
+  const sharedAnalytics = url.pathname === "/analytics" &&
+    [...url.searchParams.keys()].every(key =>
+      ["days", "status"].includes(key) && url.searchParams.getAll(key).length === 1
+    );
+  if (req.method !== "GET" || (url.search && !sharedAnalytics))
     return reject(
       res,
       404,
@@ -485,9 +586,13 @@ const dispatchRequest = (req, res) => {
   createReadStream(file).pipe(res);
 };
 const server = createServer((req, res) => {
-  admitEmptyRequestBody(req)
+  const catalog = req.method === "POST" && req.headers["content-type"] === "application/json"
+    ? catalogRequests.get(req.url)
+    : undefined;
+  admitRequestBody(req, catalog)
     .then((error) => {
       if (error) return rejectBody(req, res, error.status, error.detail);
+      if (catalog) return send(res, 200, catalog.response);
       dispatchRequest(req, res);
     })
     .catch(() =>

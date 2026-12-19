@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loading } from "@/core/components/ui/Loading";
 import { ErrorBanner } from "@/core/components/ui/ErrorBanner";
@@ -17,13 +17,17 @@ import {
 } from "@/core/components/ui/Dialog";
 import { cn } from "@/shared/utils/cn";
 import { useRobotCatalog } from "@/queries/robots";
+import { useActionServerContext } from "@/shared/context/actionServerContext";
+import { Link } from "react-router-dom";
+import { cancelRuntimeRun, getRunMetadata, getRuntimeRun } from "@/shared/runtime-api";
+import { runtimeQueryKeys } from "@/shared/runtime-query-keys";
 import {
   useWorkItems,
   useWorkItemStats,
   useWorkItemQueues,
   useCreateWorkItem,
 } from "@/queries/workItems";
-import type { RobotPackageDetailAPI, RobotTaskInfoAPI } from "@/shared/types";
+import { RunStatus, type RobotPackageDetailAPI, type RobotTaskInfoAPI } from "@/shared/types";
 
 // Icon Props type
 interface IconProps {
@@ -148,6 +152,56 @@ function CheckIcon({ className }: IconProps): JSX.Element {
   );
 }
 
+export type RobotRunProgress =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "monitoring";
+
+export function getRobotRunProgress(status: number): RobotRunProgress {
+  switch (status) {
+    case RunStatus.NOT_RUN:
+      return "queued";
+    case RunStatus.RUNNING:
+      return "running";
+    case RunStatus.PASSED:
+      return "completed";
+    case RunStatus.FAILED:
+      return "failed";
+    case RunStatus.CANCELLED:
+      return "cancelled";
+    default:
+      return "monitoring";
+  }
+}
+
+export function RobotRunProgressView({
+  status,
+  runId,
+}: {
+  status: "idle" | "starting" | RobotRunProgress;
+  runId: string | null;
+}): JSX.Element | null {
+  if (!runId) return null;
+  const label = {
+    idle: "Run not started",
+    starting: "Checking Run status",
+    queued: "Run queued",
+    running: "Run active",
+    completed: "Run completed",
+    failed: "Run failed",
+    cancelled: "Run cancelled",
+    monitoring: "Run status unconfirmed",
+  }[status];
+  return (
+    <p aria-live="polite" className="text-xs text-muted-foreground">
+      {label} · Run ID <code>{runId}</code> · <Link className="underline" to={`/logs/${encodeURIComponent(runId)}`}>Open Run details</Link>
+    </p>
+  );
+}
+
 // Robot Task Component
 interface RobotTaskProps {
   task: RobotTaskInfoAPI;
@@ -193,7 +247,7 @@ interface RunTaskDialogProps {
   taskEnv?: Record<string, string>; // Environment variables from robot.yaml task definition
 }
 
-function RunTaskDialog({
+export function RunTaskDialog({
   open,
   onOpenChange,
   robotPath,
@@ -205,12 +259,11 @@ function RunTaskDialog({
   const preconfiguredQueue = taskEnv?.RC_WORKITEM_QUEUE_NAME || "";
 
   const [runId, setRunId] = useState<string | null>(null);
-  const [status, setStatus] = useState<
-    "idle" | "starting" | "running" | "completed" | "failed"
-  >("idle");
+  const [status, setStatus] = useState<"idle" | "starting" | RobotRunProgress>("idle");
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Work items state - initialize with preconfigured queue if available
   const [workItemQueue, setWorkItemQueue] =
@@ -220,20 +273,47 @@ function RunTaskDialog({
   const [seedPayload, setSeedPayload] = useState<string>("{}");
   const [seedError, setSeedError] = useState<string | null>(null);
 
-  // Work items hooks
-  const { data: workItemQueues } = useWorkItemQueues();
-  const { data: workItemStats } = useWorkItemStats(workItemQueue || undefined);
+  // Work items hooks (enabled only while the dialog is open)
+  const { data: workItemQueues } = useWorkItemQueues(open);
+  const { data: workItemStats } = useWorkItemStats(workItemQueue || undefined, open);
   const { data: pendingWorkItems } = useWorkItems(
     workItemQueue || undefined,
     "PENDING",
     10,
+    open,
   );
   const createWorkItem = useCreateWorkItem();
+  const queryClient = useQueryClient();
+
+  const cancelMutation = useMutation({
+    mutationFn: (id: string) => cancelRuntimeRun(id),
+    onSuccess: async (_res, id) => {
+      await queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.runs() });
+      await queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.run(id) });
+      refreshRunStatus();
+    },
+    onError: (err) => {
+      setError(
+        err instanceof Error ? `Unable to cancel run: ${err.message}` : "Unable to cancel run.",
+      );
+    },
+  });
+
+  useEffect(() => () => {
+    abortControllerRef.current?.abort();
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+  }, []);
 
   const runMutation = useMutation({
-    mutationFn: async () => {
+    retry: false,
+    mutationFn: async (_observation: AbortSignal) => {
+      const dispatchId =
+        typeof globalThis.crypto?.randomUUID === "function"
+          ? globalThis.crypto.randomUUID()
+          : `robot-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        "X-Actions-Robot-Dispatch-Id": dispatchId,
       };
 
       // Pass work item queue configuration
@@ -259,78 +339,101 @@ function RunTaskDialog({
 
       return response.json();
     },
-    onSuccess: (data) => {
+    onSuccess: (data, observation) => {
+      if (observation.aborted) return;
+      if (typeof data?.run_id !== "string" || !data.run_id) {
+        setStatus("monitoring");
+        setError("No Run ID was returned. Check Run History before submitting again.");
+        return;
+      }
       setRunId(data.run_id);
-      setStatus("running");
-      // Create new abort controller for this polling session
-      abortControllerRef.current = new AbortController();
-      pollRunStatus(data.run_id, abortControllerRef.current.signal);
+      setStatus("queued");
+      pollRunStatus(data.run_id, observation);
     },
-    onError: (err: Error) => {
-      setStatus("failed");
-      setError(err.message);
+    onError: (_err: Error, observation) => {
+      if (observation.aborted) return;
+      setStatus("monitoring");
+      setError("The launch could not be confirmed. Check Run History before submitting again.");
     },
   });
 
-  // RunStatus values from backend: NOT_RUN=0, RUNNING=1, PASSED=2, FAILED=3, CANCELLED=4
-  const RUN_STATUS = {
-    NOT_RUN: 0,
-    RUNNING: 1,
-    PASSED: 2,
-    FAILED: 3,
-    CANCELLED: 4,
-  };
-
-  const pollRunStatus = async (id: string, abortSignal: AbortSignal) => {
-    const maxAttempts = 120; // 2 minutes with 1s intervals
+  const pollRunStatus = (id: string, abortSignal: AbortSignal) => {
+    const maxAttempts = 120;
     let attempts = 0;
 
     const poll = async () => {
-      // Check if polling was cancelled
-      if (abortSignal.aborted) {
-        return;
-      }
+      if (abortSignal.aborted) return;
 
       try {
-        const response = await fetch(`/api/runs/${id}`);
-        if (!response.ok) {
-          throw new Error("Failed to fetch run status");
+        const run = await getRunMetadata(id, abortSignal);
+        if (abortSignal.aborted) return;
+        const progress = getRobotRunProgress(run.status);
+        if (progress === "completed") {
+          setStatus(progress);
+          setError(null);
+          return;
         }
-        const run = await response.json();
-
-        // Backend returns integer status values
-        if (run.status === RUN_STATUS.PASSED) {
-          setStatus("completed");
-          setResult(run.result || "Task completed successfully");
-        } else if (
-          run.status === RUN_STATUS.FAILED ||
-          run.status === RUN_STATUS.CANCELLED
-        ) {
-          setStatus("failed");
-          setError(run.error_message || "Task failed");
-        } else if (attempts < maxAttempts && !abortSignal.aborted) {
-          attempts++;
-          setTimeout(poll, 1000);
-        } else if (!abortSignal.aborted) {
-          setStatus("failed");
-          setError("Task timed out");
+        if (progress === "failed" || progress === "cancelled") {
+          setStatus(progress);
+          setError(progress === "cancelled" ? "Run was cancelled." : "Open Run details to inspect the failure.");
+          return;
         }
-      } catch (err) {
+        if (progress === "monitoring") {
+          setStatus(progress);
+          setError(`Runtime returned an unrecognized Run status: ${run.status}`);
+          return;
+        }
+        setStatus(progress);
+        if (attempts >= maxAttempts) {
+          setStatus("monitoring");
+          setError("Automatic status checks stopped. The Run may still be active. Refresh to check again.");
+          return;
+        }
+        attempts += 1;
+        pollTimerRef.current = setTimeout(poll, 1000);
+      } catch {
         if (!abortSignal.aborted) {
-          setStatus("failed");
-          setError(err instanceof Error ? err.message : "Unknown error");
+          setStatus("monitoring");
+          setError("Unable to refresh Run status.");
         }
       }
     };
 
-    poll();
+    void poll();
+  };
+
+  const refreshRunStatus = () => {
+    if (!runId) return;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setError(null);
+    setStatus("starting");
+    void pollRunStatus(runId, controller.signal);
+  };
+
+  const loadResult = async () => {
+    const signal = abortControllerRef.current?.signal;
+    if (!runId || !signal || signal.aborted) return;
+    try {
+      const detail = await getRuntimeRun(runId, signal);
+      if (signal.aborted) return;
+      if (detail.id !== runId) throw new Error();
+      setResult(detail.result || "No task result was recorded.");
+      setError(null);
+    } catch {
+      if (!signal.aborted) setError("Unable to load the task result.");
+    }
   };
 
   const handleRun = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = new AbortController();
+    setRunId(null);
     setStatus("starting");
     setError(null);
     setResult(null);
-    runMutation.mutate();
+    runMutation.mutate(abortControllerRef.current.signal);
   };
 
   const handleClose = () => {
@@ -338,6 +441,10 @@ function RunTaskDialog({
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
+    }
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
     setStatus("idle");
     setRunId(null);
@@ -352,7 +459,13 @@ function RunTaskDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) onOpenChange(true);
+        else handleClose();
+      }}
+    >
       <DialogContent className="sm:max-w-[600px] w-[90vw]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -565,17 +678,13 @@ function RunTaskDialog({
             </div>
           )}
 
-          {(status === "starting" || status === "running") && (
+          {(status === "starting" || status === "queued" || status === "running") && (
             <div className="rounded-lg border border-primary/30 bg-primary/5 p-4 text-center">
               <div className="animate-spin h-8 w-8 mx-auto mb-2 border-2 border-primary border-t-transparent rounded-full" />
               <p className="text-sm text-primary font-medium">
-                {status === "starting" ? "Starting task..." : "Task running..."}
+                {status === "starting" ? "Checking Run status..." : status === "queued" ? "Run queued..." : "Task running..."}
               </p>
-              {runId && (
-                <p className="text-xs text-muted-foreground mt-1">
-                  Run ID: {runId}
-                </p>
-              )}
+
             </div>
           )}
 
@@ -585,6 +694,8 @@ function RunTaskDialog({
                 <CheckIcon className="h-5 w-5 text-success flex-shrink-0" />
                 <span className="font-medium text-success">Task Completed</span>
               </div>
+              {error && <ErrorBanner message={error} />}
+              {!result && <Button variant="outline" onClick={loadResult}>Show task result</Button>}
               {result && (
                 <pre className="text-xs bg-muted/50 rounded p-2 overflow-auto max-h-64 text-card-foreground whitespace-pre-wrap break-all font-mono">
                   {(() => {
@@ -615,12 +726,26 @@ function RunTaskDialog({
             </div>
           )}
 
-          {status === "failed" && (
-            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
+          {(status === "failed" || status === "cancelled" || status === "monitoring") && (
+            <div
+              className={cn(
+                "rounded-lg border p-4",
+                status === "failed"
+                  ? "border-destructive/30 bg-destructive/5"
+                  : status === "cancelled"
+                    ? "border-yellow-500/30 bg-yellow-500/5"
+                    : "border-border bg-muted/30",
+              )}
+            >
               <div className="flex items-center gap-2 mb-2">
                 <XIcon className="h-5 w-5 text-destructive flex-shrink-0" />
-                <span className="font-medium text-destructive">
-                  Task Failed
+                <span
+                  className={cn(
+                    "font-medium",
+                    status === "failed" ? "text-destructive" : "text-foreground",
+                  )}
+                >
+                  {status === "cancelled" ? "Run Cancelled" : status === "monitoring" ? "Run Status Unconfirmed" : "Task Failed"}
                 </span>
               </div>
               {error && (
@@ -632,18 +757,38 @@ function RunTaskDialog({
               )}
             </div>
           )}
+          <RobotRunProgressView status={status} runId={runId} />
+          {status === "monitoring" && !runId && (
+            <Link to="/runs" className="underline">Open Run History</Link>
+          )}
+          {["starting", "queued", "running", "monitoring"].includes(status) && (
+            <p className="text-sm text-muted-foreground">Closing stops status checks. The Run may continue.</p>
+          )}
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={handleClose}>
-            {status === "completed" || status === "failed" ? "Close" : "Cancel"}
+            {status === "idle" ? "Cancel" : "Close"}
           </Button>
           {(status === "idle" ||
             status === "completed" ||
-            status === "failed") && (
+            status === "failed" ||
+            status === "cancelled") && (
             <Button onClick={handleRun} disabled={runMutation.isPending}>
               <PlayIcon className="h-4 w-4 mr-1" />
               {status === "idle" ? "Run Task" : "Run Again"}
+            </Button>
+          )}
+          {status === "monitoring" && runId && (
+            <Button variant="secondary" onClick={refreshRunStatus}>Refresh status</Button>
+          )}
+          {(status === "queued" || status === "running") && runId && (
+            <Button
+              variant="outline"
+              disabled={cancelMutation.isPending}
+              onClick={() => cancelMutation.mutate(runId)}
+            >
+              {cancelMutation.isPending ? "Cancelling…" : "Cancel run"}
             </Button>
           )}
         </DialogFooter>
@@ -658,6 +803,14 @@ interface RobotPackageCardProps {
 }
 
 function RobotPackageCard({ robot }: RobotPackageCardProps): JSX.Element {
+  const { loadedRuns } = useActionServerContext();
+  // The Runtime counts Unicode code points and replaces the 256th with an
+  // ellipsis on overflow. A literal ellipsis there is indistinguishable.
+  const length = Array.from(robot.path).length;
+  const ambiguous = length > 256 || (length === 256 && robot.path.endsWith("…"));
+  const latest = ambiguous ? undefined : loadedRuns.data?.filter(
+    (run) => run.run_type === "robot" && run.robot_package_path === robot.path,
+  ).sort((a, b) => b.start_time.localeCompare(a.start_time))[0];
   const [runDialogOpen, setRunDialogOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<RobotTaskInfoAPI | null>(
     null,
@@ -702,6 +855,11 @@ function RobotPackageCard({ robot }: RobotPackageCardProps): JSX.Element {
           </div>
         </div>
 
+        <div className="px-4 py-2 text-sm space-y-1">
+          <p>Environment hash: <code>{robot.environment_hash || "Unknown"}</code></p>
+          {loadedRuns.errorMessage ? <p>Run history unavailable: {loadedRuns.errorMessage}</p> : loadedRuns.isPending ? <p>Loading run history...</p> : !loadedRuns.data ? <p>Run history unavailable.</p> : ambiguous ? <p>Run linkage is unconfirmed because a Run summary can shorten this package path.</p> : latest ? <p>Latest Run in loaded history: <Link className="underline" to={`/logs/${encodeURIComponent(latest.id)}`}>#{latest.numbered_id}</Link> — {(["Not run", "Running", "Passed", "Failed", "Cancelled"] as const)[latest.status] ?? "Unknown"} ({latest.robot_task_name || "Unknown task"})</p> : <p>No matching Run in loaded history</p>}
+          <p>Catalog presence does not establish execution readiness or delegation lineage.</p>
+        </div>
         {/* Tasks */}
         <div className="p-4">
           {robot.tasks && robot.tasks.length > 0 ? (
@@ -1048,6 +1206,7 @@ function ImportRobotDialog({
 export function RobotsPage(): JSX.Element {
   const { data, isLoading, error } = useRobotCatalog();
   const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [search, setSearch] = useState("");
 
   if (isLoading) {
     return (
@@ -1078,7 +1237,7 @@ export function RobotsPage(): JSX.Element {
             No robots found
           </h2>
           <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-            Import a robot package to get started with automation workflows.
+            No packages were discovered. Packages that cannot be parsed may be omitted from the catalog.
           </p>
           <Button className="mt-6" onClick={() => setImportDialogOpen(true)}>
             <PlusIcon className="h-4 w-4 mr-2" />
@@ -1108,7 +1267,7 @@ export function RobotsPage(): JSX.Element {
                 Robots
               </h1>
               <p className="text-sm text-muted-foreground">
-                Manage and run robot automation packages
+                Inspect discovered packages and their recent execution history. Catalog discovery may omit packages that could not be parsed.
               </p>
             </div>
           </div>
@@ -1119,9 +1278,10 @@ export function RobotsPage(): JSX.Element {
         </div>
       </div>
 
-      {/* Robot Cards Grid */}
-      <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-        {data.robots.map((robot: RobotPackageDetailAPI, index: number) => (
+      <Input aria-label="Search robots" placeholder="Search robots or tasks" value={search} onChange={(event) => setSearch(event.target.value)} />
+      {/* Robot inventory */}
+      <div className="space-y-4">
+        {data.robots.filter((robot) => `${robot.name} ${robot.path} ${robot.tasks.map((task) => task.name).join(" ")}`.toLowerCase().includes(search.toLowerCase())).map((robot: RobotPackageDetailAPI, index: number) => (
           <div
             key={robot.name + robot.path}
             className="animate-fadeInUp"

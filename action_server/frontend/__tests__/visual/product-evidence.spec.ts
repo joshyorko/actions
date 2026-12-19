@@ -129,12 +129,25 @@ const capture = async (
           ? "Loading actions..."
           : "Unable to load action packages";
   await expect(page.locator("body")).toContainText(expected);
+  if (state === "loaded" && route === "/actions") {
+    const catalog = page.getByRole("region", { name: "Native MCP catalog" });
+    await expect(catalog).toContainText("fixture-catalog-v1");
+    await expect(catalog).toContainText("Direct tool only");
+  }
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
   await page.keyboard.press("Tab");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const finite = document.getAnimations().filter(animation =>
+      animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime)
+    );
+    await Promise.allSettled(finite.map(animation => animation.finished));
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
   const screenshot = `${route.slice(1).replaceAll("/", "-")}-${state}-${theme}-${viewport.width}x${viewport.height}.png`;
   const screenshotPath = join(output, screenshot);
   await page.screenshot({
@@ -253,6 +266,13 @@ test("rejects drifted Runtime and legacy client requests", async ({
     ]),
   );
   const runtimeRuns = await (await request.get("/api/runs")).json();
+  for (const [endpoint, data] of [
+    ["search", { query: "sum", package: "other", limit: 50 }],
+    ["describe", { names: ["sum"], revision: "stale" }],
+  ] as const) {
+    const denied = await request.post(`/api/catalog/v1/${endpoint}`, { data });
+    expect(denied.status()).toBe(400);
+  }
   expect(runtimeRuns).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -314,7 +334,10 @@ test("rejects drifted Runtime and legacy client requests", async ({
     await request.get("/api/runs?unexpected=1"),
     await request.post("/api/actionPackages"),
     await request.get("/api/runs/run-passed/artifacts/text-content"),
-    await request.get("/api/runs/run-passed/artifacts/result.json?download=1"),
+    await request.get("/api/runs/run-passed/artifacts/result.json"),
+    await request.get("/api/runs/run-unknown/artifacts/binary-content?artifact_name=result.json"),
+    await request.get("/api/runs/run-passed/artifacts/binary-content?artifact_name=missing"),
+    await request.get("/api/runs/run-passed/artifacts/binary-content?artifact_name=result.json&download=1"),
   ]) {
     expect(response.status()).toBe(404);
     expect((await response.json()).detail).toContain(
@@ -371,6 +394,129 @@ test("rejects drifted Runtime and legacy client requests", async ({
   );
   expect(rawStatus(aborted)).toBe(400);
   expect(aborted).toContain("request body was aborted");
+});
+
+test("collapsed navigation keeps accessible labels and keyboard focus", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("sidebar-collapsed", "true");
+  });
+  await page.goto(`${runtimeOrigin}/actions`, { waitUntil: "domcontentloaded" });
+  await expect(page).toHaveURL(`${runtimeOrigin}/actions`);
+
+  const navigation = page.getByRole("navigation", {
+    name: "Runtime navigation",
+  });
+  await expect(
+    navigation.getByRole("link", { name: "Actions" }),
+  ).toBeVisible();
+  await expect(
+    navigation.getByRole("link", { name: "Overview" }),
+  ).toBeVisible();
+  await expect(
+    navigation.getByRole("link", { name: "Work Items" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Expand sidebar" }),
+  ).toBeVisible();
+  await expect(navigation.getByRole("link", { name: "Actions" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
+  const expand = page.getByRole("button", { name: "Expand sidebar" });
+  await expand.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Collapse sidebar" }),
+  ).toBeFocused();
+  await expect(
+    navigation.getByRole("link", { name: "Actions" }),
+  ).toBeVisible();
+});
+
+test("navigation stays legible and marks nested Run routes across widths", async ({ page }) => {
+  for (const [width, theme, route] of [
+    [320, "light", "/logs/run-failed"],
+    [768, "dark", "/artifacts/run-passed"],
+    [1440, "light", "/runs"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 920 });
+    await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme });
+    await page.goto(route);
+    await page.evaluate(value => {
+      localStorage.setItem("view-settings", JSON.stringify({ theme: value }));
+    }, theme);
+    await page.reload();
+    const open = page.getByRole("button", { name: "Open menu" });
+    if (await open.isVisible()) await open.press("Enter");
+    const nav = page.getByRole("navigation", { name: "Runtime navigation" });
+    const runs = nav.getByRole("link", { name: "Runs", exact: true });
+    await expect(runs).toHaveAttribute("aria-current", "page");
+    await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+    for (const name of ["Overview", "Runs", "Actions", "Robots", "Work Items", "Schedules", "Analytics"]) {
+      const link = nav.getByRole("link", { name, exact: true });
+      await link.focus();
+      await expect(link).toBeFocused();
+      await expect(link).toBeInViewport();
+    }
+    await page.addScriptTag({ path: join(root, "node_modules/axe-core/axe.min.js") });
+    const issues = await nav.evaluate(async node => {
+      const { axe } = window as Window & { axe: typeof import("axe-core") };
+      const result = await axe.run(node as HTMLElement, {
+        runOnly: { type: "rule", values: ["color-contrast", "link-name", "aria-valid-attr-value"] },
+      });
+      return result.violations.map(({ id, nodes }) => [id, nodes.map(n => n.target)]);
+    });
+    expect(issues).toEqual([]);
+    await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
+    await runs.focus();
+    await expect(runs).toBeFocused();
+    await expect(runs).toBeInViewport();
+    await page.emulateMedia({ forcedColors: "none" });
+  }
+});
+
+test("mobile navigation routes to a supported page and returns focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${runtimeOrigin}/actions`, { waitUntil: "domcontentloaded" });
+  const menu = page.getByRole("button", { name: "Open menu" });
+  await menu.click();
+  await expect(page.getByRole("button", { name: "Close menu" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+
+  const navigation = page.getByRole("navigation", {
+    name: "Runtime navigation",
+  });
+  await navigation.getByRole("link", { name: "Runs" }).click();
+  await expect(page).toHaveURL(`${runtimeOrigin}/runs`);
+  const closedMenu = page.getByRole("button", { name: "Open menu" });
+  await expect(closedMenu).toHaveAttribute("aria-expanded", "false");
+  await expect(closedMenu).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Run History" }),
+  ).toBeVisible();
+});
+
+test("admin Canvas guidance identifies the MCP host and not a browser route", async ({
+  page,
+}) => {
+  await page.goto(`${runtimeOrigin}/actions`, { waitUntil: "domcontentloaded" });
+  const navigation = page.getByRole("navigation", {
+    name: "Runtime navigation",
+  });
+  await navigation
+    .getByRole("button", { name: "Canvas and Data access" })
+    .click();
+  await expect(navigation).toContainText("MCP Apps-compatible host");
+  await expect(navigation).toContainText("ui://action-canvas/v1/canvas.html");
+  await expect(navigation).toContainText("not a browser URL");
+  await expect(navigation.getByRole("link", { name: /Canvas/i })).toHaveCount(0);
 });
 
 test.afterAll(() => {
@@ -439,19 +585,153 @@ test("captures loaded desktop and mobile product routes", async ({
     height: 844,
   });
   const artifactLink = page.getByRole("link", { name: "Download" }).first();
-  await expect(artifactLink).toHaveAttribute(
-    "href",
-    "/api/runs/run-passed/artifacts/result.json",
-  );
+  const url = "/api/runs/run-passed/artifacts/binary-content?artifact_name=result.json";
+  await expect(artifactLink).toHaveAttribute("href", url);
   const [download, response] = await Promise.all([
     page.waitForEvent("download"),
-    request.get("/api/runs/run-passed/artifacts/result.json"),
+    request.get(url),
     artifactLink.click({ noWaitAfter: true }),
   ]);
   expect(download.suggestedFilename()).toBe("result.json");
   expect(response.status()).toBe(200);
-  expect(response.headers()["content-type"]).toBe("application/octet-stream");
-  expect((await response.body()).toString()).toBe('{"result":5}\n');
+  expect(response.headers()["content-type"]).toBe("application/json");
+  expect(await response.json()).toEqual({ result: 5 });
+  const nested = page.getByRole("link", { name: "Download nested/trace.txt" });
+  await expect(nested).toHaveAttribute(
+    "href",
+    "/api/runs/run-passed/artifacts/binary-content?artifact_name=nested%2Ftrace.txt",
+  );
+  const [trace] = await Promise.all([
+    page.waitForEvent("download"),
+    nested.click({ noWaitAfter: true }),
+  ]);
+  expect(trace.suggestedFilename()).toBe("trace.txt");
+});
+
+test("restores Analytics filters and opens the exact UTC failure", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/analytics?days=7&status=failed");
+  await expect(page.getByLabel("UTC calendar days")).toHaveValue("7");
+  await expect(page.getByLabel("Daily status")).toHaveValue("failed");
+  await page.getByText("Daily counts table (UTC)").click();
+  const table = page.locator("details table");
+  await expect(table.getByRole("columnheader")).toHaveText(["Date", "Failed"]);
+  await expect(table.locator("tbody tr")).toHaveCount(7);
+  const selected = table.getByRole("row").filter({ hasText: "2026-01-03" });
+  await selected.getByRole("link", { name: "1" }).click();
+  await expect(page).toHaveURL(`${runtimeOrigin}/runs?day=2026-01-03&status=failed`);
+  await expect(page.getByLabel("UTC day")).toHaveValue("2026-01-03");
+  await expect(page.getByLabel("Status")).toHaveValue("failed");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await expect(page.locator("tbody tr").first()).toContainText("run-failed");
+  const search = page.getByPlaceholder("Filter by name or run id");
+  await search.fill("unmatched");
+  await expect(page.getByText("No runs match these filters.")).toBeVisible();
+  await search.fill("run-failed");
+  await expect(page.locator("tbody tr").first()).toContainText("run-failed");
+  await page.goBack();
+  await expect(page.getByLabel("Daily status")).toHaveValue("failed");
+  await page.getByLabel("UTC calendar days").selectOption("1");
+  await expect(page).toHaveURL(`${runtimeOrigin}/analytics?days=1&status=failed`);
+  await expect(page.locator("details table tbody tr")).toHaveCount(1);
+});
+
+test("keeps Analytics controls during empty, failed and refreshing states", async ({ context, page }) => {
+  const mode = (value: string) => context.addCookies([
+    { name: "product-evidence", value, url: runtimeOrigin },
+  ]);
+  await mode("empty");
+  await page.goto("/analytics?days=7&status=running");
+  await expect(page.getByText("No analytics data yet")).toBeVisible();
+  await expect(page.getByLabel("Daily status")).toHaveValue("running");
+  await mode("error");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Retry daily counts" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry action metrics" })).toBeVisible();
+  await mode("ready");
+  await page.getByRole("button", { name: "Retry daily counts" }).click();
+  await expect(page.locator("details table tbody tr")).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "Retry summary metrics" })).toBeVisible();
+});
+
+test("preserves available Overview triage when one data source fails", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+  await page.route("**/api/actionPackages", route => route.fulfill({ status: 500 }));
+  await page.goto("/overview");
+  await expect(page.getByText("Action packages unavailable.")).toBeVisible();
+  const failure = page.getByRole("link", { name: "Investigate failed Run #103" });
+  await expect(failure).toHaveAttribute("href", "/logs/run-failed");
+  await expect(page.getByLabel("Last Run update")).toBeVisible();
+  await failure.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(`${runtimeOrigin}/logs/run-failed`);
+  await page.unroute("**/api/actionPackages");
+  await page.route("**/api/runs/summary?*", route => route.fulfill({ status: 500 }));
+  await page.goto("/overview");
+  await expect(page.getByText("Run History unavailable.")).toBeVisible();
+  await expect(page.getByText("Available action packages")).toBeVisible();
+  await expect(page.getByText("No runs in the loaded history")).toHaveCount(0);
+  await expect(failure).toHaveCount(0);
+  const counts = page.getByRole("group", { name: "All-time Run status" });
+  const failed = counts.getByRole("link", { name: /^Failed [1-9]/ });
+  await expect(failed).toHaveAttribute("href", "/runs?status=failed");
+  await page.unroute("**/api/runs/summary?*");
+  await failed.click();
+  await expect(page).toHaveURL(`${runtimeOrigin}/runs?status=failed`);
+});
+
+test("separates scheduled times, recorded attempts and keyboard intervention", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+  let enabled = true;
+  const changes: string[] = [];
+  await page.route("**/api/schedules**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === "/api/schedules/timezones") {
+      return route.fulfill({ json: { timezones: ["UTC", "Europe/Helsinki"] } });
+    }
+    if (request.method() === "GET" && url.pathname === "/api/schedules") {
+      return route.fulfill({ json: { total: 1, schedules: [{
+        id: "daily", name: "Daily", action_name: "Prepare", enabled,
+        schedule_type: "cron", cron_expression: "0 9 * * *", timezone: "Europe/Helsinki",
+        created_at: "2026-01-01T00:00:00Z", next_run_at: enabled ? "2026-01-04T07:00:00Z" : null,
+      }] } });
+    }
+    if (request.method() === "GET" && url.pathname === "/api/schedules/daily/executions") {
+      expect(url.searchParams.get("limit")).toBe("1");
+      return route.fulfill({ json: [{
+        status: "failed", actual_start_time: "2026-01-03T07:01:00Z",
+        run_id: "run-failed", error_message: "Fixture task failed", error_code: "task-failed",
+      }] });
+    }
+    if (request.method() === "POST" && url.pathname === "/api/schedules/daily/disable") {
+      changes.push("disable");
+      enabled = false;
+      return route.fulfill({ json: { id: "daily", status: "disabled" } });
+    }
+    throw new Error(`Unexpected schedule operation ${request.method()} ${url.pathname}`);
+  });
+  await page.goto("/schedules");
+  const row = page.getByRole("row").filter({ hasText: "Daily" });
+  await expect(row).toContainText("Times shown in Europe/Helsinki");
+  await expect(row).toContainText("Fixture task failed");
+  await expect(row.getByRole("link", { name: "View Run logs" })).toHaveAttribute("href", "/logs/run-failed");
+  await expect(row.locator("time").first()).toHaveAttribute("datetime", "2026-01-04T07:00:00Z");
+  await expect(row.locator("time").last()).toHaveAttribute("datetime", "2026-01-03T07:01:00Z");
+  const disable = row.getByRole("button", { name: "Disable Daily" });
+  await disable.focus();
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.keyboard.press("Enter");
+  await expect(disable).toBeFocused();
+  expect(changes).toEqual([]);
+  page.once("dialog", dialog => dialog.accept());
+  await page.keyboard.press("Enter");
+  await expect(row.getByRole("button", { name: "Enable Daily" })).toBeVisible();
+  await expect(row).toContainText("No next planned");
+  await expect(row).toContainText("Fixture task failed");
+  expect(changes).toEqual(["disable"]);
 });
 
 test("captures empty and API error product states", async ({

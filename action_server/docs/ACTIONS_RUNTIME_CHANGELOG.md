@@ -8,6 +8,16 @@ an Actions Runtime release.
 
 ## Unreleased
 
+## actions-runtime-1.4.0
+
+- This release ships for Linux x86-64, Linux ARM64, and Windows x86-64. macOS binaries and wheels remain paused; previous releases are unchanged.
+
+- Require `actions-work-items>=0.6.1,<0.7.0` for ordinary DocumentDB orphan recovery (`#391`), explicit SQLite reconciliation hardening, and public `ClaimRejected` export.
+- Harden Schedule outcome recording, slot consumption, and `/api/runs/{run_id}/schedule-execution` provenance API (registered in protected auth route inventory).
+- Wire Cockpit Run cancellation (`RunHistory`, `Logs`, `Robots`), direct SPA `/artifacts/<runId>` links, distinct artifact error states, keyed Robot dispatch (`X-Actions-Robot-Dispatch-Id`), exact Action history drilldown, and `ActionPackage.version` display.
+- Fix queued Action cancellation, RCC provider startup reader cleanup, exposure shutdown task/timer cancellation, N3 `oauth2_settings` package-root boundary guard, and fail-fast N1.9 interactive `OAuth2Secret` rejection on exposed MCP endpoints.
+- Unify Runtime release dispatch (`runtime-release.yml`) with non-yanked companion `.whl` preflight checks and add the independent `actions-robot-utils` PyPI release workflow (`robot_utils_release.yml`).
+
 ## actions-runtime-1.3.0
 
 - This release ships for Linux x86-64, Linux ARM64, and Windows x86-64. macOS binaries and wheels are paused; previous releases are unchanged.
@@ -18,8 +28,6 @@ an Actions Runtime release.
 - Add explicit refresh and offline use of trusted external template catalogs.
 
 ## actions-runtime-1.2.0
-
-Release candidate. Qualification is in progress.
 
 - Bundle official RCC 18.20.0 and add guarded provider plans, including
   selectable UV-native and Rattler/UV templates.

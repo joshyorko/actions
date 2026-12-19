@@ -94,9 +94,10 @@ def _state_path(*, create: bool = False) -> Path:
     return _actions_home(create=create) / _STATE_NAME
 
 
-def _read_state() -> dict[str, Any] | None:
+def _read_state(*, path: Path | None = None) -> dict[str, Any] | None:
     try:
-        path = _state_path()
+        if path is None:
+            path = _state_path()
     except RuntimeError:
         return {"status": "failed", "reason": "state-path-unsafe"}
     try:
@@ -108,12 +109,19 @@ def _read_state() -> dict[str, Any] | None:
             named_metadata = path.lstat()
         except FileNotFoundError:
             return None
-        if _is_reparse_point(named_metadata):
+        if _is_reparse_point(named_metadata) or not stat.S_ISREG(
+            named_metadata.st_mode
+        ):
             return {"status": "failed", "reason": "state-path-unsafe"}
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(path, flags)
         metadata = os.fstat(descriptor)
-        if not stat.S_ISREG(metadata.st_mode):
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_nlink != 1
+            or not os.path.samestat(named_metadata, metadata)
+            or metadata.st_size > 65_536
+        ):
             os.close(descriptor)
             return {"status": "failed", "reason": "state-path-invalid"}
         if os.name != "nt" and (
@@ -122,7 +130,7 @@ def _read_state() -> dict[str, Any] | None:
             os.close(descriptor)
             return {"status": "failed", "reason": "state-permissions-invalid"}
         with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
-            data = json.load(stream)
+            data = json.loads(stream.read(65_537))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -132,8 +140,9 @@ def _read_state() -> dict[str, Any] | None:
     return data
 
 
-def _write_state(data: dict[str, Any]) -> None:
-    path = _state_path(create=True)
+def _write_state(data: dict[str, Any], *, path: Path | None = None) -> None:
+    if path is None:
+        path = _state_path(create=True)
     try:
         _reject_reparse_ancestors(path.parent)
     except RuntimeError:
@@ -147,6 +156,14 @@ def _write_state(data: dict[str, Any]) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        if os.name == "posix":
+            directory = os.open(
+                path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            )
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     finally:
         try:
             os.unlink(temporary)

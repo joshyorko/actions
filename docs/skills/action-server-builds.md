@@ -17,6 +17,20 @@ MCP runtime modules and bundled RCC data; `_download_rcc.py` downloads the
 version-pinned RCC release asset and verifies its expected SHA-256 before the
 spec packages it. PyInstaller currently builds an onedir distribution.
 
+When the build environment includes the `data-duckdb` extra, keep the
+DuckDB distribution metadata in the frozen bundle. DuckDB 1.4.1 looks up
+its version during import. A bundle with the Python modules and native
+extension can still fail `providers-local` Knowledge provisioning. Check
+the metadata collected by `pyinstaller-hooks/hook-duckdb.py` in
+`test_frozen_duckdb_supplies_its_import_time_distribution_version` and
+exercise provisioning with the actual packaged executable.
+The hook test skips when the extra is absent. It cannot establish hook
+discovery in a built directory. Record the pre- and post-execution package
+tree digests with `scripts/verify_installed_knowledge.py`.
+Use `tests/contract_tests/test_native_knowledge_gate.py` to verify that
+changing only an internal metadata file invalidates the measured tree
+even if the executable is unchanged.
+
 When requested, the Go wrapper packages the PyInstaller output with version and
 asset metadata and produces the final wrapper executable. Native release
 workflows are generated from `.github/workflows/_gen_workflows.py`; the
@@ -236,8 +250,102 @@ and evidence digests, including on a retry from the same source commit.
 The tag and public release require complete readback from both destinations.
 A complete matching retry performs no writes.
 
-A failed producer can rerun in the original workflow run. Keep successful
-rows and replace only the failed job's partial uploads. Each artifact's smoke
-and producer receipts must agree on the actual producing attempt. A later
-assembly attempt can include completed rows from earlier attempts in the same
-run. The plan and assembled bundle keep their original artifact identities.
+Producer uploads retain attempt-qualified names. Never overwrite prior
+evidence. For first assembly use the highest observed attempt per producer
+row only when all members and their source, digest and smoke receipts agree.
+An incomplete latest row blocks assembly. Retain earlier rows for diagnosis.
+
+On retry, inspect the same run's plan and bundle by immutable artifact ID.
+The fresh plan must match apart from its original producing attempt. A
+retained bundle fixes the original producer attempt for every row, even
+when a later rerun built identical bytes. Reassemble from those exact rows
+and compare all manifest bytes before reuse. Refuse duplicate, missing,
+expired or ambiguous evidence. Retry an absent canonical upload only when
+prior job records prove that upload never started.
+
+After partial publication rerun the failed publish job only. A new dispatch
+or rerun of preflight still rejects existing publication state. Job timeouts
+start after runner assignment. Local tests do not qualify queue deadlines,
+hosted reruns, protected approval or publication.
+
+### Verify the embedded admin and Canvas assets
+
+The native browser jobs install Chromium into a job-specific
+`PLAYWRIGHT_BROWSERS_PATH` before running any acceptance steps. Keep this
+absolute path when isolating the Runtime's home for the history check.
+The browser profile and Runtime data still belong to the individual test.
+
+After `npm ci` in the prepared frontend environment, run
+`poetry run invoke build-frontend --no-install` in `action_server`.
+Compare both entries in `_static_contents.FILE_CONTENTS` byte for byte with
+`frontend/dist/index.html` and `frontend/dist-canvas/index.html`. Validate
+the installed wheel again after embedding. A successful Vite build alone
+can leave the Runtime serving the earlier tracked HTML.
+Save the two HTML digests immediately after `npm run test:product-evidence`
+and compare them again after embedding. The browser gate and the Invoke
+task each rebuild the entrypoints. An exact match ties the screenshots
+to the HTML packaged in the Runtime.
+
+Preserve the original frozen directory inventory before exercising an
+ordinary Action. Its worker can create bytecode under
+`_internal/actions/server/_preload_actions/__pycache__`. Record additions
+and compare all original entries separately. A later directory digest
+including those files cannot be reported as the original build digest.
+
+For history acceptance, open `/runs` on an isolated Runtime with more than
+two pages of synthetic Runs and large result canaries. Load an older page,
+then search for a Run outside the loaded rows. Inspect network requests and
+response bytes. Each summary must contain at most 200 rows, omit the canaries
+and avoid detail requests until explicit inspection.
+
+Use `npm run test` or `npm exec -- vitest run sbom-determinism.test.ts`
+for the SBOM regression. Its child process invokes the package scripts
+through `npm_execpath`, which direct Vitest execution can leave unset.
+
+### Private connector feasibility checks
+
+The Linux-only checked connector requires an independently trusted digest,
+version and ELF architecture. It seals snapshots of locally owned executable
+and credential bytes and passes a token-file descriptor to a child with a
+scrubbed environment. Run `test_exposure_connector.py` for permission,
+substitution, timeout, cancellation, pipe and secret-boundary checks.
+Its synthetic executable and ELF parser checks cannot establish actual
+cloudflared acceptance, remote origin targeting or non-Linux behavior.
+The connector has no automatic installation or service-registration path.
+
+Test the embedded Artifacts console and the read-only Canvas query view
+after rebuilding. A host denial must clear prior rows even if an error
+response carries result metadata. The presence of the static asset alone
+does not exercise that protocol path.
+
+### Same-version native candidates
+
+Compare the wrapper and its extracted child with the same build manifest
+before dispatching a probe. A version string alone cannot identify the
+executable. A non-local wrapper refuses an existing same-version extraction
+whose archive marker differs. Preserve that installation and use a fresh
+private home for an independent candidate. Never delete a shared installation
+to force the comparison to pass. Run `TestRejectStaleReleaseExtraction` and
+repeat the conflicting-home check with the built executable.
+The native Work Items consumer test uses a private `HOME` on POSIX or
+`LOCALAPPDATA` on Windows for wrapper extraction. Changing only
+`DAKOTA_WORKITEMS_RCC_HOME` selects a different RCC cache and leaves
+the wrapper's same-version conflict in place.
+
+A skipped upload can also indicate reuse of an earlier artifact.
+Require first-attempt job history. In completed, non-skipped jobs check the
+lookup succeeded, the by-ID download was skipped and the upload never ran.
+A retained download or a missing step record blocks recreation even when
+the current artifact listing is empty.
+
+For private exposure probes, `test_exposure_owner_loss.py` exercises
+process contention and loss of a Linux owner. An active journal alone
+cannot prove the connector is owned by the reader. A foreign observer
+reports `owner_unverified` without claiming the owner died. After the
+recorded expiry it also reports `cleanup_pending`. Neither observation
+allows a new process to destroy resources or claim the connector stopped.
+A locally owned connector retains its cleanup handle after its process exits;
+`connector_running` reports its observed state separately from ownership. A
+dead or unverifiable process closes admission and marks cleanup pending until
+the watcher or explicit stop completes. The local subprocess regression does
+not establish remote provider revocation or public listener behavior.

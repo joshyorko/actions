@@ -28,6 +28,7 @@ updates:
   - actions
   - actions-http-helper
   - devutils
+  - robot-utils
   - templates/advanced
   - work-items
   schedule:

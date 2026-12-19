@@ -853,7 +853,12 @@ def test_run_summary_invalid_database_text_returns_service_unavailable(
     with create_db(tmp_path / "server.db") as db:
         with db.transaction():
             db.insert(RUN)
-            db.update_by_id(type(RUN), RUN.id, {"robot_package_path": b"corrupt\\xff"})
+            # Insert a real SQLite BLOB. Bound, valid UTF-8 bytes are decoded
+            # by the database adapter before reaching the summary projection.
+            db.execute(
+                "UPDATE run SET robot_package_path=X'636F7272757074FF' WHERE id=?",
+                [RUN.id],
+            )
 
         state = RunsState(db)
         monkeypatch.setattr(_runs_state_cache, "get_global_runs_state", lambda: state)
@@ -954,6 +959,11 @@ def test_run_api_openapi_distinguishes_legacy_summary_and_detail_contracts():
     assert {parameter["name"] for parameter in summary_operation["parameters"]} == {
         "run_type",
         "limit",
+        "search",
+        "day",
+        "status",
+        "action",
+        "package",
         "offset",
     }
     summary_fields = spec["components"]["schemas"]["RunListItemModel"]["properties"]

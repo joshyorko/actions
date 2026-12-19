@@ -188,7 +188,9 @@ export const useTriggerSchedule = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (scheduleId: string): Promise<{ execution_id: string; run_id?: string }> => {
+    retry: false,
+    networkMode: 'always',
+    mutationFn: async (scheduleId: string): Promise<ScheduleExecution> => {
       const response = await fetch(`${API_BASE}/schedules/${scheduleId}/trigger`, {
         method: 'POST',
       });
@@ -197,7 +199,8 @@ export const useTriggerSchedule = () => {
       }
       return response.json();
     },
-    onSuccess: (_, scheduleId) => {
+    onSettled: (_data, _error, scheduleId) => {
+      queryClient.invalidateQueries({ queryKey: ['schedules'] });
       queryClient.invalidateQueries({ queryKey: ['schedule', scheduleId] });
       queryClient.invalidateQueries({ queryKey: ['schedule-executions', scheduleId] });
       queryClient.invalidateQueries({ queryKey: ['schedule-stats'] });
@@ -215,7 +218,7 @@ export const useToggleSchedule = () => {
     }: {
       scheduleId: string;
       enabled: boolean;
-    }): Promise<Schedule> => {
+    }): Promise<{ id: string; status: 'enabled' | 'disabled' }> => {
       const endpoint = enabled ? 'enable' : 'disable';
       const response = await fetch(`${API_BASE}/schedules/${scheduleId}/${endpoint}`, {
         method: 'POST',

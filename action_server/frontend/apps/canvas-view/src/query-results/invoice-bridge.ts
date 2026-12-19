@@ -55,6 +55,22 @@ export function parseInvoicePage(value: unknown): QueryActionResult {
     };
 }
 
+/** Interpret host tool results without rendering metadata attached to an error. */
+export function parseInvoiceToolResult(value: {
+    isError?: boolean;
+    _meta?: Record<string, unknown>;
+}): { result: QueryActionResult | null; unavailable: boolean } {
+    if (value.isError) return { result: null, unavailable: true };
+    try {
+        return {
+            result: parseInvoicePage(value._meta?.["actions.invoicePage"]),
+            unavailable: false,
+        };
+    } catch {
+        return { result: null, unavailable: true };
+    }
+}
+
 export function createInvoiceAdapter(app: App): QueryResultsAdapter {
     const reviewCall = async (
         name: string,

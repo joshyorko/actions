@@ -1006,28 +1006,19 @@ def test_scheduler_admission_pins_pool_and_package_across_reload(monkeypatch, tm
     worker_started = threading.Event()
     allow_worker = threading.Event()
 
-    def dispatch(func):
-        result = {}
+    loop_responsive = threading.Event()
+    original_dispatch = run_in_thread.run_in_thread
+
+    def dispatch(func, **kwargs):
+        asyncio.get_running_loop().call_soon(loop_responsive.set)
 
         def worker():
             worker_started.set()
-            allow_worker.wait(timeout=5)
-            try:
-                result["value"] = func()
-            except BaseException as exc:  # pragma: no cover - surfaced by result()
-                result["error"] = exc
+            if not allow_worker.wait(timeout=5):
+                raise AssertionError("admitted worker was never released")
+            return func()
 
-        thread = threading.Thread(target=worker)
-        thread.start()
-
-        class Future:
-            def result(self):
-                thread.join(timeout=5)
-                if "error" in result:
-                    raise result["error"]
-                return result["value"]
-
-        return Future()
+        return original_dispatch(worker, **kwargs)
 
     def get_pool():
         return current_pool
@@ -1066,8 +1057,11 @@ def test_scheduler_admission_pins_pool_and_package_across_reload(monkeypatch, tm
     task.start()
     assert worker_started.wait(timeout=5)
     current_pool = new_pool
-    allow_worker.set()
-    task.join(timeout=5)
+    try:
+        assert loop_responsive.wait(timeout=2), "scheduler blocked the event loop"
+    finally:
+        allow_worker.set()
+        task.join(timeout=5)
 
     assert result["value"] == (True, "old-generation")
     assert len(old_pool.calls) == 1
@@ -1328,7 +1322,8 @@ def test_force_killing_wrapper_preserves_failed_receipt(monkeypatch, tmp_path):
         def poll(self):
             return self.returncode
 
-        def wait(self):
+        def wait(self, timeout=None):
+            assert timeout == 5.0
             self.returncode = -9
             return self.returncode
 

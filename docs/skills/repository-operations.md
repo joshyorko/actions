@@ -1,5 +1,154 @@
 # Repository Operations
 
+## Package inclusion and credential boundaries
+
+Keep Runtime credentials outside source. Reserve `.actions-private` for
+private material and `.api_key` for the Runtime key. ZIP and native snapshots
+omit these names, nested Actions and Robots homes and configured datadir state.
+Hard-linked files are refused because an alias can point to a private inode.
+Use an independent copy of authored content.
+Generated inventories reject explicit selections of these private names.
+A filename extension alone does not identify credentials. Move configured
+secret files out of the package before building.
+
+ZIP applies `package.yaml` exclusions, native snapshots apply Core defaults
+and Runtime state exclusions, and generated revisions require explicit bounded
+inputs. Check actual bytes using `test_package_build_boundary.py`,
+`test_rcc_runtime_source_snapshots.py` and `tests/contract_tests/test_source_staging.py`.
+Compare timestamps before and after a read through the same interface.
+On Windows, path stat can expose creation time as ctime while descriptor
+stat reports metadata change time. Check both timelines independently and
+retain file identity and byte-count checks. Exercise this distinction with
+`test_package_timestamps.py`.
+ZIP commits a completed archive by replacement. Check that a source change
+during open leaves the previous archive intact. Recheck Windows reparse
+behavior on Windows.
+
+For Windows snapshot qualification, include an equivalent spelling of the
+datadir in addition to a deep working directory. Keep the same generation
+identity across path spellings. When checking an actual worker PID from a
+Windows virtual environment, distinguish a Python launcher from its one
+interpreter child before sending the task.
+
+## Runtime failure and recovery controls
+
+- Reject invalid legacy Action input before creating a Run or artifact directory.
+  With `x-action-invocation-context`, the body envelope accepts only `body`
+  and a string `x-action-context` field. Retired data contexts are rejected.
+  This check follows ingress authentication. MCP uses its own wrapper and
+  native grants are checked separately. Run `test_server_request.py` to verify
+  a body-supplied request ID gets 422 without creating a Run, then confirm
+  the real Action reads the HTTP request ID on a valid envelope. Retain the
+  encrypted context cases in `test_server_headers_in_body.py`.
+  In `test_async_delivery.py`, force completion on both sides of async
+  acknowledgement. Observing successful callbacks from a packaged server
+  alone cannot establish the internal ordering.
+  A refused loopback listener exercises the transport budget. Preserve the
+  terminal result and keep the callback URL out of failure diagnostics.
+- In `test_async_run_cancellation_admission.py`, hold the Action worker
+  before its first instruction. Cancel the acknowledged Run and release
+  the worker. Verify persisted cancellation without acquiring a process.
+  On submission failure, check the original exception, terminal Run and
+  retirement of that exact registration. Callback delivery and keyed
+  Robot tests cover separate dispatch paths.
+- Pool contexts dispose their own pool and restore the last active context.
+  Check exceptional exits with idle and active workers in
+  `test_pool_and_import_boundaries.py`. A lease returned after disposal must
+  not warm a replacement. Check admission both before and after waiting
+  for capacity, and reject reload of a disposed pool. Initial warmup must
+  retire workers registered before a later startup error and retain the
+  original exception. Active disposal shares a ten-second retirement
+  budget, skips graceful exit frames and reports pending workers. The
+  separate RCC kill path bounds its final wrapper wait to five seconds.
+  Run `test_pool_shutdown.py` with the real worker tests. Resolve
+  non-snapshot relative imports against the datadir. Keep escaping symlinks absolute.
+- Acquire a nested SQLite SAVEPOINT before increasing transaction depth.
+  Deny creation with a SQLite authorizer and verify the same connection can
+  commit a later nested transaction. For captured descendants, use only the
+  remaining shared cleanup deadline after the wrapper exits. Retain process
+  identity and surface wait errors.
+- Legacy `/api/robots/run` performs RCC work in a background thread with a
+  thread-local database connection. Elapsed time includes preparation and
+  artifact collection and is persisted before terminal notification. Older
+  Runs may have no duration. A cancellation request in legacy Run state
+  does not establish process-tree cleanup or shutdown recovery. Register
+  the Run before insertion notification. The in-process semaphore orders
+  cancellation against terminal commit. A cancellation accepted first clears
+  a successful result. A failed commit retains cancellation ownership.
+  Compare the persisted duration with the terminal changes mapping on success,
+  failure and cancellation. The SDK caller's round-trip time is a separate
+  measurement. Use a real waiting task and probe unrelated HTTP traffic
+  during execution for responsiveness evidence.
+- Overview refreshes its loaded history and all-time Analytics summary
+  independently. Both exclude pinned Runs. All-time status totals must add
+  up to the summary count before showing drilldowns. Keep unrecognized
+  states in the total without inventing a filter. Older responses can omit
+  the breakdown. The Run status “Not run” does not measure pending approvals.
+  Exercise both SQL backends in `test_analytics_backend_parity.py` and
+  the independent failure and recovery paths in `OverviewActivity.test.tsx`.
+- Analytics daily buckets include today and zero-fill 1–366 UTC calendar
+  dates. Apply search and UTC day/status filters before the page limit.
+  Share the dashboard's daily view with `/analytics?days=7&status=failed`.
+  The chart and accessible table use the same series. Follow a nonzero cell
+  to the corresponding UTC date and status in Run History. Summary and
+  Action metrics retain their all-time scope. Verify independent query
+  failures and freshness in `AnalyticsWindow.test.tsx`. A single success
+  rate cannot establish a trend.
+  For PostgreSQL parity, exercise the generated workflow's
+  `ACTIONS_INVOICE_TEST_POSTGRES` and `ACTIONS_TEST_POSTGRES_URL` without
+  relying on the local `ACTIONS_TEST_DATABASE_URL` fallback. Required-mode
+  tests must fail when no owned database is configured.
+  Exercise a shared URL on an empty database and keep both filters usable.
+  In the product fixture, fail individual metric requests, retry one panel
+  and search the resulting Run History after following a daily count.
+  A scope containing only pinned Runs must still return the full calendar
+  with zero counts in every status bucket and no action identities.
+  Offset pagination can shift while Runs change. Unknown statuses cannot
+  drill down through the bounded model. Success rate counts passed and failed Runs. Duration averages exclude
+  missing durations. Verify with `test_api_analytics.py` on each backend.
+  In Run History, a measured zero duration is `0 ms`. Missing, negative
+  or nonfinite timing has no displayable duration. Keep the cancelled
+  Robot case in `RunHistoryFilters.test.tsx` distinct from a legacy null.
+  For installed Analytics checks, bind the installed distribution's direct
+  URL digest to the selected wheel. Seed nonterminal statuses after normal
+  startup recovery. Compare 30 UTC day keys in the HTTP series and bundled
+  dashboard in UTC and America/New_York, then follow a nonzero status count
+  and compare the exact Run identity. Preserve both screenshots.
+- `/api/runs/{run_id}/console` returns a UTF-8 snapshot of the last 256 KiB
+  of source bytes with a truncation flag. Refresh to see later output.
+  The Action worker reader flushes each complete line to the console file.
+  Check a short line while the worker waits for release in
+  `test_small_console_line_is_readable_while_worker_runs`. A terminal file
+  or an entry in `output.robolog` alone cannot prove live visibility.
+  Unstructured text does not establish severity.
+  Logs follows queued and running snapshots every five seconds. Pausing
+  console follow leaves status checks active. A terminal transition fetches
+  the final snapshot and stops polling. Verify status refresh errors, manual
+  retry, and selection reset with `frontend/__tests__/Logs.test.tsx`.
+  Include the console GET in the configured-key guard inventory. Check both
+  startup modes and exercise denial before reading the body or Run state.
+- Download a listed Run artifact with
+  `/api/runs/{run_id}/artifacts/binary-content?artifact_name=…`. Encode the
+  entire relative name as one query value, including any directory separators.
+  A path suffix containing the filename does not select an artifact. Check a
+  nested download in the browser, plus the attachment filename, unchanged
+  bytes, byte ranges, missing file and wrong-key responses against Runtime.
+  Keep the console preview on the bounded endpoint.
+  For conditional GETs compare validators from the open file at send time.
+  In `test_artifact_storage.py`, verify each multipart range has its own
+  content range and the multipart body length includes every delimiter.
+  HEAD ignores Range and reports the whole representation's length.
+  Check conditional requests before applying a GET range.
+  Recheck these cases on Starlette upgrades because its range dispatch
+  hooks are version-specific.
+
+- Robot discovery can omit malformed packages and report an empty environment
+  hash. A listed task does not establish execution readiness. A missing match
+  in loaded Run pages cannot establish that a Robot has never run.
+- Validate the bounded console fixture with the product-evidence Playwright
+  suite. Its fixture server must support the same Run-scoped console request
+  as the admin client. Keep the unknown-Run and unexpected-query refusals.
+
 ## Pinned RCC on a newer workstation
 
 The developer gateway validates RCC `v18.19.8`. A newer `rcc` on `PATH` can fail
@@ -114,6 +263,14 @@ The current resolver still requires Workspace-wide execute authority, even
 when a Deployment-specific grant exists. The candidate `capability_discover`
 tool is model-only and does not attach a Canvas resource; its source-level MCP
 tests do not establish ordinary installed startup or real-client proof.
+
+`/api/robots/catalog` scans local package directories. A matching path cannot
+establish Deployment identity or delegation lineage. Headless discovery returns
+authorized snapshot references and a typed input contract with readiness
+unchecked. Task lookup requires a negotiated authenticated model context and
+an exact Task ID. Internal child status requires a live parent fence, binding,
+exact child handle and current child read authority. A host UI needs its own
+authorized projection of these relationships.
 
 Use `rcc task script -r developer/toolkit.yaml -- python /absolute/script.py`
 through the activated cloud toolchain for an arbitrary bounded qualification
@@ -1436,7 +1593,7 @@ at 768px; a closed mobile sidebar must be hidden from visibility and focus until
 it is opened. Contract tests should cover both invariants, while real-browser
 verification remains a separate acceptance gate.
 
-The Runtime product-evidence lane is fixture-backed rather than a visual baseline: `npm run test:product-evidence` builds both Runtime and Canvas artifacts, serves the actual Runtime bundle through `scripts/product-evidence-server.mjs` on deterministic loopback port `4175`, and runs the strict, versioned `runtime-product-evidence-v1` API contract twice into isolated output directories. The loopback fixture admits only its declared run IDs and analytics resource, performs a streaming pre-dispatch admission that accepts only a completed empty body, does not buffer request bytes, enforces a 64 KiB cap, returns attributable 400 responses for non-empty or aborted bodies, returns 413 for declared or chunked overflow, and maps malformed, negative, or contradictory `Content-Length` parser errors to bounded 400 responses before closing the connection. It rejects unknown methods, paths, queries, and bodies, releases delayed responses when clients close, and the spec rejects browser requests outside `127.0.0.1:4175`. The spec uses finite Node `http`/`net` probes with sub-second timeouts for the body matrix, clicks the supported binary URL `/api/runs/run-passed/artifacts/result.json`, and awaits/asserts its exact status, content type, and bytes. Each run writes ignored screenshots and a manifest under its own `frontend/reports/product-evidence/{first,second}` directory; the manifest uses paths relative to that directory, hashes every screenshot, records source/Runtime/Canvas artifact hashes plus browser, OS, Node, and font-stack provenance, and hard-fails unless it has exactly seven complete records. The runner invokes `npm run validate:artifacts` before the browser runs and compares the two complete manifests byte-for-byte afterward. This proves repeatable fixture-backed Runtime rendering, Canvas artifact identity, and selected retrieval against the declared fixture, not a live Action Server deployment or final visual/design acceptance. Existing component visual specs remain separate and are not product evidence.
+The Runtime product-evidence lane is fixture-backed rather than a visual baseline: `npm run test:product-evidence` builds both Runtime and Canvas artifacts, serves the actual Runtime bundle through `scripts/product-evidence-server.mjs` on deterministic loopback port `4175`, and runs the strict, versioned `runtime-product-evidence-v1` API contract twice into isolated output directories. The loopback fixture admits only its declared run IDs and analytics resource, performs a streaming pre-dispatch admission that accepts only a completed empty body, does not buffer request bytes, enforces a 64 KiB cap, returns attributable 400 responses for non-empty or aborted bodies, returns 413 for declared or chunked overflow, and maps malformed, negative, or contradictory `Content-Length` parser errors to bounded 400 responses before closing the connection. It rejects unknown methods, paths, queries, and bodies, releases delayed responses when clients close, and the spec rejects browser requests outside `127.0.0.1:4175`. The spec uses finite Node `http`/`net` probes with sub-second timeouts for the body matrix, clicks the supported binary URL `/api/runs/run-passed/artifacts/binary-content?artifact_name=result.json`, and awaits/asserts its exact status, content type, and bytes. Each run writes ignored screenshots and a manifest under its own `frontend/reports/product-evidence/{first,second}` directory; the manifest uses paths relative to that directory, hashes every screenshot, records source/Runtime/Canvas artifact hashes plus browser, OS, Node, and font-stack provenance, and hard-fails unless it has exactly seven complete records. The runner invokes `npm run validate:artifacts` before the browser runs and compares the two complete manifests byte-for-byte afterward. This proves repeatable fixture-backed Runtime rendering, Canvas artifact identity, and selected retrieval against the declared fixture, not a live Action Server deployment or final visual/design acceptance. Existing component visual specs remain separate and are not product evidence.
 
 The build manifest validator rejects concrete Sema4AI product packages,
 vendored `actions-runtime-*` packages, `file:` dependencies, and GitHub npm
@@ -1991,9 +2148,21 @@ and `INPUT_SHA256` to the raw repository-owned input files. CRLF input bytes
 remain distinct from LF input bytes.
 The command runs inside each cp312/cp313 platform test environment after
 cibuildwheel installs its repaired `{wheel}`. The separate uncached cp312 canary
-keeps the exact published Core 1.0.2 and Helper 1.0.3 provenance checks and runs
-the same full installed-wheel probe. Source-wheel uninstall-order tests reuse
-that probe but qualify their own rebuilt wheels only.
+selects an exact companion profile by Runtime version: Runtime 1.0.4 uses Core
+1.0.2, HTTP Helper 1.0.3 and Work Items 0.4.4; Runtime 1.3.0 uses Core 1.1.2,
+HTTP Helper 1.0.3 and Work Items 0.6.0. It pins all three distributions and
+checks their resolver-report URLs and SHA-256 hashes before the same full
+installed-wheel probe. In PR candidate mode, Core and Work Items report entries
+must bind to the exact local candidate wheel paths and hashes while HTTP Helper
+remains public. `pip check` alone does not establish which companion artifacts
+the resolver selected. Source-wheel uninstall-order tests reuse that probe but
+qualify their own rebuilt wheels only.
+`--installed-wheel` checks the already-installed test environment; it does not
+install the Runtime wheel itself. For a local reproduction, use a fresh venv,
+install the Runtime and selected companion wheels with the verifier's
+`install_command`, then invoke the verifier with that venv's Python. Do not use
+the package's Poetry environment for this probe: its editable monorepo paths
+fail the source-checkout import guard.
 `{project}` is the package root, including the isolated manylinux `/project`
 copy. Exclude the monorepo parent from imports only when the package is
 `action_server` and the parent contains `AGENTS.md`, `actions/src`, and
@@ -2325,6 +2494,34 @@ checks alone does not prove this complete lint gate; run all three in order and
 address the first failure before treating lint as green. The configured
 `devutils` gates in `developer/toolkit.py` run `pytest tests` and `ruff check
 src tests`.
+
+Use the `release_task` fixture in `devutils/tests/test_invoke_utils.py` for
+mocked release commands. The Invoke helper changes the process working
+directory before calling the mock. Without restoration, pytest can remove
+the current directory at teardown and later publisher tests fail in
+`os.getcwd()`. Check isolation from `devutils/` with `poetry run pytest
+-o tmp_path_retention_policy=failed tests/test_invoke_utils.py
+tests/test_runtime_release_workflows.py`.
+
+Allocate external source-read and staging canaries with
+`tmp_path_factory.mktemp`. Under failed-only retention, pytest can reuse
+a passing case's `tmp_path` basename while sibling paths still exist.
+Deriving a sibling from that basename can fail before the containment
+assertion runs. Preserve an independent target outside the selected root.
+
+In the shared Runtime `base_case` fixture, import the packages in the
+session directory before copying the initial database to individual
+tests. Snapshot directories are recorded as absolute paths. Run
+`test_server.py::test_full_run` followed by
+`test_server_websockets.py::test_server_websockets` with `-n 0
+-o tmp_path_retention_policy=failed` to verify the second test can
+still execute the imported Action after the first directory disappears.
+
+Keep in-process listener tests from configuring the global Uvicorn
+loggers. Run the exposure listener cases before the transport credential
+redaction cases in one worker to catch changes to debug delivery. When a
+test changes `ACTIONS_HOME`, clear the cached `get_actions_home` both before
+the first lookup and during teardown.
 
 Action Server's `invoke lint` also runs Ruff check, Ruff format, and isort for
 `src` and `tests`; its `pyproject.toml` sets isort's Black profile. Isort checks
@@ -2843,6 +3040,16 @@ PostgreSQL-marked tests skipped because `ACTIONS_TEST_DATABASE_URL` is absent
 are unverified, not passing. Report source/SQLite, package,
 clean-environment, service, and remote-CI evidence as separate classes; no
 class substitutes for another.
+
+For the restricted PostgreSQL cases in `test_database_shared.py`, use a
+disposable non-superuser with database and schema CREATE privileges. The
+privilege probe revokes INSERT on its own temporary table. A healthy nested
+transaction acquires a SAVEPOINT, rolls back the denied write (42501), and
+admits a new write after restoring the grant. Separately, an already aborted
+transaction refuses SAVEPOINT (25P02). Check depth and reuse on the same
+connection. Concurrent callers on one `Database` have thread-local connections
+and serialized write transactions. Keep the independent-process checks.
+
 The pinned Dev Container does not install Go or `jq`: `test_binary_build` needs
 Go, and the Runtime recovery contract test directly executes `jq`. Treat those
 as environment prerequisites rather than changing product code or committed
@@ -3092,6 +3299,16 @@ commands, with artifacts under that task directory. `--no-build` verifies reuse
 of the already prepared toolkit. Remove disposable homes and temporary
 worktrees after retaining bounded receipts and unapplied changes.
 
+For Linux containers using a numeric UID without a passwd entry, check
+whether the launch environment supplies `USER` before diagnosing a missing
+RCC cache. With `USER` unset, the official Linux amd64 releases v18.20.0,
+v18.20.1 and v18.20.2 panic before ordinary cache handling. The offline
+[RCC #331 reproduction](https://github.com/joshyorko/rcc/issues/331) uses
+`holotree variables --no-build` with no cache. Adding only a synthetic
+`USER` in that fixture gives the expected refusal, exit 6. This control
+does not verify a usable environment. Recheck the unset case when the
+consumed release changes.
+
 Frozen acceptance workflows retain RCC18.19.3 with their fixed source/native
 artifact identities; they are compatibility evidence, not the current primary.
 For example, frozen Runtime `d642a3ac24f8da85101538bdfdf59b509fd74bfb`
@@ -3141,6 +3358,13 @@ python templates/packaging/build_embedded_bundle.py \
 
 Action Server seeds its settings cache from these package-owned assets, validates the
 bundle hash and every archive member, and atomically installs only verified archives.
+For the MCP v2 showcase, run the integration-marked
+`test_embedded_mcp_v2_showcase_template_end_to_end` separately from portable
+checks. Keep `actions_sync=True` and `lint=True` when starting a fresh project.
+Resource-template parameters need documentation even when tool and prompt
+arguments are already documented. Compare source members with the individual
+ZIP, that ZIP with the outer bundle, and the bundle hash with its metadata.
+Archive equality alone cannot establish startup.
 The embedded bundle is the sole runtime authority: project creation performs no
 metadata or archive network request. The production inventory is `minimal`,
 `basic`, `advanced`, `workflow-producer-consumer`, and `mcp-v2-showcase`; the
@@ -3178,6 +3402,23 @@ with a short bound only: a descendant may inherit the pipes, so unbounded
 `communicate()` can block before identity-checked cleanup runs.
 
 ### Action Server tunnel verification
+
+Named Cloudflare mode validates its HTTPS URL before spawn and drains both
+pipes with bounded readers. The recorded port does not configure or verify
+named ingress. Quick mode supplies the requested local port. A running
+connector alone cannot establish edge readiness. Keep source simulation,
+installed native operation and live client receipts separate.
+
+Gate 0 in the [authorization draft](../design/mcp-authorization-draft.md)
+remains a prerequisite for managed profiles. A connection would hold reusable
+provider configuration, a profile would bind a package and explicit permissions,
+and an activation would own a time-limited listener and connector. Lease expiry
+and OAuth grant revocation need independent evidence.
+
+The admin SPA has no general authorized Data or Knowledge result viewer.
+Use the Runtime MCP endpoint with a host supporting the authenticated app
+and model audiences. Canvas resource URIs are not browser routes. Any operator
+viewer must preserve sealed-result and Workspace authorization.
 
 Community `--expose` startup tries the selected or available open-source tunnel
 providers, logs a bounded failure when all providers fail, and leaves the
@@ -3788,6 +4029,12 @@ recovery does not prove descendant coverage. A controlled retirement whose
 snapshot fails remains pending. Process ownership created after the last
 successful snapshot can still escape observation.
 
+On Linux, run `test_owned_linux_descendant_cleanup_after_capture` with
+both wrapper lifetimes. It records a SIGTERM-resistant child's PID and
+creation time before detaching or terminating the wrapper. The real-clock
+check allows scheduler overhead. Use the controlled-clock cases in the
+same file for the exact remaining wait budget.
+
 The preloaded worker treats JSON-RPC `method: "exit"` as an orderly consumer
 stop. Because command execution is synchronous in that consumer, an active
 Action completes before exit is observed; commands queued after the exit frame
@@ -3960,6 +4207,30 @@ The outer Dakota CLI refuses an existing receipt path before resolving toolchain
 environment keys or creating CLI supervisor state. The worker retains its
 `O_EXCL` receipt creation check to close the later race; rejected reruns preserve
 the existing receipt byte-for-byte and must use a fresh path for a new attempt.
+
+The Dakota candidate-wheel gate builds Core and HTTP Helper from the
+selected checkout. It matches each wheel filename and its distribution
+metadata to the corresponding Poetry project, then checks both reported
+versions in the executed Action. A retained Robot preparation does not
+replace this gate's fresh RCC home. Check available space before starting
+the cold build and keep provider refusal separate from warm execution.
+Bind the Runtime's `ACTIONS_HOME` and the lifecycle probes' `ROBOCORP_HOME`
+to the same private directory. Otherwise the probes can report an absent
+artifact after a successful Run. Both success and failure receipts must
+identify the verified candidate wheel versions.
+
+RCC 18.20.0 includes the OS home and controller in its materialization
+identity. Keep `HOME` unchanged between Runtime and direct probes even
+when both share the same RCC store. A ready record alone cannot establish
+reuse by another identity. An unavailable provider returns 503 for the
+digest's metadata first. To test provenance refusal separately, the second
+probe reports only that metadata attachment as absent and returns 503
+for provenance. Require both refusals before crediting the negative cell.
+Neither proves that the offline warm Action executed.
+With the selected provider unavailable, a local acquire can verify the
+same digest while the restarted Runtime still requests metadata and
+refuses execution. Retain the failed warm and zero-request cells. Never
+clear the provider argument or substitute a local trust decision.
 
 The Dakota candidate-wheel harness records separate unauthenticated rejection,
 authenticated Action, SQLite, artifact verification, wrapper exit and process
@@ -6150,6 +6421,26 @@ check unchanged Run/Attempt and execution counts, and exercise foreign-principal
 foreign-workspace and persisted-revocation denials before deleting the owned
 fixture. The completed-job PostgreSQL probe passes these checks; it does not
 qualify restoration of a live or unknown launch.
+
+The archived a59 component probe in
+`docs/program/evidence/actions-next-327/recovery-20261026/a59-ci-checkpoint/postgres-object-restore/`
+omitted ownership and ACLs. Its terminal journal was part of the Run result.
+Keep that evidence separate from the completed-job probe above.
+
+From `action_server/`, run the additional Linux control with
+`ACTIONS_TEST_POSTGRES_RESTORE=1 poetry run pytest -n 0 tests/action_server_tests/test_offline_runtime_recovery.py`.
+It requires the repository's pinned PostgreSQL image already present on a
+local Docker Engine. The test starts an isolated loopback database and checks
+public table and sequence owners and ACLs, including an explicit read grant,
+after restoring a custom dump to a second database in the same cluster.
+The fixture pins the dump alongside sealed output and a completed SDK
+attachment in the offline manifest. Only the PostgreSQL tools restore SQL.
+Verify a foreign actor cannot read the output and a retained
+Robot launch still requires reconciliation with no new adapter call.
+This fixture closes its own writers, reuses the cluster roles and retained
+preparation, and simulates loss after intent. It cannot attest production
+quiescence, an atomic cross-store snapshot, cluster role recovery, schema
+or default privileges, fresh installation or external effects.
 This
 same-version service-composition test does not establish ordinary CLI PostgreSQL
 configuration, active-effect recovery, cache-loss recovery or schema downgrade.
@@ -7413,9 +7704,10 @@ capability and plan references, and an actual retained direct plan. Preserve
 resolver authorization, sole locked default plan and all profile identity checks.
 
 Dependency/default audits distinguish runtime acquisition, implicit local service
-discovery, signing metadata and pinned provenance verification. Legacy PID-file
-service discovery is active coupling even without a cloud hostname. Signing
-homepage metadata affects artifact identity without being a network destination.
+discovery, signing metadata and pinned provenance verification. An invoked legacy
+PID-file discovery path is active coupling even without a cloud hostname.
+Trace startup call sites before classifying a retained helper. Signing homepage metadata
+affects artifact identity without being a network destination.
 A pinned reference checkout in release verification is a build-time availability
 dependency; any offline replacement must retain independent provenance assurance.
 Historical data directories, explicit compatibility aliases and legal attribution
@@ -7581,6 +7873,31 @@ authorized completed Action result (including its declared result_json envelope)
 then map each search parameter to immutable inputs. Require actual child rejection
 of undeclared/changed-parameter lookups, real success/failure receipts and authorized
 artifact rereads after process restart. Keep compiler checks separate from execution.
+
+`action_server/scripts/qualify_lane_b_installed_knowledge.py` checks complete
+page inventories against independent expected hits, cross-page provenance
+and retained bytes. Obtain the pages through the authorized lifecycle.
+The checker alone cannot establish HTTP authorization, installed execution
+or an actual restart.
+
+For a Linux build with DuckDB, run `poetry run python
+scripts/verify_installed_knowledge.py --source-sha "$SHA" --build-manifest
+"$MANIFEST" --prepared-rcc "$PREPARED" --receipt "$NEW_RECEIPT"` from
+`action_server/`. Use the trusted preparation for the exact bytes of
+`scripts/knowledge_fixture/package.yaml`, or replace `--prepared-rcc` with
+`--rcc` and the pinned binary path to prepare a private environment. The
+fixture uses Core 1.1.0 inside the generated Action. It exercises local
+operator setup, two pages, failure, authorized HTTP rereads and a new
+search after restart. It also removes the search deployment's read grant
+through the offline owner command. The same authenticated caller must lose
+access to that output while the ingestion corpus remains readable. Restore
+the exact grant and compare retained bytes before a new search.
+Keep the supplied build manifest and the clean-source
+record separately. This is a local frozen Runtime check.
+
+The browser-origin fixture publishes the Node PID through an exclusive
+temporary file and rename. The delayed publication test verifies the PID.
+Use the deadline integration test separately for Chromium descendant cleanup.
 
 Installed acceptance harnesses bound offline operator CLI calls and run under a
 dedicated subreaper supervisor. Stopping only the Runtime PID does not prove cleanup
@@ -8303,3 +8620,436 @@ generation unchanged, and a damaged active generation falls back to a retained
 verified generation. Keep historical starter IDs available while replacements
 and their compatibility path remain incomplete; do not shrink the embedded
 bundle as part of a review-only catalog handoff.
+
+### Interpreting local lock contention
+
+Use the complete decimal PID from the first line of the mutex receipt for
+diagnostics. A live PID alone cannot establish ownership or justify killing
+a process. Check `test_mutex_diagnostics.py` against both Runtime mutex
+implementations and the developer test helper. A timeout warning can precede
+continued waiting when the caller leaves `raise_error_on_timeout` disabled.
+Keep a long-running Robot readiness probe separate from other RCC consumers
+when measuring cold and warm latency.
+
+The browser-origin tests explicitly enable Chromium sandboxing. A successful
+product-evidence fixture run does not qualify that browser isolation gate.
+Check host user-namespace support before interpreting missing Chromium
+descendants as an application cleanup regression.
+
+### Package roots and Runtime homes
+
+ZIP and native snapshots reject package roots at or below the resolved
+Actions or Robots home. A home nested in authored source is omitted.
+On Linux with Python 3.12, ZIP traversal omits an external directory link
+and a native snapshot rejects it. Run `test_package_build_boundary.py`
+for actual output checks. Windows junctions and explicit generated
+staging have separate acceptance requirements.
+
+### Worker reader retirement
+
+Keep the original stdout, stderr and protocol reader threads through
+retirement retries. Join them within one shared deadline. A live reader or
+an unconfirmed join keeps capacity unavailable. A reader error is diagnostic.
+A crash without a pre-exit descendant snapshot remains unverified even after
+reader exit. Run `test_worker_reader_retirement.py` with
+`test_actions_process_pool.py` in a fresh pytest temp directory. The first
+holds a real pipe reader open across child reap. The second covers actual
+pool construction, reuse, crash and disposal.
+
+### RCC provider startup reader cleanup
+
+Retain the original startup pipe reader separately from process-tree ownership.
+On startup failure, verify the same owner/process and owner/reader bindings,
+observe that reader under the remaining absolute cleanup deadline even when
+tree capture is unavailable, and keep reader evidence separate from
+process-signal authority and tree-reap completion. A fixture-reported provider
+PID may belong to a Python redirector's child; bind it to a captured
+root/descendant identity and birth before asserting cleanup. Run
+`test_provider_startup_cleanup.py` with direct and redirector fixtures,
+unknown-owner refusal, same-reader deadline retry, and fixed liveness-error
+cases.
+
+### Inspecting individual Runs
+
+Request `id`, `numbered_id`, `start_time` and `status` as repeated `fields`
+parameters on the Run fields endpoint. This exact set uses a SQL projection
+on database hits and excludes scoped Runs. Other field sets retain the
+legacy full-Run behavior. Missing database rows can fall back to the
+artifact binding manifest. That path can decode complete Run metadata and
+is not bounded in memory. Keep authorization and binding validation intact.
+
+### Candidate identity negatives
+
+Test Core and Work Items independently with a same-version public wheel
+substituted for the local candidate and with a mismatched digest at the
+correct local URI. Version equality cannot prove build identity. Retain
+the resolver report and verify each URL and digest before installed probes.
+Keep these substitution cases in `devutils/tests/test_runtime_release_workflows.py`
+separate from the public resolver check. For the latter, retain the clean
+installation report plus an isolated resolver failure for each omitted companion.
+
+### Overview and inspection acceptance
+
+Overview counts cover the loaded summaries. A status link opens filtered
+history over accessible Runs. Exercise catalog and Run failures independently.
+An unavailable catalog must leave loaded Run triage usable. A denied history
+must hide previous counts, activity and freshness while keeping the available
+catalog. The attention link selects the most recent failed Run in loaded
+history. It cannot identify unresolved business effects. Exercise each link through the product fixture,
+including the summary filter allowlist and pagination. Logs and Artifacts
+should request the four-field header on entry. Only explicit inspection
+on Logs should request complete inputs and results. Check the metadata,
+console and detail requests independently in Chromium.
+
+An empty Run History still needs its live connection status, filters and
+manual refresh. Use `RunHistoryEmpty.test.tsx` to distinguish an empty
+loaded history from a filtered search with no matches. An offline snapshot
+cannot establish that there are no Runs on the server.
+
+Exercise partial Overview failures in both directions in the compiled
+browser fixture. For keyboard Schedule intervention, provide the timezone
+list as well as the schedule and execution history. Dismissing confirmation
+must leave the request count unchanged. Accepting it once must refresh the
+planned time without erasing the last recorded attempt.
+
+In the compiled navigation fixture, check nested log and artifact routes
+at 320, 768 and 1440 pixels. Verify the current link, keyboard focus and
+forced-color visibility separately from the scoped axe rules. Wait for
+fonts and finite animations before comparing screenshot bytes. Keep the
+exact repeatability check enabled. These browser checks do not establish
+screen-reader behavior on every platform.
+
+### Interpreting a full Runtime run
+
+For a non-snapshot import check, run the datadir, external and escaping-link
+variants of `test_non_snapshot_import_resolves_relative_to_datadir_not_cwd`
+from outside the repository using the installed wheel. Verify module origins
+and candidate hashes separately from source-mode tests.
+
+Record the launch commit, worktree status and command alongside JUnit and
+complete failure traces. A progress line cannot identify the failing assertion
+or establish coverage of later source changes. Use a separate temporary
+directory for a serial reproduction. Do not attribute a timeout to load
+without evidence from the failing path.
+
+The Knowledge corpus-lifetime test publishes a seed ingestion before it
+changes source-log expiry. A rejection during ingestion does not exercise
+search or expiry. Inspect the exception context locally using only synthetic
+data. Total test duration includes fixture setup and cannot prove operation
+deadline or lease expiry.
+
+For an owned PostgreSQL fixture, the shared transaction and concurrent
+migration tests use `ACTIONS_TEST_DATABASE_URL`. The 22-to-23 child-lineage
+migration and prelaunch replay use `ACTIONS_INVOICE_TEST_POSTGRES`. Require
+the latter with `ACTIONS_REQUIRE_INVOICE_PROVIDERS=1`. Never point these
+tests at a live database.
+
+The Dakota UI test requires the source-bound native manifest and measured
+frozen or embedded payload. Its consumer tests require frozen and Go-wrapper
+binaries, measured Core and Work Items wheels and an isolated RCC home.
+Follow `.github/workflows/frontend-build-unauthenticated.yml` for artifact
+production. A source pytest run or an isolated wheel cannot qualify these
+native gates.
+
+When checking Overview filters, seed each requested status. Assert the
+summary response and History selection together. Verify the Logs and
+Artifacts metadata requests before opening the inputs and result inspector.
+A missing artifact directory produces an empty list. The artifact-list and
+console handlers still retrieve the Run internally. Bounded HTTP responses
+do not establish bounded server memory.
+
+### Analytics backend parity
+
+`test_analytics_backend_parity.py` checks the same fixed dates, UTC day
+boundaries, literal search characters, status totals, duration samples and
+pre-pagination filters against SQLite and PostgreSQL. Use a disposable
+PostgreSQL fixture with schema privileges via `ACTIONS_TEST_DATABASE_URL`.
+Require it for the service run and check that both parameter groups ran.
+
+### Artifact inspection
+
+The Artifacts page previews only the exact console inventory entry through
+the existing bounded console route. Keep the result inert text and show
+truncation or refusal. Other files remain downloads. A Run-ended snapshot
+does not establish file immutability. Use `test_artifact_preview_boundary.py`
+to check a real scoped Run pin is denied before storage access.
+
+### Legacy Robot admission and cancellation
+
+The local Robot admission limit uses `--max-processes` independently of the
+Action pool. A full Robot allocation returns 429 before creating another
+Run. Once graceful shutdown starts, new Robot admission returns 503.
+The active Run state owns the reservation until rollback or terminal commit.
+Never retry an uncertain launch based only on a disconnected HTTP client.
+Use `test_robot_disconnect.py` to exercise a failed ASGI send through the
+actual route. Manually running a background callback misses this handoff.
+
+Test cancellation while waiting for the RCC mutex, at the final preparation
+or task spawn and while the child is running. The per-Run guard orders
+cancellation against spawn but is released before child execution completes.
+Use `test_b8_process_cancellation.py` and `test_robot_legacy_lifecycle.py`.
+A cancellation request is distinct from process-tree stop confirmation.
+Database connection or commit failure can still require operator recovery.
+Do not reuse an unfinished lease or infer distributed ownership from local
+admission.
+
+### Exposure lifecycle feasibility controls
+
+For platform-specific filesystem helpers, run the locked Runtime type
+checker with both the native platform and `--platform win32`. Use
+`--namespace-packages --explicit-package-bases --follow-imports=silent src tests`
+from `action_server/`. Keep Linux-only imports and OS operations inside
+their platform guards and preserve the unsupported-platform refusal.
+After relocating an import, run `poetry run invoke lint`. The configured
+Isort check also covers spacing left behind at module scope.
+
+`ExposureSession` is an internal, injected control-plane seam. There is no
+remote management transport or new operator CLI. It uses the existing
+`TunnelManager`. Run `test_exposure_reconcile.py` with temporary private
+Actions home and a stateful in-process provider. Lose the reply after
+each create and delete, restart the local object, and check operation
+counts and unrelated resources. An empty search cannot confirm removal
+of an object whose ID is known. Require an exact read and an unchanged,
+dedicated binding before deletion. A denied, ambiguous or offline result
+keeps cleanup pending and must not remove protection.
+
+Inactive profile reuse requires no management lookup. An active connector
+belongs to its activation. Stop must retain ownership until confirmed, even
+under repeated cancellation. Local admission closes on either deadline.
+Durable state and process identity are different proofs. A new process cannot
+claim another connector based on a journal alone. These controls do not
+qualify a cloud edge, provider entitlement or real client.
+
+### Local OAuth protocol checks
+
+Use `test_loopback_oauth_sdk_fixture.py` for the locked client's discovery,
+resource mismatch, S256, refresh, revocation and token separation. The
+transport is synthetic. This is not an execution of the upstream conformance
+suite. The independent `test_exposure_assertion.py` verifies signed assertions
+with fixed trust, bounded refresh, rotation, stale keys and failures.
+A signed subject or email alone does not establish human enrollment.
+The injected JWKS fetcher does not certify HTTPS, redirect handling or
+streaming limits on a real origin.
+
+### Private MCP feasibility boundary
+
+`ExposureView` borrows ordinary catalog callbacks. It is never registered
+by default. The test listener accepts only the exact MCP path, method,
+host and allowed origin. The protocol wrapper does not confer installation
+owner, native app, managed worker or Tasks authority. Deny before metadata
+and body access. Keep the caller separate from headers and recheck at
+Run admission after validation, including under revocation and reload.
+
+Use the same scoped catalog for compact and direct discovery and dispatch.
+Preserve historical builtin reservations and reject changed contracts,
+guessed aliases, stale revisions and newly added capabilities. Exercise
+separate profiles, competing signed subjects and expiry between request
+authentication and dispatch. Check IPv4 and IPv6 listener refusal after stop
+and sample administrative routes. An OS bind conflict does not verify a
+live managed edge. Keep the real ChatGPT and Codex steps in the Gate 0
+authorization draft open.
+
+### Exposure wire preflight
+
+The Cloudflare schema subset in `test_exposure_wire.py` records types and
+field names. A selectable permission group cannot establish an effective
+grant or Managed OAuth entitlement. Validate endpoint, OAuth resource,
+authorization server, assertion issuer, application audience and callbacks
+against independent expectations. The pinned tunnel rule requires a hostname
+while the terminal HTTP 404 catch-all omits one. Refuse to certify that
+combination until the provider and approved live client flow confirm it.
+The offline tests make no provider request.
+
+### Cancelled Robot evidence
+
+A legacy Robot that actually spawned may leave a console and an RCC
+environment freeze. Collect the configured task output using Run artifact
+storage before publishing the cancelled terminal state. Compare the spawn
+counter across the task launch, not environment preparation. Queued and
+refused launches must not claim files from earlier executions. Use a fresh
+package output directory for each concurrent worker.
+
+Cancellation neither releases a Work Item nor proves an external effect
+did not occur. Inspect the current lease, epoch, delivery and effect
+receipt before reconciliation. Preserve ambiguous effects for review.
+Never automatically repeat a prediction or report after an uncertain exit.
+
+Run `scripts/verify_native_history.py` with an isolated home for each
+qualification. The wrapper must not inherit a prior same-version extraction.
+Assert the loaded row count before and after reconnect, response size, the
+summary WebSocket and explicit detail retrieval. An offset page count is
+not a snapshot of the total.
+
+When reusing fixtures from other test modules, bind the fixture objects
+directly and keep only the shared fixture module in `pytest_plugins`.
+Collect the original and dependent modules together with xdist. Selecting
+a single file can hide collection-order errors.
+
+A reload snapshot must not copy the process-local admission lock.
+If rollback restores a distinct catalog object with the same generation
+identifier, rebuild guarded callbacks for that object. Exercise
+`test_actual_reload_closure_compensates_nondurable_sqlite_commit` alongside
+the scoped alias tests.
+
+A non-cancellation RCC error before task spawn can leave a Runtime
+diagnostic. It must not copy an earlier package output. Exercise the
+`refused` case of `test_legacy_robot_background_cancellation_and_event_loop`.
+After a spawn, collection snapshots the configured directory and does not
+prove per-file creation provenance. Keep outputs isolated per worker.
+
+In the injected control-plane test, distinguish invalidating a connector
+credential from stopping its connected replicas. Verify both before
+forgetting the owned connector secret. Confirm dedicated application grant
+revocation independently. A missing resource without that retirement
+receipt is inconclusive. Retain cleanup pending and keep protection in
+place. Use `test_exposure_retirement.py` for interrupted acknowledgements
+and stalled steps. These are local controls, not a live provider receipt.
+
+For the Runtime table update benchmark, retain the paired mount and
+update samples with `npm exec vitest -- run __tests__/performance/Table.perf.test.tsx
+--maxWorkers=1 --silent=false`. Compare the same worker count and changed-cell
+pattern. Memoized cells can skip unchanged primitive children. Verify changed
+values and retained row identities as well as the ratio. A single-worker
+sample does not replace the full frontend suite or measure browser layout.
+
+For packaged shell interaction checks, run `npm run test:product-evidence`
+from `action_server/frontend/`. Verify collapsed accessible names and
+keyboard expansion, the mobile menu's changing accessible name and focus
+return after routing, and Canvas host guidance without an admin browser
+link. These checks exercise Chromium against the fixture server. They do
+not qualify rendering inside an MCP Apps host.
+
+Scope artifact inventory responses to the selected Run and latest refresh.
+Discard earlier responses after navigation or a newer request. Remove the
+console preview when its inventory entry disappears and indicate metadata
+refresh failures. Cover these cases in `ArtifactsIsolation.test.tsx`.
+
+For Logs, use the keyboard to switch between Console and Full Log. Test
+queued and terminal empty snapshots separately. A transient network error
+may leave a labelled previous snapshot visible. Preserve its truncation
+warning while the tail remains visible. A 401, 403 or 404 must
+not expose cached output. Check the full-log response separately, including
+the configured-key middleware's plain-text refusal and the log route's
+missing-file JSON. Never parse the execution log itself to infer Run state.
+
+For read-only Schedule checks, use disabled synthetic schedules and verify
+their enabled flags and Run and execution counts after inspection. Check an
+authenticated failure linked to a Run and an empty history independently.
+An HTTP receipt does not qualify browser focus or sandbox startup.
+A manual trigger waits for the scheduler before responding. A missing
+acknowledgement leaves the outcome uncertain. Submit once, refresh execution
+history after success or error and check the recorded attempt before any
+manual retry. Exercise this interaction with `ScheduleTriggerOffline.test.tsx`.
+
+Compare the trigger response, execution history and terminal Run when testing a
+failing scheduled Action. The execution links the Run at admission, in the Run
+insert transaction. A receipt for a queued Work Item confirms submission only.
+After a dispatch or seed with an uncertain outcome, inspect the linked Run or
+queue before intervening. Automatic retries apply to pre-dispatch errors only.
+Older executions can contain a single result ID without a recorded target kind.
+Do not infer a Run link from that value.
+
+The scheduler consumes the observed due slot in the same transaction as the
+execution record, including a skipped one-time slot. A later edit must survive
+completion of an older Run. Manual triggers leave a recurring plan in place.
+The one-time form sends a local wall time in the selected timezone. A skipped
+or repeated daylight-saving time requires an unambiguous time or an explicit
+offset. Exercise interruption, concurrent edits, post-insert failures and
+wall-time boundaries in `test_schedule_outcomes.py`.
+
+Use `next_run_at` for the planned fire and `actual_start_time` for the observed
+start. Display both in the schedule timezone. Label a browser's UTC fallback
+explicitly and leave invalid or offset-free times unavailable. The toggle
+acknowledgement supplies an ID and status. Refresh the schedule for its
+current plan.
+
+Schedule execution history is ordered by `actual_start_time` descending; the
+page requests one row per schedule. The execution response supplies optional
+`error_message`, `error_code` and `skip_reason`, and a Run log link is valid
+only when that response supplies `run_id`. Exercise recorded failure, skipped,
+empty and unavailable history separately in `SchedulesPage.test.tsx`.
+The trigger response reports an execution status; its acknowledgement alone
+does not establish that a Run succeeded.
+
+### Robot Utils independent PyPI release and Work Items coordination
+
+`actions-robot-utils` is released independently of `actions-runtime` through
+`.github/workflows/robot_utils_release.yml` (tags `actions-robot-utils-X.Y.Z`,
+protected `pypi` environment, `PYPI_TOKEN_ACTIONS_ROBOT_UTILS`). Its `verify`
+job runs `ruff`, `mypy`, `pytest`, `poetry build`, exact wheel/sdist inventory
+and SHA-256 manifest checks, `twine check --strict`, and
+`robot-utils/scripts/verify_clean_wheel.py`. The clean-wheel verifier checks
+that the wheel omits root `actions/__init__.py` and exercises both a base
+isolated install (verifying `actions-work-items` is not pulled) and an isolated
+`[work-items]` install (with optional `--work-items-wheel` for pre-release
+candidate qualification). Keep `robot-utils` listed in `.github/dependabot.yml`
+and `.github/workflows/_gen_workflows.py` `owned_directories`.
+
+Coordinating the `1.4.0` / `0.6.1` / `0.1.0` release line preserves exact
+release order and fail-closed registry checks:
+- `actions-core` (`1.1.2`) and `actions-http-helper` (`1.0.3`) have zero source
+  changes and remain at their published PyPI versions.
+- `actions-work-items` advances to `0.6.1` (patch-compatible: `#391` ordinary
+  DocumentDB orphan recovery return IDs, SQLite reconciliation hardening, and
+  public `ClaimRejected` export) and must be published first via
+  `work_items_release.yml`.
+- `actions-runtime` advances to `1.4.0` (`publication_mode` enabled, requiring
+  `actions-work-items>=0.6.1,<0.7.0`). `verify_published_runtime_floor.py`
+  retains historical `1.0.4` and `1.3.0` public-floor canaries in
+  `EXPECTED_PUBLIC_PROFILES` and adds `CANDIDATE_PUBLISHED_BASE_PROFILES["1.4.0"]`
+  so candidate qualification (`--candidate-sdk-wheelhouse`) binds published
+  Core `1.1.2` + Helper `1.0.3` + the candidate `0.6.1` wheel, while public-only
+  `1.4.0` verification (`candidate_sdk=None`) fails closed until `0.6.1` is
+  published on PyPI and pinned into `EXPECTED_PUBLIC_PROFILES["1.4.0"]`.
+  - Release controller signing gate: `.github/workflows/runtime-release.yml` and
+    `runtime_release.py:validate_native_signing` fail closed on `windows-x64`
+    whenever `publication_enabled=true` (`version > 1.3.0`) and all five
+    `WIN_SIGN_AZURE_KEY_VAULT_*_ACTIONS_RUNTIME` secrets are not configured.
+    Without Windows signing secrets, unsigned `1.4.0` publication uses the
+    existing two-phase route (`runtime-release-prepare.yml` with
+    `platform_profile=linux-windows`, two `runtime-release-backup.yml` copies
+    registered in `action_server/release-bundle-backups.json`, then
+    `runtime-release-publish.yml`). Because `runtime_release_button.py` does not
+    call `verify_companion_versions` against PyPI, operators using the unsigned
+    button path must verify `actions-work-items==0.6.1` is live on PyPI before
+    dispatching `runtime-release-publish.yml`.
+- `actions-robot-utils` (`0.1.0`) publishes independently via
+  `robot_utils_release.yml`, stays compatible with `actions-work-items>=0.6.0,<0.7.0`,
+  and resolves `ClaimRejected` from `actions.work_items` on `>=0.6.1` with a
+  lazy fallback to `actions.work_items._fencing` on published `0.6.0`. Initial
+  PyPI publication requires configuring `PYPI_TOKEN_ACTIONS_ROBOT_UTILS` on the
+  `pypi` environment (account-scoped token for first upload, then rotate to a
+  project-scoped token).
+
+### Exposure shutdown, private-root boundaries, and Cockpit controls
+
+`_community_expose_lifespan` (`_server.py`) cancels both the initial `call_later`
+timer handle and any in-flight `_start_community_expose` startup task (via
+`cancel_expose_startup`) before awaiting `community_tunnel_manager.stop()`. Dead
+third-party tunnel downloaders (`download_bore`, `download_cloudflared`, and
+their constants/location helpers) are removed from `_community_expose.py`;
+`bore` remains disabled because plain-HTTP exposure is rejected. The offline
+exposure feasibility helpers (`_exposure_policy.py`, `_exposure_state.py`,
+`_exposure_connectors.py`) are unit-tested modules not yet wired to HTTP/CLI
+routes. `ExposureView` fails fast with `MCPError(-32602)` before worker launch
+when an exposed Action declares an `OAuth2Secret` parameter without configured
+outbound `IN_MEMORY_SECRETS`, rather than inheriting browser cookies or raising
+an opaque worker error. `foundry/bootstrap.py` enforces an explicit Linux-only
+platform guard (`sys.platform != "linux"`); Windows Foundry runtime parity
+remains deferred.
+
+`private_roots` (`package/private_paths.py`) rejects packaging or snapshotting
+when `settings.oauth2_settings` or `ACTION_SERVER_OAUTH2_SETTINGS` resolves
+inside the package root (outside excluded homes/datadir), naming the relative
+filename and remediation without leaking file contents.
+
+In the Runtime Cockpit, `RunHistory.tsx`, `Logs.tsx`, and `Robots.tsx` expose
+explicit cancellation (`POST /api/runs/{run_id}/cancel`) for active
+(`NOT_RUN`/`RUNNING`) runs, direct SPA `/artifacts/<runId>` links, and
+distinct `401`/`403` denied vs `404` missing vs unavailable artifact error
+states (`Artifacts.tsx`). `RunTaskDialog` sends `X-Actions-Robot-Dispatch-Id`
+on `/api/robots/run`; `Actions.tsx` drills down with exact
+`/runs?action=<name>&package=<pkg>`, renders `ActionPackage.version`, and
+gates legacy Work Items hooks on dialog open state. `runtime_release.py`
+companion PyPI preflight requires at least one non-yanked `.whl`
+(`bdist_wheel`) in PyPI's `urls` metadata.

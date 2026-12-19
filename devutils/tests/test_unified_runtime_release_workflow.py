@@ -76,9 +76,10 @@ def test_unified_workflow_calls_the_agreed_controller_contract_in_order():
 
     assert resolve_job["steps"][0]["name"] == "Verify community dispatch"
     assert "resolve --root . --output release-plan.json" in normalized
-    assert (
+    assert any(
         "assemble --plan release-plan.json --artifacts artifacts --output release-bundle"
-        in normalized
+        in run
+        for run in assemble_steps
     )
     assert any(
         "verify --bundle release-bundle --expect-unpublished" in run
@@ -323,3 +324,36 @@ def test_legacy_prepare_and_publish_workflows_remain_manual_and_separate():
     assert "qualification_sha:" in prepare
     assert "preparation_run_id:" in publish
     assert "manifest_sha256:" in publish
+
+
+def test_retry_admits_retained_artifacts_without_overwrite():
+    jobs = yaml.safe_load(UNIFIED.read_text())["jobs"]
+    resolve = jobs["resolve"]["steps"]
+    assemble = jobs["assemble"]["steps"]
+    for steps, label in ((resolve, "plan"), (assemble, "bundle")):
+        lookup = next(s for s in steps if s.get("name") == f"Find retained {label}")
+        assert "runtime_release_retry.py lookup" in lookup["run"]
+        upload = next(
+            s
+            for s in steps
+            if s.get("with", {}).get("name") == f"runtime-release-{label}"
+            and s.get("uses", "").startswith("actions/upload-artifact")
+        )
+        assert upload["if"] == "${{ steps.retained.outputs.found == 'false' }}"
+        assert "overwrite" not in upload["with"]
+    assert any("reuse-plan" in s.get("run", "") for s in resolve)
+    assert any("compare-bundle" in s.get("run", "") for s in assemble)
+
+
+def test_producer_artifacts_are_attempt_qualified_and_never_overwritten():
+    jobs = yaml.safe_load(UNIFIED.read_text())["jobs"]
+    for name in ("build-sdist", "build-wheels", "build-native"):
+        uploads = [
+            step
+            for step in jobs[name]["steps"]
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        ]
+        assert uploads
+        for upload in uploads:
+            assert upload["with"]["name"].endswith("-attempt-${{ github.run_attempt }}")
+            assert "overwrite" not in upload["with"]

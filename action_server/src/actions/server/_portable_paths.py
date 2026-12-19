@@ -36,3 +36,8 @@ def is_portable_path_component(component: str) -> bool:
 def portable_path_collision_key(component: str) -> str:
     """Return the case-insensitive NFC key used for portable path collisions."""
     return unicodedata.normalize("NFC", component).casefold()
+
+
+def is_private_source_path(parts: tuple[str, ...]) -> bool:
+    """Reserve Runtime credentials across all authored source formats."""
+    return any(part.casefold() in {".actions-private", ".api_key"} for part in parts)

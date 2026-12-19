@@ -606,16 +606,39 @@ def test_cli_resource_owner_history_across_reload_and_restart(
             _write_package(
                 package_b, _write_b_routes(phase="candidate"), managed=managed
             )
-            for transition in _TRANSITIONS:
-                template = transition["candidate_kind"] == "template"
-                wait_for_condition(
-                    lambda transition=transition, template=template: _route_is_listed(
-                        client, transition["candidate_uri"], template=template
-                    ),
-                    msg=f"Candidate route was not published: {transition['name']}",
-                    timeout=30,
-                    sleep=0.05,
+            # Wait for both packages' reload: all three B candidate routes must
+            # be listed AND all three A-v2 claimed declarations must be absent.
+            wait_for_condition(
+                lambda: all(
+                    _route_is_listed(
+                        client,
+                        transition["candidate_uri"],
+                        template=transition["candidate_kind"] == "template",
+                    )
+                    for transition in _TRANSITIONS
                 )
+                and all(
+                    not _route_is_listed(
+                        client,
+                        transition["old_uri"]
+                        if transition["old_kind"] == "direct"
+                        else _old_template(index),
+                        template=transition["old_kind"] == "template",
+                    )
+                    for index, transition in enumerate(_TRANSITIONS)
+                    if (
+                        transition["old_uri"]
+                        if transition["old_kind"] == "direct"
+                        else _old_template(index),
+                        transition["old_kind"],
+                    )
+                    != (transition["candidate_uri"], transition["candidate_kind"])
+                ),
+                msg="Candidate routes were not published with A-v2 claims removed",
+                timeout=30,
+                sleep=0.05,
+            )
+            for transition in _TRANSITIONS:
                 _assert_mcp_error(
                     client,
                     transition["old_uri"],

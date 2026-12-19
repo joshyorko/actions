@@ -3,6 +3,8 @@ import json
 import logging
 import time
 import typing
+from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, Callable, Dict, Protocol, Tuple
 
@@ -23,6 +25,12 @@ if typing.TYPE_CHECKING:
     from ._models import Action, ActionPackage, Run
 
 log = logging.getLogger(__name__)
+
+# Private listener admission is server-owned. Neither HTTP headers nor an
+# invocation envelope may supply this commit guard.
+_run_admission: ContextVar[Callable[[], typing.ContextManager[None]]] = ContextVar(
+    "run_admission", default=nullcontext
+)
 
 
 # Note: for pydantic models, the following APIs are used:
@@ -58,6 +66,8 @@ def _create_run(
     inputs: dict,
     relative_artifacts_dir: str,
     request_id: str,
+    *,
+    schedule_execution_id: str | None = None,
 ) -> "Run":
     from actions.server._models import RUN_ID_COUNTER, Counter
 
@@ -94,6 +104,16 @@ def _create_run(
 
         run = Run(**run_kwargs)
         db.insert(run)
+        if schedule_execution_id is not None:
+            with db.cursor() as cursor:
+                db.execute_update_returning(
+                    cursor,
+                    "UPDATE schedule_execution SET run_id=? "
+                    "WHERE id=? AND run_id IS NULL RETURNING id",
+                    [run_id, schedule_execution_id],
+                )
+                if not cursor.fetchall():
+                    raise RuntimeError("Schedule execution no longer accepts a Run")
 
     # Publish the durable cross-process binding before exposing the run.
     from ._artifact_storage import get_artifact_storage
@@ -283,24 +303,34 @@ class _ActionsRunner:
             HEADER_ACTIONS_ASYNC_CALLBACK, None
         )
         self._future: Optional[Future] = None
-        self._run_id = gen_uuid("run")
-        self._returning_async_result = False
-        self._run_status: Optional[int] = None
+        # Reject invalid input before allocating artifacts or admitting a Run.
+        try:
+            input_validator(inputs)
+        except Exception as e:
+            raise RequestValidationError(
+                [
+                    f"The received input arguments (sent in the body) do not conform to the expected API. Details: {e}"
+                ]
+            )
 
-        self._relative_artifacts_path: str = _create_run_artifacts_dir(
-            action, self._run_id
-        )
+        with _run_admission.get()():
+            self._run_id = gen_uuid("run")
+            self._run_status: Optional[int] = None
 
-        # The run is created right away so that new queries related to
-        # this run will be able to find it (for instance, to cancel it
-        # or get the run id from the request id).
-        self._run: Run = _create_run(
-            action,
-            self._run_id,
-            inputs,
-            self._relative_artifacts_path,
-            request_id=self.request_id,
-        )
+            self._relative_artifacts_path: str = _create_run_artifacts_dir(
+                action, self._run_id
+            )
+
+            # The run is created right away so that new queries related to
+            # this run will be able to find it (for instance, to cancel it
+            # or get the run id from the request id).
+            self._run: Run = _create_run(
+                action,
+                self._run_id,
+                inputs,
+                self._relative_artifacts_path,
+                request_id=self.request_id,
+            )
 
     def run_in_thread(self) -> Any:
         """
@@ -325,8 +355,33 @@ class _ActionsRunner:
 
         self.response_handler.set_run_id(self._run_id)
 
-        fut = run_in_thread.run_in_thread(self._run_action)
+        from actions.server._runs_state_cache import get_global_runs_state
+
+        runs_state = get_global_runs_state()
+        runtime_info = runs_state.create_run_runtime_info(self._run_id)
+        self._runtime_info = runtime_info
+        submitted_at = time.monotonic()
+        try:
+            fut = run_in_thread.run_in_thread(self._run_action)
+        except BaseException:
+            try:
+                from ._models import get_db
+
+                with get_db().connect():
+                    _set_run_as_finished_failed(
+                        self._run, "Action worker submission failed", submitted_at
+                    )
+            except Exception:
+                log.exception("Failed to record rejected Run %s", self._run_id)
+            finally:
+                runs_state.discard_run_runtime_info(self._run_id, runtime_info)
+            raise
         self._future = fut
+        fut.add_done_callback(
+            lambda _future: runs_state.discard_run_runtime_info(
+                self._run_id, runtime_info
+            )
+        )
 
         if self.timeout is None:
             # Wait for the future to be resolved.
@@ -342,65 +397,61 @@ class _ActionsRunner:
             return self._async_result()
 
     def _async_result(self) -> Any:
-        self._returning_async_result = True
+        from actions.server._robo_utils import run_in_thread
+
         self.response_handler.set_async_completion()
+        if self.callback_url:
+            assert self._future is not None
+            # Future serializes registration with completion. A finished Future
+            # invokes the hook inline, so never do network IO in the hook.
+            self._future.add_done_callback(
+                lambda completed: run_in_thread.run_in_thread(self._deliver_callback)
+            )
         return "async-return"
 
     def _run_action(self) -> Any:
-        """
-        This is where the action is actually run (to completion).
+        return self._run_action_impl()
 
-        If the action is async and the timeout for the async return
-        was reached, this will call the callback url with the result.
+    def _deliver_callback(self) -> None:
+        import actions_http
 
-        Returns:
-            The result of the action.
-        """
-        # Before even running the action, validate the inputs.
-        inputs: dict = self.inputs
-        input_validator: Callable[[dict], None] = self.input_validator
-        try:
-            input_validator(inputs)
-        except Exception as e:
-            raise RequestValidationError(
-                [
-                    f"The received input arguments (sent in the body) do not conform to the expected API. Details: {e}"
-                ]
-            )
+        future = self._future
+        assert future is not None and self.callback_url
+        if future.cancelled() or future.exception() is not None:
+            return
 
-        result = self._run_action_impl()
-        if self._returning_async_result:
-            # We're returning an async result, so, we need to call the callback.
-            if self.callback_url:
-                post_result = None
+        headers = {HEADER_ACTION_SERVER_RUN_ID: self._run_id}
+        if self.request_id:
+            headers[HEADER_ACTIONS_REQUEST_ID] = self.request_id
+
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.5)
+            try:
+                response = actions_http.post(
+                    self.callback_url,
+                    json=future.result(),
+                    headers=headers,
+                    timeout=10,
+                    retries=False,
+                    redirect=False,
+                    preload_content=False,
+                )
                 try:
-                    import actions_http
-
-                    headers: dict[str, str] = {
-                        HEADER_ACTION_SERVER_RUN_ID: self._run_id,
-                    }
-
-                    if self.request_id:
-                        headers[HEADER_ACTIONS_REQUEST_ID] = self.request_id
-
-                    for _i in range(3):  # Try up to 3 times before giving up.
-                        post_result = actions_http.post(
-                            self.callback_url,
-                            json=result,
-                            headers=headers,
-                        )
-                        if post_result.status == 200:
-                            break
-                        time.sleep(0.5)
-                    else:
-                        log.critical(
-                            f"Error posting callback to: {self.callback_url} for run id {self._run_id}.\nRequest id: {self.request_id}.\nResult: {post_result}"
-                        )
-                except Exception:
-                    log.exception(
-                        f"Error posting callback to: {self.callback_url} for run id {self._run_id}.\nRequest id: {self.request_id}.\nResult: {post_result}"
-                    )
-        return result
+                    if 200 <= response.status < 300:
+                        return
+                    failure = f"HTTP {response.status}"
+                finally:
+                    response.close()
+                    response.release_conn()
+            except Exception as exc:
+                # Transport errors can embed credential-bearing URLs.
+                failure = type(exc).__name__
+        log.error(
+            "Callback delivery failed for Run %s after 3 attempts (%s)",
+            self._run_id,
+            failure,
+        )
 
     def _run_action_impl(self) -> Any:
         from concurrent.futures import CancelledError
@@ -410,7 +461,6 @@ class _ActionsRunner:
             ActionsProcessPool,
             ProcessHandle,
         )
-        from actions.server._runs_state_cache import get_global_runs_state
 
         action_package: "ActionPackage" = self.action_package
         action: "Action" = self.action
@@ -428,8 +478,7 @@ class _ActionsRunner:
         settings = get_settings()
         artifact_storage = get_artifact_storage()
 
-        global_runs_state = get_global_runs_state()
-        runtime_info = global_runs_state.create_run_runtime_info(self._run_id)
+        runtime_info = self._runtime_info
 
         db = get_db()
         with db.connect():  # Connection is per-thread, so, we need to create a new one.
@@ -442,6 +491,8 @@ class _ActionsRunner:
                 # This can take some time to complete if multiple actions are
                 # running in parallel (i.e.: the process pool may be full).
                 initial_time = time.monotonic()  # Initial time
+                if runtime_info.is_canceled():
+                    raise CancelledError("Run canceled before process acquisition")
                 process_handle_ctx = actions_process_pool.obtain_process_for_action(
                     action,
                     runtime_info,
@@ -661,29 +712,19 @@ def generate_func_from_action(
         cookies = dict(request.cookies)
         response_handler = ResponseHandler(response)
 
-        # i.e.: if the `x-action-invocation-context` header is present, we
-        # expect it to contain a data envelope (`base64(encrypted_data(JSON.stringify(content)))` or
-        # `base64(JSON.stringify(content))`) with the invocation context.
-        #
-        # This also changes how the body is processed (in this case, each new entry
-        # in the body will internally map to a header, whereas the `body` in it will
-        # become the actual input).
-        #
-        # This is done because headers have a size restriction and we don't want to
-        # hit it (so, we enable passing things that are conceptually headers, such as
-        # `x-action-context` in the body of the request)
-        invocation_context = headers.get(HEADER_ACTION_INVOCATION_CONTEXT)
-        if invocation_context:  # Anything there means we expect the body to contain the additional contexts.
-            if isinstance(inputs, dict):
-                if "body" not in inputs:
-                    raise RequestValidationError(
-                        [
-                            "The received input arguments (sent in the body) do not contain the `body` key (which is expected when the `x-action-invocation-context` header is present)."
-                        ]
-                    )
-                use_inputs = inputs.pop("body")
-                headers.update(inputs)
-                inputs = use_inputs
+        # Only the documented action context may move from HTTP
+        # headers to the body. Admission and callback metadata stay server-owned.
+        if headers.get(HEADER_ACTION_INVOCATION_CONTEXT):
+            if not isinstance(inputs, dict) or "body" not in inputs:
+                raise RequestValidationError(
+                    ["Expected an invocation envelope with a body."]
+                )
+            body_inputs = inputs.pop("body")
+            for key, value in inputs.items():
+                if key != "x-action-context" or not isinstance(value, str):
+                    raise RequestValidationError(["Invalid invocation context field."])
+                headers[key] = value
+            inputs = body_inputs
 
         return await func_internal(response_handler, inputs, headers, cookies)
 
@@ -909,10 +950,15 @@ async def execute_action_for_scheduler(
                 _set_run_as_finished_failed(run, str(e), time.monotonic())
                 return (False, str(e))
 
-    # Run in thread pool to avoid blocking async loop
-    from concurrent.futures import Future
+    import asyncio
 
     from actions.server._robo_utils import run_in_thread
 
-    future: Future = run_in_thread.run_in_thread(_execute_in_thread)
-    return future.result()
+    worker = run_in_thread.run_in_thread_asyncio(_execute_in_thread)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        # Losing the Schedule claim must also stop the admitted Run.
+        runtime_info.cancel()
+        await asyncio.shield(worker)
+        raise

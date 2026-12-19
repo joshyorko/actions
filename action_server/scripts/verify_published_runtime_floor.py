@@ -21,7 +21,7 @@ from urllib.request import url2pathname
 EXPECTED_CORE = "1.0.2"
 EXPECTED_HELPER = "1.0.3"
 EXPECTED_RUNTIME = "1.0.4"
-RELEASE_RUNTIME = "1.3.0"
+RELEASE_RUNTIME = "1.4.0"
 EXPECTED_PUBLIC_PACKAGES = {
     "actions-core": {
         "version": EXPECTED_CORE,
@@ -32,6 +32,38 @@ EXPECTED_PUBLIC_PACKAGES = {
         "version": EXPECTED_HELPER,
         "url": "https://files.pythonhosted.org/packages/53/3b/cefc0608e6ec71697c60c68ede2efa306fd7d50b1736c4b6b094b3424dc6/actions_http_helper-1.0.3-py3-none-any.whl",
         "sha256": "46ed7ce0e0d3e2e05456d937b5b24bc9dfa0d7d4b98f8119b9fdf00d4fa7e9f9",
+    },
+}
+EXPECTED_PUBLIC_PROFILES = {
+    "1.0.4": {
+        **EXPECTED_PUBLIC_PACKAGES,
+        "actions-work-items": {
+            "version": "0.4.4",
+            "url": "https://files.pythonhosted.org/packages/87/0b/8f417d65e6e1fd85c158847f8858a1015c31042b24905cfb147d0a5d68b0/actions_work_items-0.4.4-py3-none-any.whl",
+            "sha256": "488163817f3a2cb969744c1ad7332dc775318d0e755029639fd51d0bffe4ffc0",
+        },
+    },
+    "1.3.0": {
+        "actions-core": {
+            "version": "1.1.2",
+            "url": "https://files.pythonhosted.org/packages/dc/5e/0cec397afc8d28728bd152f8779a37edd4279f97099d6e37763e3f869547/actions_core-1.1.2-py3-none-any.whl",
+            "sha256": "df358f853683006a78de33119d61225913cddea95ff5bfb426b7baed6e93bffa",
+        },
+        "actions-http-helper": EXPECTED_PUBLIC_PACKAGES["actions-http-helper"],
+        "actions-work-items": {
+            "version": "0.6.0",
+            "url": "https://files.pythonhosted.org/packages/f2/ae/37f5718be4374e49b6a363e871a5866c024a0904d8010009b5ab7d2af6a7/actions_work_items-0.6.0-py3-none-any.whl",
+            "sha256": "43bf0cbb11ae78f9e5acdc357a3702efd23b300d097e6977c1369b52adcd3a0f",
+        },
+    },
+}
+# Published companion bases for candidate Runtime versions whose new companion
+# SDK wheel is not yet on PyPI. Public-only verification (candidate_sdk=None)
+# remains fail-closed until the companion SDK is published and pinned above.
+CANDIDATE_PUBLISHED_BASE_PROFILES = {
+    "1.4.0": {
+        "actions-core": EXPECTED_PUBLIC_PROFILES["1.3.0"]["actions-core"],
+        "actions-http-helper": EXPECTED_PUBLIC_PACKAGES["actions-http-helper"],
     },
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -374,16 +406,28 @@ if offenders:
 
 
 def verify_public_package_report(
-    report_path: Path, *, candidate_core: Path | None = None
+    report_path: Path,
+    *,
+    expected_runtime: str = EXPECTED_RUNTIME,
+    candidate_core: Path | None = None,
+    candidate_sdk: Path | None = None,
 ) -> dict[str, dict[str, str]]:
     report = json.loads(report_path.read_text(encoding="utf-8"))
     observed: dict[str, dict[str, str]] = {}
-    expected_packages = dict(EXPECTED_PUBLIC_PACKAGES)
+    expected_packages = dict(
+        public_profile(expected_runtime, candidate_sdk=candidate_sdk)
+    )
     if candidate_core is not None:
         expected_packages["actions-core"] = {
             "version": _distribution_version(candidate_core, "actions-core"),
             "url": candidate_core.resolve().as_uri(),
             "sha256": hashlib.sha256(candidate_core.read_bytes()).hexdigest(),
+        }
+    if candidate_sdk is not None:
+        expected_packages["actions-work-items"] = {
+            "version": _distribution_version(candidate_sdk, "actions-work-items"),
+            "url": candidate_sdk.resolve().as_uri(),
+            "sha256": hashlib.sha256(candidate_sdk.read_bytes()).hexdigest(),
         }
     for item in report.get("install", []):
         metadata = item.get("metadata", {})
@@ -396,7 +440,10 @@ def verify_public_package_report(
         download = item.get("download_info", {})
         url = download.get("url", "")
         if url != expected["url"] or (
-            not (candidate_core is not None and name == "actions-core")
+            not (
+                (candidate_core is not None and name == "actions-core")
+                or (candidate_sdk is not None and name == "actions-work-items")
+            )
             and urlsplit(url).hostname != "files.pythonhosted.org"
         ):
             raise RuntimeError(f"Unexpected {name} public PyPI wheel URL")
@@ -415,10 +462,12 @@ def install_command(
     wheel: Path,
     report: Path,
     *,
+    expected_runtime: str = EXPECTED_RUNTIME,
     candidate_sdk: Path | None = None,
     candidate_core: Path | None = None,
 ) -> list[str]:
-    return [
+    expected_packages = public_profile(expected_runtime, candidate_sdk=candidate_sdk)
+    command = [
         str(python),
         "-m",
         "pip",
@@ -433,10 +482,66 @@ def install_command(
         str(wheel.resolve()),
         str(candidate_core.resolve())
         if candidate_core is not None
-        else f"actions-core=={EXPECTED_CORE}",
-        f"actions-http-helper=={EXPECTED_HELPER}",
+        else f"actions-core=={expected_packages['actions-core']['version']}",
+        f"actions-http-helper=={expected_packages['actions-http-helper']['version']}",
+        *(
+            [f"actions-work-items=={expected_packages['actions-work-items']['version']}"]
+            if candidate_sdk is None and "actions-work-items" in expected_packages
+            else []
+        ),
         *([str(candidate_sdk.resolve())] if candidate_sdk else []),
     ]
+    return command
+
+
+def public_profile(
+    expected_runtime: str,
+    *,
+    candidate_sdk: Path | None = None,
+) -> dict[str, dict[str, str]]:
+    profile = EXPECTED_PUBLIC_PROFILES.get(expected_runtime)
+    if profile is not None:
+        return dict(profile)
+    if candidate_sdk is not None:
+        candidate_base = CANDIDATE_PUBLISHED_BASE_PROFILES.get(expected_runtime)
+        if candidate_base is not None:
+            return dict(candidate_base)
+    if re.fullmatch(
+        r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)",
+        expected_runtime,
+    ):
+        raise RuntimeError(
+            f"No exact public companion profile for Runtime {expected_runtime}"
+        )
+    return dict(EXPECTED_PUBLIC_PACKAGES)
+
+
+def verify_installed_companion_versions(
+    versions: dict[str, str],
+    *,
+    expected_runtime: str = EXPECTED_RUNTIME,
+    candidate_core: Path | None = None,
+    candidate_sdk: Path | None = None,
+) -> None:
+    expected_packages = public_profile(expected_runtime, candidate_sdk=candidate_sdk)
+    if candidate_core is not None:
+        expected_packages["actions-core"] = {
+            "version": _distribution_version(candidate_core, "actions-core")
+        }
+    if candidate_sdk is not None:
+        expected_packages["actions-work-items"] = {
+            "version": _distribution_version(candidate_sdk, "actions-work-items")
+        }
+    mismatches = {
+        name: {"expected": package["version"], "observed": versions.get(name)}
+        for name, package in expected_packages.items()
+        if versions.get(name) != package["version"]
+    }
+    if mismatches:
+        raise RuntimeError(
+            "Installed companion versions differ from the selected profile: "
+            + json.dumps(mismatches, sort_keys=True)
+        )
 
 
 def verify_installed_runtime_wheel(
@@ -932,7 +1037,10 @@ def verify_installed(
     candidate_core: Path | None = None,
 ) -> None:
     public_packages = verify_public_package_report(
-        report_path, candidate_core=candidate_core
+        report_path,
+        expected_runtime=expected_runtime,
+        candidate_core=candidate_core,
+        candidate_sdk=candidate_sdk,
     )
     oauth_hashes = verify_oauth_input_binding(
         wheel, Path(__file__).resolve().parents[1]
@@ -944,19 +1052,12 @@ def verify_installed(
         verify_candidate_sdk(python, candidate_sdk, isolated_workdir)
     if candidate_core is not None:
         verify_candidate_core(python, candidate_core, isolated_workdir)
-    versions = inventory["installed_versions"]
-    expected_core = (
-        _distribution_version(candidate_core, "actions-core")
-        if candidate_core is not None
-        else EXPECTED_CORE
+    verify_installed_companion_versions(
+        inventory["installed_versions"],
+        expected_runtime=expected_runtime,
+        candidate_core=candidate_core,
+        candidate_sdk=candidate_sdk,
     )
-    if (
-        versions["actions-core"] != expected_core
-        or versions["actions-http-helper"] != EXPECTED_HELPER
-    ):
-        raise RuntimeError(
-            "Installed Core or Helper version differs from the public floor"
-        )
     print(
         "Verified uncached PyPI Runtime dependency artifacts: "
         + json.dumps(public_packages, sort_keys=True)
@@ -1009,12 +1110,18 @@ def main(arguments: list[str] | None = None) -> None:
         oauth_hashes = verify_oauth_input_binding(wheel, project)
         with tempfile.TemporaryDirectory(prefix="runtime-installed-wheel-") as temp:
             workdir = Path(temp)
-            verify_installed_runtime_wheel(
+            inventory = verify_installed_runtime_wheel(
                 Path(sys.executable),
                 wheel,
                 workdir,
                 source_checkout_root(project),
                 expected_runtime=expected_runtime,
+            )
+            verify_installed_companion_versions(
+                inventory["installed_versions"],
+                expected_runtime=expected_runtime,
+                candidate_core=candidate_core,
+                candidate_sdk=candidate_sdk,
             )
             if candidate_sdk is not None:
                 verify_candidate_sdk(Path(sys.executable), candidate_sdk, workdir)
@@ -1050,6 +1157,7 @@ def main(arguments: list[str] | None = None) -> None:
                 python,
                 wheel,
                 report,
+                expected_runtime=expected_runtime,
                 candidate_sdk=candidate_sdk,
                 candidate_core=candidate_core,
             ),

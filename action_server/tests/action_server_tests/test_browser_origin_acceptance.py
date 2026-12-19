@@ -32,6 +32,34 @@ def _run_browser_harness(command, input_data, *, process_owner, timeout_seconds,
         input_path.unlink(missing_ok=True)
 
 
+def test_browser_harness_pid_is_published_only_when_complete(tmp_path):
+    node = shutil.which("node")
+    assert node is not None, "RCC Node.js is required for PID publication coverage"
+    path = tmp_path / "child.pid"
+    body = _BROWSER_SCRIPT.split("if (input.force_hang_after_browser_launch) {", 1)[
+        1
+    ].split("await new Promise(() => {});", 1)[0]
+    script = (
+        'import {openSync, writeSync, closeSync, renameSync} from "node:fs";\n'
+        "const input = {process_pid_file: process.argv[1], pause_pid_write: true};\n"
+        + body
+    )
+    process = subprocess.Popen([node, "--input-type=module", "-e", script, str(path)])
+    try:
+        deadline = time.monotonic() + 5
+        while not list(tmp_path.glob("*.partial")) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert list(tmp_path.glob("*.partial"))
+        assert not path.exists()
+        assert process.wait(timeout=5) == 0
+        assert path.read_text(encoding="utf-8") == str(process.pid)
+        assert not list(tmp_path.glob("*.partial"))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
 @pytest.mark.integration_test
 @pytest.mark.parametrize("pause_pid_write", [False, True])
 def test_browser_harness_deadline_reaps_owned_descendant(tmp_path, pause_pid_write):

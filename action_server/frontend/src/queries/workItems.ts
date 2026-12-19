@@ -83,10 +83,12 @@ export interface CreateWorkItemPayload {
 export const useWorkItems = (
   queueName?: string,
   state?: WorkItemState | 'all',
-  limit: number = 25
+  limit: number = 25,
+  enabled: boolean = true
 ) => {
   return useQuery<WorkItemListResponse, Error>({
     queryKey: ['workItems', queueName, state, limit],
+    enabled,
     queryFn: async () => {
       const params = new URLSearchParams();
       if (queueName) {
@@ -121,9 +123,10 @@ export const useWorkItems = (
 };
 
 // Fetch queue statistics
-export const useWorkItemStats = (queueName?: string) => {
+export const useWorkItemStats = (queueName?: string, enabled: boolean = true) => {
   return useQuery<QueueStatsResponse, Error>({
     queryKey: ['workItemStats', queueName],
+    enabled,
     queryFn: async () => {
       const params = new URLSearchParams();
       if (queueName) {
@@ -215,9 +218,10 @@ export const useDeleteWorkItem = () => {
 };
 
 // Fetch unique queue names from work items
-export const useWorkItemQueues = () => {
+export const useWorkItemQueues = (enabled: boolean = true) => {
   return useQuery<string[], Error>({
     queryKey: ['workItemQueues'],
+    enabled,
     queryFn: async () => {
       const response = await fetch('/api/work-items?limit=1000');
       if (!response.ok) {

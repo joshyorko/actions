@@ -8,6 +8,7 @@ work item lifecycle management.
 import json
 import logging
 import os
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -353,23 +354,76 @@ class SQLiteAdapter(BaseAdapter):
         if row is None:
             raise ClaimRejected("Work Item claim is not current")
 
-    def reserve_fenced(self, owner_id: str, *, lease_seconds: int) -> WorkItemClaim:
-        """Claim or redeliver using DB time, preserving business identity and epoch."""
+    def reserve_fenced(
+        self, owner_id: str, *, lease_seconds: int, reclaim_expired: bool = True
+    ) -> WorkItemClaim:
+        """Claim using DB time. Disable redelivery for work awaiting reconciliation.
+
+        The option applies to this call. Every consumer of a queue with uncertain
+        external effects must follow the same policy.
+        """
         validate_owner(owner_id)
         validate_lease(lease_seconds)
+        if not isinstance(reclaim_expired, bool):
+            raise ValueError("reclaim_expired must be a boolean")
         with self._get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._ordinary_queue(conn, self._queue_name)
             now_ms = self._clock_ms(conn)
             row = conn.execute(
                 "SELECT id, claim_epoch FROM work_items WHERE queue_name=? AND "
-                "(state=? OR (state=? AND claim_epoch>0 AND claim_deadline_ms<=?)) "
+                "(state=? OR (? AND state=? AND claim_epoch>0 AND claim_deadline_ms<=?)) "
                 "ORDER BY created_at ASC, rowid ASC LIMIT 1",
-                (self._queue_name, State.PENDING.value, State.IN_PROGRESS.value, now_ms),
+                (
+                    self._queue_name,
+                    State.PENDING.value,
+                    reclaim_expired,
+                    State.IN_PROGRESS.value,
+                    now_ms,
+                ),
             ).fetchone()
             if row is None:
                 raise EmptyQueue("No claimable Work Item")
             return self._claim_row(conn, row, owner_id, lease_seconds)
+
+    def quarantine_expired_fenced(self, claim: WorkItemClaim, *, evidence_sha256: str) -> bool:
+        """Retire one expired ordinary claim for review, without retry or output.
+
+        A trusted controller supplies the exact observed attempt and the digest
+        of its retained evidence. FAILED records local abandonment only. The
+        external outcome remains unknown. False means this call changed no row.
+        """
+        if not isinstance(claim, WorkItemClaim):
+            raise ClaimRejected("typed Work Item claim required")
+        if not isinstance(evidence_sha256, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", evidence_sha256
+        ):
+            raise ValueError("canonical evidence digest required")
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._ordinary_queue(conn, self._queue_name)
+            now = self._now()
+            changed = conn.execute(
+                "UPDATE work_items SET state=?, error_code=?, error_message=?, "
+                "released_at=?, updated_at=?, claim_owner=NULL, claim_deadline_ms=NULL "
+                "WHERE queue_name=? AND id=? AND state=? AND claim_owner=? AND claim_epoch=? "
+                "AND claim_deadline_ms<=?",
+                (
+                    State.FAILED.value,
+                    "EXPIRED_CLAIM_EFFECT_UNKNOWN",
+                    f"Expired claim. Reconcile the unknown effect using evidence {evidence_sha256}.",
+                    now,
+                    now,
+                    self._queue_name,
+                    claim.item_id,
+                    State.IN_PROGRESS.value,
+                    claim.owner_id,
+                    claim.epoch,
+                    self._clock_ms(conn),
+                ),
+            )
+            conn.commit()
+            return changed.rowcount == 1
 
     def _claim_row(
         self, conn: sqlite3.Connection, row: sqlite3.Row, owner_id: str, lease_seconds: int

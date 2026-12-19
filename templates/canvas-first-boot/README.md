@@ -5,10 +5,10 @@ public `actions.canvas_contract.CanvasSpec` v1 document. It uses the Runtime's
 stable `ui://action-canvas/v1/canvas.html` resource; the renderer and MCP bridge
 remain Runtime-owned and are not copied into this template.
 
-The fixture is not yet in the generated Action Server template manifest or
-embedded bundle. Those shared wiring files belong to the #327 integration
-owner. The published `actions-core=1.0.3` floor does not include the staged
-CanvasSpec API yet; candidate version/floor admission belongs to integration.
+The fixture is intentionally excluded from the default Action Server template
+manifest and embedded bundle (`action-server new`), because it serves as a
+standalone host-integration fixture rather than a general starter template.
+`actions-core>=1.1.1` ships the public `actions.canvas_contract.CanvasSpec` API.
 The fixture is not required for first boot: a new Runtime data directory
 contains zero user apps and zero user Action Packages. The native
 `canvas_open({})` launcher must report the empty library and create no package.
@@ -39,20 +39,14 @@ public Core contract is installed:
 pytest -q tests
 ```
 
-The test imports `CanvasSpec` from public Actions Core and validates the exact
-JSON fixture. It does not include a second schema or validator implementation.
-With only published Core 1.0.3 installed, that assertion is skipped because the
-API is still staged in #100. The source check for this lane used the exact
-public-contract source from PR #330; it is not a claim about an installed or
-published candidate wheel. The package uses the public `actions-core`
-dependency and a fixed in-memory catalog; it has no credential, network, or
-external service requirement.
+The test imports `CanvasSpec` from public Actions Core (`actions-core>=1.1.1`)
+and validates the exact JSON fixture without duplicating the schema validator.
+The package uses the public `actions-core` dependency and a fixed in-memory
+catalog; it has no credential, network, or external service requirement.
 
-## Fresh Runtime smoke after integration wiring
+## Fresh Runtime smoke
 
-The sole integrator owns the `action-server canvas` entrypoint and host
-registration. Once that wiring lands, launch from a fresh data directory
-outside the installed Runtime/plugin tree:
+Launch from a fresh data directory outside the installed Runtime/plugin tree:
 
 ```bash
 STATE_DIR="$(mktemp -d)"

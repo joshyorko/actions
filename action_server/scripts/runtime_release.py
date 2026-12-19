@@ -771,6 +771,15 @@ def _one_file(directory: Path, label: str) -> Path:
 
 
 def _receipt_identity(receipt: Mapping[str, Any]) -> tuple[Any, Any]:
+    for field, alternate in (
+        ("run_id", "producer_run_id"),
+        ("run_attempt", "producer_run_attempt"),
+    ):
+        if field in receipt and alternate in receipt:
+            require(
+                str(receipt[field]) == str(receipt[alternate]),
+                f"conflicting {field} evidence",
+            )
     return (
         receipt.get("run_id", receipt.get("producer_run_id")),
         receipt.get("run_attempt", receipt.get("producer_run_attempt")),
@@ -865,7 +874,11 @@ def wheel_identity(filename: str) -> tuple[str, str, frozenset[tuple[str, str, s
 
 
 def collect_namespaced_workflow_inputs(
-    plan: Mapping[str, Any], artifacts: Path
+    plan: Mapping[str, Any],
+    artifacts: Path,
+    *,
+    require_attempt_names: bool = False,
+    retained_attempts: dict[str, int] | None = None,
 ) -> tuple[
     dict[str, Path],
     dict[str, dict[str, Any]],
@@ -897,18 +910,88 @@ def collect_namespaced_workflow_inputs(
             "runtime-native-decisions-linux-arm64",
         }
     )
-    roots = {path.name for path in artifacts.iterdir()}
-    require(
-        roots == expected_directories, "namespaced workflow artifact inventory differs"
-    )
-    for path in artifacts.iterdir():
+    paths = list(artifacts.iterdir())
+    for path in paths:
         require(
             path.is_dir() and not path.is_symlink(),
             f"invalid artifact directory: {path.name}",
         )
+    roots = {path.name for path in paths}
+    selected_attempt: dict[str, int] = {}
+    if roots == expected_directories:
+        require(
+            not require_attempt_names, "attempt-qualified producer artifacts required"
+        )
+        # Retain the original flat namespace for older, already assembled inputs.
+        directories = {name: artifacts / name for name in expected_directories}
+    else:
+        producer_names = expected_directories - {"runtime-release-plan"}
+        require("runtime-release-plan" in roots, "missing release plan artifact")
+        versions: dict[str, dict[int, Path]] = {name: {} for name in producer_names}
+        first = plan["producer"]["run_attempt"]
+        run_id = str(plan["producer"]["run_id"])
+        last = (
+            os.environ.get("GITHUB_RUN_ATTEMPT", str(first))
+            if os.environ.get("GITHUB_RUN_ID") == run_id
+            else str(first)
+        )
+        require(
+            re.fullmatch(r"[1-9][0-9]*", str(first)) is not None
+            and re.fullmatch(r"[1-9][0-9]*", str(last)) is not None,
+            "invalid producer attempt range",
+        )
+        for path in paths:
+            if path.name == "runtime-release-plan":
+                continue
+            name, marker, attempt = path.name.rpartition("-attempt-")
+            require(
+                marker
+                and name in producer_names
+                and re.fullmatch(r"[1-9][0-9]*", attempt) is not None,
+                "unexpected or unqualified producer artifact",
+            )
+            number = int(attempt)
+            require(int(first) <= number <= int(last), "artifact attempt out of range")
+            require(number not in versions[name], "duplicate producer artifact attempt")
+            versions[name][number] = path
+        groups = [
+            ["runtime-sdist", "runtime-build-source-sdist", "runtime-sdist-smoke"]
+        ]
+        for platform_id in platform_ids:
+            groups.append(
+                [
+                    f"runtime-wheels-{platform_id}",
+                    f"runtime-build-source-{platform_id}",
+                    f"runtime-wheel-smoke-{platform_id}",
+                ]
+            )
+            native = [
+                f"runtime-native-{platform_id}",
+                f"runtime-native-source-{platform_id}",
+                f"runtime-native-smoke-{platform_id}",
+            ]
+            if platform_id in ("linux-x64", "linux-arm64"):
+                native.append(f"runtime-native-decisions-{platform_id}")
+            groups.append(native)
+        directories = {"runtime-release-plan": artifacts / "runtime-release-plan"}
+        for group in groups:
+            attempts = set().union(*(set(versions[name]) for name in group))
+            require(bool(attempts), "producer artifact group is missing")
+            latest = max(attempts)
+            if retained_attempts is not None:
+                label = group[0].removeprefix("runtime-")
+                require(label in retained_attempts, "retained producer group missing")
+                latest = retained_attempts[label]
+            require(
+                all(latest in versions[name] for name in group),
+                "latest producer attempt is incomplete",
+            )
+            for name in group:
+                directories[name] = versions[name][latest]
+                selected_attempt[name] = latest
 
     downloaded_plan = _receipt_files(
-        artifacts / "runtime-release-plan", "downloaded release plan"
+        directories["runtime-release-plan"], "downloaded release plan"
     )
     require(
         downloaded_plan == plan, "downloaded release plan differs from selected plan"
@@ -931,6 +1014,12 @@ def collect_namespaced_workflow_inputs(
     ) -> None:
         source = _receipt_files(source_dir, f"{label} producer receipt")
         _validate_producer_receipt(plan, source, f"{label} producer receipt")
+        if selected_attempt:
+            require(
+                str(_receipt_identity(source)[1])
+                == str(selected_attempt[source_dir.name.rpartition("-attempt-")[0]]),
+                f"{label} artifact attempt mismatch",
+            )
         source_files = source.get("files")
         require(
             isinstance(source_files, dict), f"{label} producer file inventory missing"
@@ -994,9 +1083,9 @@ def collect_namespaced_workflow_inputs(
         }
 
     admit_distribution(
-        artifacts / "runtime-sdist",
-        artifacts / "runtime-build-source-sdist",
-        artifacts / "runtime-sdist-smoke",
+        directories["runtime-sdist"],
+        directories["runtime-build-source-sdist"],
+        directories["runtime-sdist-smoke"],
         ["sdist"],
         "sdist",
     )
@@ -1006,24 +1095,30 @@ def collect_namespaced_workflow_inputs(
             f"wheel-cp313-{platform_id}",
         ]
         admit_distribution(
-            artifacts / f"runtime-wheels-{platform_id}",
-            artifacts / f"runtime-build-source-{platform_id}",
-            artifacts / f"runtime-wheel-smoke-{platform_id}",
+            directories[f"runtime-wheels-{platform_id}"],
+            directories[f"runtime-build-source-{platform_id}"],
+            directories[f"runtime-wheel-smoke-{platform_id}"],
             wheel_slots,
             f"wheels-{platform_id}",
         )
 
         native_slot = f"native-{platform_id}"
         planned_native = by_slot[native_slot]["basename"]
-        native_dir = artifacts / f"runtime-native-{platform_id}"
+        native_dir = directories[f"runtime-native-{platform_id}"]
         binary = _one_file(native_dir, f"native artifact {platform_id}")
-        native_source_dir = artifacts / f"runtime-native-source-{platform_id}"
+        native_source_dir = directories[f"runtime-native-source-{platform_id}"]
         native_source = _receipt_files(
             native_source_dir, f"native producer receipt {platform_id}"
         )
         _validate_producer_receipt(
             plan, native_source, f"native producer receipt {platform_id}"
         )
+        if selected_attempt:
+            require(
+                str(_receipt_identity(native_source)[1])
+                == str(selected_attempt[f"runtime-native-source-{platform_id}"]),
+                f"native artifact attempt mismatch: {platform_id}",
+            )
         require(
             native_source.get("platform") == platform_id,
             f"native producer platform mismatch: {platform_id}",
@@ -1039,7 +1134,7 @@ def collect_namespaced_workflow_inputs(
         validate_native_signing(platform_id, signature, plan["publication"]["enabled"])
         actual[planned_native] = binary
         native_smoke = _receipt_files(
-            artifacts / f"runtime-native-smoke-{platform_id}",
+            directories[f"runtime-native-smoke-{platform_id}"],
             f"native smoke receipt {platform_id}",
         )
         native_smoke = (
@@ -1075,7 +1170,7 @@ def collect_namespaced_workflow_inputs(
     decisions_receipts: list[dict[str, Any]] = []
     for platform_id in ("linux-x64", "linux-arm64"):
         receipt = _receipt_files(
-            artifacts / f"runtime-native-decisions-{platform_id}",
+            directories[f"runtime-native-decisions-{platform_id}"],
             f"installed Decisions receipt {platform_id}",
         )
         decisions_receipts.append(dict(receipt, platform=platform_id))
@@ -1233,8 +1328,37 @@ def expected_artifact_rows(plan: Mapping[str, Any]) -> dict[str, dict[str, Any]]
     return expected
 
 
-def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
+def assemble_bundle(
+    plan_path: Path,
+    artifacts: Path,
+    output: Path,
+    *,
+    require_attempt_names: bool = False,
+    retained_bundle: Path | None = None,
+) -> Path:
     plan = load_plan(plan_path.resolve())
+    retained_attempts = None
+    if retained_bundle is not None:
+        require(require_attempt_names, "retained evidence requires qualified attempts")
+        original = load_bundle(retained_bundle)
+        require(
+            original["source_sha"] == plan["source_sha"]
+            and original["producer"] == plan["producer"],
+            "retained producer identity mismatch",
+        )
+        evidence_path = retained_bundle / "evidence/producer.json"
+        records = read_json(evidence_path, "retained producer").get("receipts")
+        require(isinstance(records, dict) and records, "missing retained receipts")
+        retained_attempts = {}
+        for label, record in records.items():
+            require(isinstance(record, dict), "invalid retained producer receipt")
+            attempt = str(record.get("run_attempt", ""))
+            require(
+                str(record.get("run_id")) == str(plan["producer"]["run_id"])
+                and re.fullmatch(r"[1-9][0-9]{0,8}", attempt) is not None,
+                "invalid retained producer attempt",
+            )
+            retained_attempts[label] = int(attempt)
     artifacts = artifacts.resolve()
     members = validate_regular_tree(artifacts, "artifact directory")
     evidence_root = artifacts / "evidence"
@@ -1243,6 +1367,9 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
     generated_evidence: dict[str, dict[str, Any]] | None = None
     evidence_members: list[Path] = []
     if evidence_root.exists():
+        require(
+            not require_attempt_names, "attempt-qualified producer artifacts required"
+        )
         require(
             evidence_root.is_dir() and not evidence_root.is_symlink(),
             "invalid evidence directory",
@@ -1269,7 +1396,12 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
             generated_evidence,
             generated,
             admitted_rows,
-        ) = collect_namespaced_workflow_inputs(plan, artifacts)
+        ) = collect_namespaced_workflow_inputs(
+            plan,
+            artifacts,
+            require_attempt_names=require_attempt_names,
+            retained_attempts=retained_attempts,
+        )
         by_name.update(admitted_rows)
         evidence = {
             "producer": generated_evidence["producer.json"],
@@ -1455,6 +1587,11 @@ def assemble_bundle(plan_path: Path, artifacts: Path, output: Path) -> Path:
         "files": files,
     }
     write_json(output / BUNDLE_NAME, manifest)
+    if retained_bundle is not None:
+        require(
+            sha256(output / BUNDLE_NAME) == sha256(retained_bundle / BUNDLE_NAME),
+            "reassembly changed the immutable bundle",
+        )
     return output
 
 
@@ -1520,6 +1657,11 @@ class PyPIClient:
     def list_files(self, version: str) -> list[dict[str, Any]]:
         return pypi_files(version)
 
+    def list_project_files(
+        self, distribution: str, version: str
+    ) -> list[dict[str, Any]]:
+        return pypi_project_files(distribution, version)
+
     def upload(self, version: str, paths: Iterable[Path]) -> None:
         upload_pypi(version, list(paths))
 
@@ -1565,11 +1707,30 @@ def pypi_project_files(distribution: str, version: str) -> list[dict[str, Any]]:
     return urls
 
 
-def verify_companion_versions(manifest: Mapping[str, Any]) -> None:
+def verify_companion_versions(
+    manifest: Mapping[str, Any],
+    *,
+    pypi_client: PyPIClient | None = None,
+) -> None:
+    fetch = (
+        getattr(pypi_client, "list_project_files", None)
+        if pypi_client is not None
+        else pypi_project_files
+    )
+    if fetch is None:
+        return
     for distribution, version in sorted(manifest["companions"].items()):
-        files = pypi_project_files(distribution, version)
+        files = fetch(distribution, version)
+        has_wheel = any(
+            isinstance(item, Mapping)
+            and isinstance(item.get("filename"), str)
+            and item["filename"].endswith(".whl")
+            and not item.get("yanked", False)
+            and item.get("packagetype", "bdist_wheel") == "bdist_wheel"
+            for item in files
+        )
         require(
-            bool(files),
+            has_wheel,
             f"required companion is unavailable from PyPI: {distribution}=={version}",
         )
 
@@ -1892,8 +2053,7 @@ def verify_bundle(
         publication["enabled"] is True,
         "legacy release line is qualification-only and cannot publish",
     )
-    if pypi_client is None:
-        verify_companion_versions(manifest)
+    verify_companion_versions(manifest, pypi_client=pypi_client)
     existing_pypi = client_list_files(pypi_client, manifest["runtime_version"])
     require(isinstance(existing_pypi, list), "PyPI inventory is malformed")
 
@@ -2092,6 +2252,8 @@ def main() -> int:
     assemble.add_argument("--plan", type=Path, required=True)
     assemble.add_argument("--artifacts", type=Path, required=True)
     assemble.add_argument("--output", type=Path, required=True)
+    assemble.add_argument("--require-attempt-names", action="store_true")
+    assemble.add_argument("--retained-bundle", type=Path)
 
     verify = subcommands.add_parser("verify")
     verify.add_argument("--bundle", type=Path, required=True)
@@ -2108,7 +2270,13 @@ def main() -> int:
             preflight(load_plan(path))
         print(path)
     elif args.command == "assemble":
-        path = assemble_bundle(args.plan, args.artifacts, args.output)
+        path = assemble_bundle(
+            args.plan,
+            args.artifacts,
+            args.output,
+            require_attempt_names=args.require_attempt_names,
+            retained_bundle=args.retained_bundle,
+        )
         print(path)
     elif args.command == "verify":
         manifest = verify_bundle(

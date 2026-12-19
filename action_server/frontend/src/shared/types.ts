@@ -4,6 +4,7 @@ import type { OpenAPIV3_1 } from 'openapi-types';
 export interface ActionPackage {
   id: string;
   name: string;
+  version?: string;
   actions: Action[];
 }
 
@@ -70,9 +71,15 @@ export interface AsyncLoaded<T> {
   data?: T;
   isPending?: boolean;
   errorMessage?: string;
+  errorStatus?: number;
 }
 
-export type LoadedRuns = AsyncLoaded<RunSummary[]>;
+export type LoadedRuns = AsyncLoaded<RunSummary[]> & {
+  updatedAt?: number;
+  refreshing?: boolean;
+  refresh?: () => void;
+  livePhase?: import("./utils/websocketConn").WebsocketStatusPhase;
+};
 export type LoadedActionsPackages = AsyncLoaded<ActionPackage[]>;
 export type LoadedArtifacts = AsyncLoaded<Artifact>;
 export type LoadedServerConfig = AsyncLoaded<ServerConfig>;

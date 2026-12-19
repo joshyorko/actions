@@ -244,11 +244,10 @@ def test_rejects_invalid_destination_before_read_or_modification(
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo", "directory"])
 def test_unsafe_source_objects_are_rejected_without_stage_entries(
-    tmp_path, root_fd, destination, kind
+    tmp_path, tmp_path_factory, root_fd, destination, kind
 ):
     destination_path, destination_fd = destination
-    outside = tmp_path.parent / f"outside-stage-{tmp_path.name}"
-    outside.mkdir()
+    outside = tmp_path_factory.mktemp("outside-stage")
     target = outside / "secret"
     target.write_bytes(b"private")
     selected = tmp_path / "selected"
@@ -621,3 +620,29 @@ def test_actual_copy_bytes_stay_within_policy_bounds(
             root_fd, destination_fd, ["input"], protected_input_names=[]
         )
     assert list(destination_path.iterdir()) == []
+
+
+def test_explicit_private_input_is_rejected_before_staging(
+    tmp_path, root_fd, destination
+):
+    path, fd = destination
+    private = tmp_path / ".actions-private"
+    private.mkdir()
+    (private / "connector").write_bytes(b"synthetic")
+    with pytest.raises(ValueError, match="private"):
+        _stager().stage_selected_files(
+            root_fd, fd, [".actions-private/connector"], protected_input_names=[]
+        )
+    assert not list(path.iterdir())
+
+
+def test_explicit_api_key_input_is_rejected_before_staging(
+    tmp_path, root_fd, destination
+):
+    path, fd = destination
+    (tmp_path / ".api_key").write_bytes(b"synthetic-key")
+    with pytest.raises(ValueError, match="private"):
+        _stager().stage_selected_files(
+            root_fd, fd, [".api_key"], protected_input_names=[]
+        )
+    assert not list(path.iterdir())

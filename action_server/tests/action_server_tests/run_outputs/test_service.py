@@ -548,7 +548,20 @@ def test_legacy_analytics_excludes_scoped_counts_status_and_action_identity(stor
     db, control, service, snap, actor, provider, root = store
     scoped, fence, output = publish(store)
     assert get_analytics_summary().total_runs == 0
-    assert get_runs_by_day() == [] and get_runs_by_action() == []
+    days = get_runs_by_day()
+    assert len(days) == 30
+    assert all(
+        day.total
+        == day.passed
+        == day.failed
+        == day.not_run
+        == day.running
+        == day.cancelled
+        == day.other
+        == 0
+        for day in days
+    )
+    assert get_runs_by_action() == []
     legacy = replace(scoped, id=uid(), numbered_id=scoped.numbered_id + 1)
     with db.transaction():
         db.insert(legacy)

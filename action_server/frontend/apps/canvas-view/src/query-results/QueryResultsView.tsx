@@ -59,6 +59,7 @@ export interface QueryResultsAdapter {
 export interface HostToolResult {
     revision: number;
     result: QueryActionResult | null;
+    unavailable?: boolean;
 }
 
 export interface HostToolInput {
@@ -150,7 +151,11 @@ export function QueryResultsView({
         if (!hostResult) return;
         generationRef.current += 1;
         replaceResult(hostResult.result);
-        setActionError(null);
+        setActionError(
+            hostResult.unavailable
+                ? "Result unavailable or access denied. Reopen the authorized result."
+                : null,
+        );
         setArtifactStatus(null);
         setIsSearching(false);
         setIsCheckingArtifact(false);
@@ -240,10 +245,19 @@ export function QueryResultsView({
             currentResultRef.current === resultAtStart;
 
         setActionError(null);
+        setArtifactStatus(null);
         setIsCheckingArtifact(true);
         try {
             const status = await adapter.getArtifactStatus(handle);
             if (!isCurrent()) {
+                return;
+            }
+            if (readOnly && status === "unavailable") {
+                replaceResult(null);
+                setIsCheckingArtifact(false);
+                setActionError(
+                    "Result unavailable or access denied. Reopen the authorized result.",
+                );
                 return;
             }
             setArtifactStatus(
@@ -257,7 +271,15 @@ export function QueryResultsView({
             if (!isCurrent()) {
                 return;
             }
-            setActionError(ARTIFACT_FAILURE_MESSAGE);
+            if (readOnly) {
+                replaceResult(null);
+                setIsCheckingArtifact(false);
+                setActionError(
+                    "Result unavailable or access denied. Reopen the authorized result.",
+                );
+            } else {
+                setActionError(ARTIFACT_FAILURE_MESSAGE);
+            }
         } finally {
             if (isCurrent()) {
                 setIsCheckingArtifact(false);
@@ -367,13 +389,41 @@ export function QueryResultsView({
                     ) : null}
                 </div>
 
+                {readOnly && result?.artifact && (
+                    <section
+                        aria-label="Result identity and scope"
+                        className="query-view__hint"
+                    >
+                        <h3>Result identity and scope</h3>
+                        <p>
+                            Result handle: <code>{result.artifact.handle}</code>
+                        </p>
+                        {result.pagination && (
+                            <p>
+                                Page offset: {result.pagination.offset} ·{" "}
+                                {result.rows.length} rows shown
+                            </p>
+                        )}
+                        <p>
+                            Source, query identity and Run linkage are not
+                            provided by this result.
+                        </p>
+                        <p>
+                            Workspace and scope details are not provided. Access
+                            is checked again when paging or exporting.
+                        </p>
+                    </section>
+                )}
+
                 {isSearching && (
                     <p
                         className="query-view__status"
                         role="status"
                         aria-live="polite"
                     >
-                        Searching records…
+                        {readOnly
+                            ? "Loading result page…"
+                            : "Searching records…"}
                     </p>
                 )}
                 {actionError && (
@@ -388,7 +438,9 @@ export function QueryResultsView({
                 )}
                 {result && !result.error && result.rows.length === 0 && (
                     <p className="query-view__empty" role="status">
-                        No records to show yet. Try a search above.
+                        {readOnly
+                            ? "This published result contains no records."
+                            : "No records to show yet. Try a search above."}
                     </p>
                 )}
                 {result && !result.error && result.rows.length > 0 && (
@@ -457,7 +509,9 @@ export function QueryResultsView({
 
                 {!result && !actionError && !isSearching && (
                     <p className="query-view__empty" role="status">
-                        Search records to see matching results.
+                        {readOnly
+                            ? "No published result was provided by the host."
+                            : "Search records to see matching results."}
                     </p>
                 )}
 
