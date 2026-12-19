@@ -9001,10 +9001,25 @@ release order and fail-closed registry checks:
   Core `1.1.2` + Helper `1.0.3` + the candidate `0.6.1` wheel, while public-only
   `1.4.0` verification (`candidate_sdk=None`) fails closed until `0.6.1` is
   published on PyPI and pinned into `EXPECTED_PUBLIC_PROFILES["1.4.0"]`.
+  - Release controller signing gate: `.github/workflows/runtime-release.yml` and
+    `runtime_release.py:validate_native_signing` fail closed on `windows-x64`
+    whenever `publication_enabled=true` (`version > 1.3.0`) and all five
+    `WIN_SIGN_AZURE_KEY_VAULT_*_ACTIONS_RUNTIME` secrets are not configured.
+    Without Windows signing secrets, unsigned `1.4.0` publication uses the
+    existing two-phase route (`runtime-release-prepare.yml` with
+    `platform_profile=linux-windows`, two `runtime-release-backup.yml` copies
+    registered in `action_server/release-bundle-backups.json`, then
+    `runtime-release-publish.yml`). Because `runtime_release_button.py` does not
+    call `verify_companion_versions` against PyPI, operators using the unsigned
+    button path must verify `actions-work-items==0.6.1` is live on PyPI before
+    dispatching `runtime-release-publish.yml`.
 - `actions-robot-utils` (`0.1.0`) publishes independently via
   `robot_utils_release.yml`, stays compatible with `actions-work-items>=0.6.0,<0.7.0`,
   and resolves `ClaimRejected` from `actions.work_items` on `>=0.6.1` with a
-  fallback to `actions.work_items._fencing` on published `0.6.0`.
+  lazy fallback to `actions.work_items._fencing` on published `0.6.0`. Initial
+  PyPI publication requires configuring `PYPI_TOKEN_ACTIONS_ROBOT_UTILS` on the
+  `pypi` environment (account-scoped token for first upload, then rotate to a
+  project-scoped token).
 
 ### Exposure shutdown, private-root boundaries, and Cockpit controls
 

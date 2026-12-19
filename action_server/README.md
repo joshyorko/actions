@@ -31,7 +31,7 @@ sudo mv action-server /usr/local/bin/
 #### For Linux (ARM64)
 
 ```sh
-curl -fL -o action-server https://github.com/joshyorko/actions/releases/download/actions-runtime-1.3.0/actions-runtime-1.3.0-linux-arm64
+curl -fL -o action-server https://github.com/joshyorko/actions/releases/download/actions-runtime-1.3.0/actions-runtime-1.3.0-linuxarm64
 chmod a+x action-server
 sudo mv action-server /usr/local/bin/
 ```

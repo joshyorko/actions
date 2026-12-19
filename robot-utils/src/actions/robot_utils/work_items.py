@@ -13,11 +13,14 @@ from actions.work_items import (
     EmptyQueue,
     WorkItemException,
 )
-from actions.work_items._fencing import ClaimRejected as _FencingClaimRejected
 
-ClaimRejected: type[Exception] = getattr(
-    _work_items, "ClaimRejected", _FencingClaimRejected
-)
+_public_claim_rejected = getattr(_work_items, "ClaimRejected", None)
+if _public_claim_rejected is not None:
+    ClaimRejected: type[Exception] = _public_claim_rejected
+else:
+    from actions.work_items._fencing import ClaimRejected as _FencingClaimRejected
+
+    ClaimRejected = _FencingClaimRejected
 
 
 def require_payload(payload: object, *fields: str) -> dict[str, Any]:
