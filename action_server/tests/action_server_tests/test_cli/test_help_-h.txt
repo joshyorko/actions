@@ -7,7 +7,7 @@ Actions Runtime (<version>)
 positional arguments:
   {start,expose,authorize-local,providers-local,import,download-rcc,new,templates,version,migrate,package,env,cloud,oauth2,devenv,datadir}
     start               Starts the Actions Runtime (importing the actions in the current directory by default).
-    expose              Inspect and manage an explicitly selected tunnel
+    expose              Configure, inspect, and manage native MCP exposure and tunnels
     authorize-local     Explicit offline owner-only SQLite grants; never automatic startup authorization
     providers-local     Explicit offline saved-owner provider setup for local SQLite
     import              Imports an Action Package and exits

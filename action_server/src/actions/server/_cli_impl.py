@@ -143,11 +143,115 @@ def _add_start_server_command(command_parser, defaults):
         choices=["auto", "localhost.run", "bore", "cloudflare"],
         default="auto",
         help=(
-            "Tunnel provider for --expose. Options: auto (try HTTPS providers in order), "
+            "Tunnel provider for legacy --expose. Options: auto (try HTTPS providers in order), "
             "localhost.run (SSH-based HTTPS), bore (plain HTTP, disabled), "
             "cloudflare (cloudflared HTTPS). "
             "(default: %(default)s)"
         ),
+    )
+    start_parser.add_argument(
+        "--expose-profile",
+        dest="expose_profile",
+        metavar="PROFILE",
+        default=None,
+        help=(
+            "Activate a saved native secure MCP exposure profile on a dedicated "
+            "isolated loopback listener (requires --expose)."
+        ),
+    )
+    start_parser.add_argument(
+        "--create-profile",
+        dest="expose_create_profile",
+        action="store_true",
+        default=False,
+        help=(
+            "Authorize creating a new exposure profile (and dedicated provider "
+            "resources) when --expose-profile does not exist yet."
+        ),
+    )
+    start_parser.add_argument(
+        "--connection",
+        dest="expose_connection",
+        metavar="CONNECTION",
+        default=None,
+        help="Saved provider connection name to use with --create-profile.",
+    )
+    start_parser.add_argument(
+        "--expose-package",
+        dest="expose_package",
+        metavar="PACKAGE",
+        default=None,
+        help="Explicit Action Package name to bind when creating an exposure profile.",
+    )
+    start_parser.add_argument(
+        "--expose-capabilities",
+        dest="expose_capabilities",
+        action="append",
+        metavar="CAPABILITY",
+        default=None,
+        help=(
+            "Explicit capability name(s) (repeatable or comma-separated) to "
+            "publish when creating an exposure profile."
+        ),
+    )
+    start_parser.add_argument(
+        "--expose-hostname",
+        dest="expose_hostname",
+        metavar="HOSTNAME",
+        default=None,
+        help="Explicit public HTTPS hostname override for --create-profile.",
+    )
+    start_parser.add_argument(
+        "--expose-port",
+        dest="expose_port",
+        type=int,
+        metavar="PORT",
+        default=None,
+        help="Explicit loopback listener port to persist for --create-profile.",
+    )
+    start_parser.add_argument(
+        "--ttl",
+        dest="expose_ttl",
+        metavar="DURATION",
+        default=None,
+        help=(
+            "Temporary exposure lease duration (e.g. '30m', '2h', '3600s'; "
+            "default: 2h). Cannot be combined with --persistent."
+        ),
+    )
+    start_parser.add_argument(
+        "--persistent",
+        dest="expose_persistent",
+        action="store_true",
+        default=False,
+        help=(
+            "Keep the exposure profile active for the lifetime of this foreground "
+            "Runtime without an automatic lease TTL. Cannot be combined with --ttl."
+        ),
+    )
+    start_parser.add_argument(
+        "--cleanup",
+        dest="expose_cleanup",
+        choices=("retain", "destroy"),
+        default="retain",
+        help=(
+            "Profile cleanup policy on stop/expiry: 'retain' keeps reusable "
+            "resources (default); 'destroy' marks the profile disposable."
+        ),
+    )
+    start_parser.add_argument(
+        "--expose-auth-mode",
+        dest="expose_auth_mode",
+        choices=("cloudflare-access", "static-bearer", "oauth-resource-server"),
+        default=None,
+        help="Explicit authentication mode override for --create-profile.",
+    )
+    start_parser.add_argument(
+        "--no-input",
+        dest="expose_no_input",
+        action="store_true",
+        default=False,
+        help="Disable interactive prompts and browser launches during exposure setup.",
     )
     start_parser.add_argument(
         "--api-key",
@@ -322,10 +426,12 @@ def _add_start_server_command(command_parser, defaults):
 
 
 def _add_expose_command(command_parser):
-    from actions.server._cli_helpers import add_json_output_args
+    from actions.server._cli_helpers import add_data_args, add_json_output_args
+    from actions.server._settings import Settings
 
+    defaults = Settings.defaults()
     expose_parser = command_parser.add_parser(
-        "expose", help="Inspect and manage an explicitly selected tunnel"
+        "expose", help="Configure, inspect, and manage native MCP exposure and tunnels"
     )
     expose_subparsers = expose_parser.add_subparsers(
         dest="expose_command", required=True
@@ -336,8 +442,112 @@ def _add_expose_command(command_parser):
     )
     add_json_output_args(providers_parser)
 
+    setup_parser = expose_subparsers.add_parser(
+        "setup",
+        help="Validate prerequisites and save a reusable exposure provider connection",
+    )
+    setup_parser.add_argument(
+        "connection",
+        help="Connection name (lowercase alphanumeric with hyphens, e.g. 'personal')",
+    )
+    setup_parser.add_argument(
+        "--provider",
+        required=True,
+        choices=["cloudflare", "static"],
+        help="Exposure provider to configure ('cloudflare' or 'static').",
+    )
+    setup_parser.add_argument(
+        "--hostname-base",
+        default=None,
+        help="Base DNS zone/domain for generated hostnames (e.g. 'yorko.io').",
+    )
+    setup_parser.add_argument(
+        "--email",
+        dest="approved_email",
+        default=None,
+        help="Approved human email selector for Cloudflare Access enrollment.",
+    )
+    setup_parser.add_argument(
+        "--account-id",
+        default=None,
+        help="Explicit Cloudflare account ID (required when multiple accounts exist).",
+    )
+    setup_parser.add_argument(
+        "--zone-id",
+        default=None,
+        help="Explicit Cloudflare zone ID override.",
+    )
+    setup_parser.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="Private 0600 file containing the scoped Cloudflare API token.",
+    )
+    setup_parser.add_argument(
+        "--token-env",
+        default=None,
+        help="Environment variable name holding the scoped Cloudflare API token.",
+    )
+    setup_parser.add_argument(
+        "--adopt-tunnel",
+        default=None,
+        metavar="NAME_OR_ID",
+        help=(
+            "Safely adopt an existing remotely-managed Cloudflare named tunnel "
+            "(marked borrowed; unrelated ingress rules are preserved and the tunnel "
+            "is never deleted on teardown)."
+        ),
+    )
+    setup_parser.add_argument(
+        "--cloudflared-path",
+        type=Path,
+        default=None,
+        help="Explicit path to an installed cloudflared (>= 2025.4.0) binary.",
+    )
+    setup_parser.add_argument(
+        "--install-cloudflared",
+        action="store_true",
+        default=False,
+        help=(
+            "Opt-in verified per-user cloudflared download into $ACTIONS_HOME/bin "
+            "(requires --cloudflared-url and --cloudflared-sha256)."
+        ),
+    )
+    setup_parser.add_argument(
+        "--cloudflared-url",
+        default=None,
+        help="HTTPS download URL for opt-in --install-cloudflared.",
+    )
+    setup_parser.add_argument(
+        "--cloudflared-sha256",
+        default=None,
+        help="Expected 64-hex SHA-256 digest for opt-in --install-cloudflared.",
+    )
+    setup_parser.add_argument(
+        "--no-input",
+        action="store_true",
+        default=False,
+        help="Never prompt or launch a browser.",
+    )
+    add_json_output_args(setup_parser)
+
+    connect_parser = expose_subparsers.add_parser(
+        "connect",
+        help="Show MCP endpoint URL, capability policy, and client connection recipe",
+    )
+    connect_parser.add_argument(
+        "--profile", required=True, help="Exposure profile name"
+    )
+    connect_parser.add_argument(
+        "--client",
+        choices=["chatgpt", "codex", "executor", "generic"],
+        default="chatgpt",
+        help="Target MCP client recipe (default: %(default)s).",
+    )
+    add_json_output_args(connect_parser)
+
     start_parser = expose_subparsers.add_parser(
-        "start", help="Start a tunnel and hold its lifecycle until it stops"
+        "start", help="Start a legacy tunnel and hold its lifecycle until it stops"
     )
     start_parser.add_argument(
         "--provider",
@@ -348,11 +558,129 @@ def _add_expose_command(command_parser):
     start_parser.add_argument("--port", required=True, type=int)
     add_json_output_args(start_parser)
 
-    for action in ("status", "stop"):
-        action_parser = expose_subparsers.add_parser(
-            action, help=f"{action.capitalize()} the owned tunnel lifecycle"
-        )
-        add_json_output_args(action_parser)
+    status_parser = expose_subparsers.add_parser(
+        "status",
+        help="Inspect exposure profile or owned legacy tunnel status (read-only)",
+    )
+    status_parser.add_argument(
+        "--profile",
+        default=None,
+        help="Saved exposure profile name (omit for legacy tunnel status or profile list).",
+    )
+    add_json_output_args(status_parser)
+
+    stop_parser = expose_subparsers.add_parser(
+        "stop",
+        help="Close remote exposure (keeping local Runtime alive) or stop legacy tunnel",
+    )
+    stop_parser.add_argument(
+        "--profile",
+        default=None,
+        help="Saved exposure profile name (omit for legacy tunnel stop).",
+    )
+    add_json_output_args(stop_parser)
+
+    update_parser = expose_subparsers.add_parser(
+        "update",
+        help="Review and approve capability contract changes for an exposure profile",
+    )
+    update_parser.add_argument("--profile", required=True, help="Exposure profile name")
+    update_parser.add_argument(
+        "--capabilities",
+        action="append",
+        default=None,
+        help="Explicit capability name(s) to select (repeatable or comma-separated).",
+    )
+    update_parser.add_argument(
+        "--approve-diff",
+        action="store_true",
+        default=False,
+        help="Apply the displayed capability contract diff and bump policy_revision.",
+    )
+    update_parser.add_argument(
+        "--no-input",
+        action="store_true",
+        default=False,
+        help="Never prompt for confirmation.",
+    )
+    add_data_args(update_parser, defaults)
+    add_json_output_args(update_parser)
+
+    enrollment_parser = expose_subparsers.add_parser(
+        "enrollment",
+        help="Inspect, open, approve, revoke, or reset Cloudflare Access enrollment",
+    )
+    enrollment_parser.add_argument(
+        "--profile", required=True, help="Exposure profile name"
+    )
+    enrollment_parser.add_argument(
+        "enrollment_action",
+        choices=["status", "open", "approve", "revoke", "reset"],
+        help="Enrollment operation.",
+    )
+    enrollment_parser.add_argument(
+        "--ttl",
+        default="10m",
+        help="Window duration for 'open' (default: 10m, capped at 600s and lease expiry).",
+    )
+    enrollment_parser.add_argument(
+        "--subject",
+        default=None,
+        help="Verified pending subject identifier for 'approve'.",
+    )
+    add_json_output_args(enrollment_parser)
+
+    reconcile_parser = expose_subparsers.add_parser(
+        "reconcile",
+        help="Inspect or retry persisted owned exposure recovery/cleanup steps",
+    )
+    reconcile_parser.add_argument(
+        "--profile", required=True, help="Exposure profile name"
+    )
+    reconcile_parser.add_argument(
+        "--plan",
+        action="store_true",
+        default=False,
+        help="Read-only inspection of pending work without mutating provider state.",
+    )
+    reconcile_parser.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="Private 0600 file containing the scoped Cloudflare API token.",
+    )
+    reconcile_parser.add_argument(
+        "--token-env",
+        default=None,
+        help="Environment variable name holding the scoped Cloudflare API token.",
+    )
+    add_json_output_args(reconcile_parser)
+
+    teardown_parser = expose_subparsers.add_parser(
+        "teardown",
+        help="Fail-closed removal of owned exposure resources and local secrets",
+    )
+    teardown_parser.add_argument(
+        "--profile", required=True, help="Exposure profile name"
+    )
+    teardown_parser.add_argument(
+        "--plan",
+        action="store_true",
+        default=False,
+        help="Read-only plan listing owned resources to remove and borrowed resources preserved.",
+    )
+    teardown_parser.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="Private 0600 file containing the scoped Cloudflare API token.",
+    )
+    teardown_parser.add_argument(
+        "--token-env",
+        default=None,
+        help="Environment variable name holding the scoped Cloudflare API token.",
+    )
+    add_json_output_args(teardown_parser)
 
 
 def _add_kill_lock_holder_args(parser, defaults):
@@ -997,30 +1325,7 @@ def _main_retcode(
         return 0
 
     if command == "expose":
-        from . import _community_expose_lifecycle as lifecycle
-
-        expose_args = typing.cast(typing.Any, base_args)
-        try:
-            if expose_args.expose_command == "providers":
-                receipt = lifecycle.providers()
-            elif expose_args.expose_command == "start":
-                receipt = lifecycle.run_foreground(
-                    expose_args.provider,
-                    expose_args.port,
-                    on_started=lambda started: _print_expose_receipt(
-                        started, as_json=expose_args.json
-                    ),
-                )
-            elif expose_args.expose_command == "status":
-                receipt = lifecycle.status()
-            else:
-                receipt = lifecycle.stop()
-        except (OSError, RuntimeError, ValueError) as error:
-            log.error("Tunnel lifecycle failed (%s).", type(error).__name__)
-            return 1
-        if expose_args.expose_command != "start":
-            _print_expose_receipt(receipt, as_json=expose_args.json)
-        return 0
+        return _handle_expose_command(typing.cast(typing.Any, base_args))
 
     if not is_subcommand:
         # Setup logging for the command (only if this is not a subcommand
@@ -1146,6 +1451,220 @@ def _print_expose_receipt(receipt: dict[str, typing.Any], *, as_json: bool) -> N
     else:
         for key, value in receipt.items():
             print(f"{key}: {value}", flush=True)
+
+
+def _load_catalog_pins_from_datadir(
+    profile_record: typing.Any,
+    selected_names: list[str] | None,
+    expose_args: typing.Any,
+) -> list[typing.Any]:
+    """Load current MCP capability pins for a package from the Runtime DB."""
+    from ._api_action_routes import (
+        _make_name_user_friendly,
+        get_action_description_from_docs,
+    )
+    from ._exposure_store import CapabilityPin
+    from ._models import Action, ActionPackage, load_db
+    from ._settings import Settings
+    from .mcp._exposure import catalog_capability_pins
+    from .mcp.setup_mcp_server_from_actions import McpServerSetupHelper
+
+    package_name = profile_record.package_name
+    settings = Settings._create(expose_args)
+    db_path = settings.datadir / settings.db_file
+    if not settings.database_url and not db_path.exists():
+        raise RuntimeError(
+            f"Action Server database not found at {db_path}. "
+            "Pass --datadir or start/import the package first."
+        )
+    target: typing.Union[Path, str] = settings.database_url or db_path
+    with load_db(target) as db:
+        packages = {
+            pkg.id: pkg for pkg in db.all(ActionPackage) if pkg.name == package_name
+        }
+        if not packages:
+            raise RuntimeError(
+                f"Action package {package_name!r} was not found in the Runtime database."
+            )
+        actions = [
+            action
+            for action in db.all(Action)
+            if action.action_package_id in packages and action.enabled
+        ]
+        helper = McpServerSetupHelper()
+        for action in actions:
+            pkg = packages[action.action_package_id]
+
+            async def _noop(**kwargs: typing.Any) -> str:
+                return ""
+
+            helper.register_action(
+                _noop,
+                pkg,
+                action,
+                _make_name_user_friendly(action.name),
+                get_action_description_from_docs(action.docs),
+            )
+        raw_pins = catalog_capability_pins(helper, package_name, selected_names)
+        return [
+            CapabilityPin(
+                name=pin["name"],
+                kind=typing.cast(typing.Any, pin["kind"]),
+                contract_sha256=pin["contract_sha256"],
+                action_id=pin.get("action_id"),
+            )
+            for pin in raw_pins
+        ]
+
+
+def _handle_expose_command(expose_args: typing.Any) -> int:
+    from . import _community_expose_lifecycle as lifecycle
+    from . import _exposure_cli as exposure_cli
+    from ._exposure_store import parse_ttl_duration
+
+    sub = expose_args.expose_command
+    as_json = bool(getattr(expose_args, "json", False))
+
+    # Preserve legacy tunnel subcommands unchanged.
+    if sub in ("providers", "start") or (
+        sub in ("status", "stop") and not getattr(expose_args, "profile", None)
+    ):
+        try:
+            if sub == "providers":
+                receipt = lifecycle.providers()
+            elif sub == "start":
+                receipt = lifecycle.run_foreground(
+                    expose_args.provider,
+                    expose_args.port,
+                    on_started=lambda started: _print_expose_receipt(
+                        started, as_json=as_json
+                    ),
+                )
+            elif sub == "status":
+                # If legacy state exists, preserve exact legacy status output.
+                legacy_receipt = lifecycle.status()
+                if legacy_receipt.get("status") != "stopped":
+                    receipt = legacy_receipt
+                else:
+                    native_receipt = exposure_cli.cmd_status(profile=None)
+                    if native_receipt.get("profiles"):
+                        print(
+                            exposure_cli.format_receipt(
+                                native_receipt, as_json=as_json
+                            ),
+                            flush=True,
+                        )
+                        return 0
+                    receipt = legacy_receipt
+            else:
+                receipt = lifecycle.stop()
+        except (OSError, RuntimeError, ValueError) as error:
+            log.error("Tunnel lifecycle failed (%s).", type(error).__name__)
+            return 1
+        if sub != "start":
+            _print_expose_receipt(receipt, as_json=as_json)
+        return 0
+
+    try:
+        if sub == "setup":
+            receipt = exposure_cli.cmd_setup(
+                expose_args.connection,
+                provider=expose_args.provider,
+                hostname_base=expose_args.hostname_base,
+                approved_email=expose_args.approved_email,
+                account_id=expose_args.account_id,
+                zone_id=expose_args.zone_id,
+                token_file=expose_args.token_file,
+                token_env=expose_args.token_env,
+                adopt_tunnel=expose_args.adopt_tunnel,
+                cloudflared_path=expose_args.cloudflared_path,
+                install_cloudflared_opt_in=expose_args.install_cloudflared,
+                cloudflared_url=expose_args.cloudflared_url,
+                cloudflared_sha256=expose_args.cloudflared_sha256,
+                no_input=expose_args.no_input,
+            )
+        elif sub == "connect":
+            receipt = exposure_cli.cmd_connect(
+                expose_args.profile, client=expose_args.client
+            )
+        elif sub == "status":
+            receipt = exposure_cli.cmd_status(profile=expose_args.profile)
+        elif sub == "stop":
+            receipt = exposure_cli.cmd_stop(profile=expose_args.profile)
+        elif sub == "update":
+            selected: list[str] | None = None
+            if expose_args.capabilities:
+                selected = [
+                    item.strip()
+                    for entry in expose_args.capabilities
+                    for item in entry.split(",")
+                    if item.strip()
+                ]
+
+            def _catalog_loader(
+                profile_rec: typing.Any, names: list[str] | None
+            ) -> list[typing.Any]:
+                return _load_catalog_pins_from_datadir(profile_rec, names, expose_args)
+
+            receipt = exposure_cli.cmd_update(
+                expose_args.profile,
+                select_capabilities=selected,
+                approve_diff=expose_args.approve_diff,
+                no_input=expose_args.no_input,
+                catalog_loader=_catalog_loader,
+            )
+        elif sub == "enrollment":
+            ttl_seconds = parse_ttl_duration(expose_args.ttl)
+            receipt = exposure_cli.cmd_enrollment(
+                expose_args.profile,
+                expose_args.enrollment_action,
+                ttl_seconds=ttl_seconds,
+                subject=expose_args.subject,
+            )
+        elif sub == "reconcile":
+            receipt = exposure_cli.cmd_reconcile(
+                expose_args.profile,
+                plan_only=expose_args.plan,
+                token_file=expose_args.token_file,
+                token_env=expose_args.token_env,
+            )
+        elif sub == "teardown":
+            receipt = exposure_cli.cmd_teardown(
+                expose_args.profile,
+                plan_only=expose_args.plan,
+                token_file=expose_args.token_file,
+                token_env=expose_args.token_env,
+            )
+        else:
+            raise exposure_cli.ExposureCliError(
+                "unknown-command", f"Unsupported expose command: {sub}"
+            )
+    except exposure_cli.ExposureCliError as exc:
+        if as_json:
+            print(
+                exposure_cli.format_receipt(exc.to_receipt(), as_json=True),
+                flush=True,
+            )
+        else:
+            exposure_cli.emit_diagnostic(f"Error [{exc.error_code}]: {exc.message}")
+            if exc.next_action:
+                exposure_cli.emit_diagnostic(f"Next action: {exc.next_action}")
+        return exc.exit_code
+    except (OSError, RuntimeError, ValueError) as exc:
+        err = exposure_cli.ExposureCliError(
+            "exposure-cli-failed", str(exc), retryable=False
+        )
+        if as_json:
+            print(
+                exposure_cli.format_receipt(err.to_receipt(), as_json=True),
+                flush=True,
+            )
+        else:
+            exposure_cli.emit_diagnostic(f"Error: {exc}")
+        return 1
+
+    print(exposure_cli.format_receipt(receipt, as_json=as_json), flush=True)
+    return 0
 
 
 @dataclass
@@ -1311,6 +1830,15 @@ information from this datadir.
                         )
                         return 1
 
+                if (
+                    getattr(start_args, "expose_profile", None)
+                    and not start_args.expose
+                ):
+                    log.critical(
+                        "Unable to start Action Server: --expose-profile requires --expose."
+                    )
+                    return 1
+
                 if start_args.actions_sync:
                     code = _import_actions(
                         start_args,
@@ -1344,7 +1872,9 @@ information from this datadir.
                     api_key = None
                     if start_args.api_key:
                         api_key = start_args.api_key
-                    elif start_args.expose:
+                    elif start_args.expose and not getattr(
+                        start_args, "expose_profile", None
+                    ):
                         from ._robo_utils.auth import get_api_key
 
                         api_key = get_api_key(settings.datadir)
@@ -1358,6 +1888,11 @@ information from this datadir.
                     except KeyboardInterrupt:
                         log.critical("Exiting action server...")
                         return 1
+                    except Exception as exc:
+                        if getattr(start_args, "expose_profile", None):
+                            log.critical("Native MCP exposure failed: %s", exc)
+                            return 1
+                        raise
                     finally:
                         kill_subprocesses()
                     return 0

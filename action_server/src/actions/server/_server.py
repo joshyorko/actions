@@ -313,10 +313,10 @@ async def _start_community_expose_impl(
         log.error("Failed to start tunnel (%s).", type(e).__name__)
         log.info(
             colored(
-                "     Tip: Install 'bore' for simple tunneling: ",
+                "     Tip: Install 'cloudflared' or configure a native exposure profile with ",
                 attrs=["dark"],
             )
-            + colored("https://github.com/ekzhang/bore", "light_blue")
+            + colored("action-server expose", "light_blue")
         )
 
     return community_tunnel_manager
@@ -537,7 +537,6 @@ def start_server(
     claimed_decisions: "ClaimedDecisionService | None" = None,
 ) -> None:
     import threading
-    from dataclasses import asdict
     from functools import lru_cache
     from typing import Any
 
@@ -568,7 +567,6 @@ def start_server(
     from ._api_triggers import public_triggers_api_router, triggers_api_router
     from ._api_work_items import work_items_api_router
     from ._app import get_app
-    from ._database import redact_database_url
     from ._server_websockets import verify_websocket_origin, websocket_api_router
     from ._settings import get_settings
 
@@ -589,11 +587,7 @@ def start_server(
         redis_password=settings.redis_password,
     )
 
-    settings_dict = asdict(settings)
-    if settings_dict["database_url"] is not None:
-        settings_dict["database_url"] = redact_database_url(
-            settings_dict["database_url"]
-        )
+    settings_dict = settings.redacted_dict()
     settings_str = "\n".join(f"    {k} = {v!r}" for k, v in settings_dict.items())
     log.debug(f"Starting server. Settings:\n{settings_str}")
 
@@ -1091,8 +1085,8 @@ def start_server(
                         "     Public access: use ",
                         attrs=["dark"],
                     )
-                    + colored("--expose", attrs=["bold"])
-                    + colored(" to expose (OpenAPI only)", attrs=["dark"])
+                    + colored("--expose --expose-profile <name>", attrs=["bold"])
+                    + colored(" for secure remote MCP access", attrs=["dark"])
                 )
 
                 if api_key:
@@ -1100,11 +1094,14 @@ def start_server(
                         "API key authentication enabled. Sign in with your configured key."
                     )
 
+    use_profile_expose = bool(expose and settings.expose_profile)
+    profile_expose_error: BaseException | None = None
+
     @asynccontextmanager
     async def _expose_and_shutdown(app: FastAPI):
         async with _community_expose_lifespan(
             app,
-            expose=expose,
+            expose=expose and not use_profile_expose,
             file_watcher=file_watcher,
             expose_later=expose_later,
             get_tunnel_manager=lambda: community_tunnel_manager,
@@ -1113,6 +1110,46 @@ def start_server(
             yield
 
     app.custom_lifespan.register(_expose_and_shutdown)
+
+    if use_profile_expose:
+
+        @asynccontextmanager
+        async def _profile_expose_lifespan(main_app: FastAPI):
+            nonlocal profile_expose_error
+            from ._exposure_runtime import (
+                ExposureRuntimeController,
+                prepare_profile_for_start,
+            )
+
+            controller: ExposureRuntimeController | None = None
+            try:
+                profile = await prepare_profile_for_start(settings, action_routes)
+                controller = ExposureRuntimeController(
+                    profile,
+                    action_routes.mcp_server_setup_helper,
+                    ttl=settings.expose_ttl,
+                    persistent=settings.expose_persistent,
+                )
+                await controller.start()
+                main_app.state.exposure_controller = controller
+            except BaseException as exc:
+                profile_expose_error = exc
+                if controller is not None:
+                    try:
+                        await controller.shutdown()
+                    except Exception:
+                        log.exception(
+                            "Failed cleaning up exposure controller after startup error."
+                        )
+                raise
+
+            try:
+                yield
+            finally:
+                main_app.state.exposure_controller = None
+                await controller.shutdown()
+
+        app.custom_lifespan.register(_profile_expose_lifespan)
 
     @asynccontextmanager
     async def _scheduler_lifespan(app: FastAPI):
@@ -1199,3 +1236,5 @@ def start_server(
         server._log_started_message = _on_started_message  # type: ignore[assignment]
 
         asyncio.run(server.serve())
+        if profile_expose_error is not None:
+            raise profile_expose_error
