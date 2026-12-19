@@ -62,10 +62,40 @@ def test_robot_utils_release_workflow_verifies_artifacts_and_gates_publish():
     publish_step = next(
         step for step in publish_steps if "poetry publish --no-interaction" in step.get("run", "")
     )
-    assert (
-        publish_step["env"]["POETRY_PYPI_TOKEN_PYPI"]
-        == "${{ secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS }}"
+    expected_token_expr = (
+        "${{ secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS != '' "
+        "&& secrets.PYPI_TOKEN_ACTIONS_ROBOT_UTILS "
+        "|| (github.ref == 'refs/tags/actions-robot-utils-0.1.0' "
+        "&& secrets.PYPI_TOKEN_ACTIONS_WORK_ITEMS || '') }}"
     )
+    assert publish_step["env"]["POETRY_PYPI_TOKEN_PYPI"] == expected_token_expr
+
+
+def test_robot_utils_publish_token_fallback_is_restricted_to_0_1_0():
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    publish_steps = workflow["jobs"]["publish"]["steps"]
+    publish_step = next(
+        step for step in publish_steps if "poetry publish --no-interaction" in step.get("run", "")
+    )
+    expr = publish_step["env"]["POETRY_PYPI_TOKEN_PYPI"]
+    assert "github.ref == 'refs/tags/actions-robot-utils-0.1.0'" in expr
+
+    def resolve_token(github_ref: str, robot_token: str, work_items_token: str) -> str:
+        # Mirror GitHub Actions short-circuit semantics for the pinned expression.
+        return (
+            robot_token
+            if robot_token != ""
+            else (
+                work_items_token
+                if github_ref == "refs/tags/actions-robot-utils-0.1.0" and work_items_token
+                else ""
+            )
+        )
+
+    assert resolve_token("refs/tags/actions-robot-utils-0.1.0", "dedicated", "wi") == "dedicated"
+    assert resolve_token("refs/tags/actions-robot-utils-0.1.0", "", "wi") == "wi"
+    assert resolve_token("refs/tags/actions-robot-utils-0.2.0", "dedicated", "wi") == "dedicated"
+    assert resolve_token("refs/tags/actions-robot-utils-0.2.0", "", "wi") == ""
 
 
 def test_dependabot_covers_robot_utils_pip_ecosystem():
