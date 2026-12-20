@@ -8906,6 +8906,12 @@ teardown. Reconciliation alone does not remove the remaining local secret.
 Exercise these paths with `test_exposure_startup_recovery.py` and
 `test_exposure_cli_ops.py::test_teardown_retries_failed_secret_removal`.
 
+When an expiry receipt stays active on Windows, check the lease watcher
+for WinError 5 or 32 at atomic replacement. `_write_state` retries that
+operation for up to six attempts while keeping the old record intact.
+Check listener closure independently of receipt persistence. Exercise
+transient and persistent failures with `test_activation_replace_contention`.
+
 In `test_exposure_managed_connector.py`, use `fake_cloudflared` for
 subprocess contracts. Windows cannot execute a Python shebang directly.
 The fixture launches registered scripts with the base interpreter so the

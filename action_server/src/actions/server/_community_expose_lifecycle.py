@@ -155,7 +155,16 @@ def _write_state(data: dict[str, Any], *, path: Path | None = None) -> None:
             json.dump(data, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        # A Windows reader without delete sharing can briefly block replacement.
+        # Keep the previous record intact and retry only the atomic operation.
+        for attempt in range(6):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32) or attempt == 5:
+                    raise
+                time.sleep(0.005 * 2**attempt)
         if os.name == "posix":
             directory = os.open(
                 path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
