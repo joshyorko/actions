@@ -313,7 +313,10 @@ class AccessEnrollment:
         if state and state.get("phase") == "bound":
             if state.get("subject") != identity.subject or not (
                 identity.human_shape
-                or (self.record_pending and state.get("approved_alternate_shape") is True)
+                or (
+                    self.record_pending
+                    and state.get("approved_alternate_shape") is True
+                )
             ):
                 raise PermissionError("Identity is not enrolled")
             return "access", identity.issuer, identity.subject, identity.expires
