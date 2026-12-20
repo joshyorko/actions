@@ -574,3 +574,48 @@ def test_executor_cloud_callback_is_exact():
     from actions.server._exposure_store import DEFAULT_OAUTH_CALLBACKS
 
     assert "https://executor.sh/api/oauth/callback" in DEFAULT_OAUTH_CALLBACKS
+
+
+@pytest.mark.parametrize(
+    "winerror,transient", [(5, True), (32, True), (5, False), (None, False)]
+)
+def test_activation_replace_contention(actions_home, monkeypatch, winerror, transient):
+    record = store.ActivationRecord(
+        activation_id="lease",
+        profile="shortlease",
+        generation=1,
+        phase="active",
+        listen_port=8123,
+    )
+    target = store.save_activation(record)
+    original = target.read_bytes()
+    replace = os.replace
+    attempts = []
+
+    def busy(src, dst):
+        if dst == target:
+            attempts.append(src)
+            assert target.read_bytes() == original
+            if not transient or len(attempts) < 3:
+                error = PermissionError("busy")
+                if winerror is not None:
+                    setattr(error, "winerror", winerror)
+                raise error
+        return replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", busy)
+    record.phase = "inactive"
+    if transient:
+        store.save_activation(record)
+        assert store.load_activation(record.profile) == record
+        assert len(attempts) == 3
+    else:
+        with pytest.raises(PermissionError):
+            store.save_activation(record)
+        assert target.read_bytes() == original
+        if winerror is None:
+            assert len(attempts) == 1
+        else:
+            assert 1 < len(attempts) <= 6
+    assert len(set(attempts)) == 1
+    assert not Path(attempts[0]).exists()
