@@ -10,9 +10,10 @@ usage: action-server start [-h] [-a ADDRESS] [-p PORT] [--expose]
                            [--ttl DURATION] [--persistent]
                            [--cleanup {retain,destroy}]
                            [--expose-auth-mode {cloudflare-access,static-bearer,oauth-resource-server}]
-                           [--no-input] [--api-key API_KEY]
-                           [--actions-sync ACTIONS_SYNC] [--dir PATH]
-                           [--skip-lint] [--min-processes MIN_PROCESSES]
+                           [--expose-oauth-config PATH] [--no-input]
+                           [--api-key API_KEY] [--actions-sync ACTIONS_SYNC]
+                           [--dir PATH] [--skip-lint]
+                           [--min-processes MIN_PROCESSES]
                            [--max-processes MAX_PROCESSES] [--reuse-processes]
                            [--worker-startup-timeout SECONDS]
                            [--full-openapi-spec] [--auto-reload]
@@ -80,6 +81,9 @@ options:
   --expose-auth-mode {cloudflare-access,static-bearer,oauth-resource-server}
                         Explicit authentication mode override for --create-
                         profile.
+  --expose-oauth-config PATH
+                        Public OAuth resource-server JSON configuration for
+                        --create-profile.
   --no-input            Disable interactive prompts and browser launches
                         during exposure setup.
   --api-key API_KEY     Adds authentication. Pass it as `{"Authorization":

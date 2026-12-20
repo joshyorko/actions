@@ -672,3 +672,90 @@ def test_oauth_bearer_verifier_rejects_bad_claims_algs_headers_and_outage(
     mono[0] += 101
     with pytest.raises(module.AssertionDenied):
         v.verify(bearer_headers(valid))
+
+
+def test_oauth_jwks_skips_unsupported_public_keys_but_rejects_unsafe_documents(
+    keys, ec_keys
+):
+    usable_rsa = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(keys[0].public_key()))
+    usable_rsa.update(kid="rsa-sig", alg="RS256", use="sig")
+
+    enc_rsa = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(keys[1].public_key()))
+    enc_rsa.update(kid="rsa-enc", alg="RSA-OAEP-256", use="enc")
+
+    p384_key = ec.generate_private_key(ec.SECP384R1())
+    es384_entry = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(p384_key.public_key()))
+    es384_entry.update(kid="ec-384", alg="ES384", use="sig")
+
+    eddsa_entry = {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "alg": "EdDSA",
+        "use": "sig",
+        "kid": "okp-ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    }
+
+    non_verify_ops = json.loads(
+        jwt.algorithms.RSAAlgorithm.to_jwk(keys[1].public_key())
+    )
+    non_verify_ops.update(kid="rsa-wrap", use="sig", key_ops=["wrapKey"])
+
+    mixed_payload = json.dumps(
+        {"keys": [enc_rsa, es384_entry, eddsa_entry, non_verify_ops, usable_rsa]}
+    ).encode()
+    v = module.OAuthBearerVerifier(
+        issuer="https://auth.example.test",
+        audience="https://mcp.example.test/mcp",
+        fetch_jwks=lambda size, timeout: mixed_payload,
+        clock=lambda: 1000.0,
+        monotonic=lambda: 1000.0,
+    )
+    verified = v.verify(
+        bearer_headers(oauth_token(keys[0], alg="RS256", kid="rsa-sig"))
+    )
+    assert verified.subject == "user-42"
+
+    # Empty resulting usable key set MUST still reject
+    only_skipped = json.dumps({"keys": [enc_rsa, es384_entry, eddsa_entry]}).encode()
+    with pytest.raises(module.AssertionDenied):
+        module.OAuthBearerVerifier(
+            issuer="https://auth.example.test",
+            audience="https://mcp.example.test/mcp",
+            fetch_jwks=lambda size, timeout: only_skipped,
+            clock=lambda: 1000.0,
+            monotonic=lambda: 1000.0,
+        ).verify(bearer_headers(oauth_token(keys[0], alg="RS256", kid="rsa-sig")))
+
+    # Private key material even on a skipped use="enc" or OKP entry MUST reject
+    enc_with_private = {**enc_rsa, "d": "private-material"}
+    okp_with_private = {**eddsa_entry, "d": "private-material"}
+    # Duplicate kid across skipped and usable entry MUST reject
+    dup_kid_enc = {**enc_rsa, "kid": "rsa-sig"}
+    # Malformed supported RSA key MUST reject
+    bad_rsa_n = {**usable_rsa, "kid": "bad-rsa", "n": "!!!not-base64!!!"}
+    # Small RSA key (<2048 bits) MUST reject
+    small_rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    small_rsa = json.loads(
+        jwt.algorithms.RSAAlgorithm.to_jwk(small_rsa_key.public_key())
+    )
+    small_rsa.update(kid="rsa-1024", alg="RS256", use="sig")
+
+    for bad_keys in (
+        [usable_rsa, enc_with_private],
+        [usable_rsa, okp_with_private],
+        [usable_rsa, dup_kid_enc],
+        [usable_rsa, bad_rsa_n],
+        [usable_rsa, small_rsa],
+        [usable_rsa, "not-a-dict"],
+        [usable_rsa, {**enc_rsa, "kid": "bad kid with spaces"}],
+    ):
+        bad_payload = json.dumps({"keys": bad_keys}).encode()
+        with pytest.raises(module.AssertionDenied):
+            module.OAuthBearerVerifier(
+                issuer="https://auth.example.test",
+                audience="https://mcp.example.test/mcp",
+                fetch_jwks=lambda size, timeout, p=bad_payload: p,
+                clock=lambda: 1000.0,
+                monotonic=lambda: 1000.0,
+            ).verify(bearer_headers(oauth_token(keys[0], alg="RS256", kid="rsa-sig")))

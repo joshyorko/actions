@@ -9,7 +9,12 @@ Hard-linked files are refused because an alias can point to a private inode.
 Use an independent copy of authored content.
 Generated inventories reject explicit selections of these private names.
 A filename extension alone does not identify credentials. Move configured
-secret files out of the package before building.
+secret files out of the package before building. `private_roots()`
+(`package/private_paths.py`) also rejects packaging or snapshotting when
+`ACTION_SERVER_EXPOSURE_TOKEN_FILE`, `CLOUDFLARE_API_TOKEN_FILE`, or saved
+`$ACTIONS_HOME/exposure/connections/*.json` file credential paths resolve
+inside a package root (outside excluded homes/datadir), and rejects package
+roots nested under `$ACTIONS_HOME/exposure`.
 
 ZIP applies `package.yaml` exclusions, native snapshots apply Core defaults
 and Runtime state exclusions, and generated revisions require explicit bounded
@@ -178,7 +183,13 @@ same Python minor/version in that dedicated toolchain; do not change another
 checkout's venv or the shared RCC alias. Rerun the exact failed cases before the
 full package gate. Keep Poetry on PATH by executing package commands through
 the RCC gateway: a direct package Python invocation can pass ordinary tests yet
-fail clean-wheel tests that launch Poetry themselves.
+fail clean-wheel tests that launch Poetry themselves. Raw `rcc task script`
+exports `CONDA_PREFIX` (and `ACTIVE_ENVIRONMENT_VARIABLES`), so direct Poetry
+invocations must strip `ACTIVE_ENVIRONMENT_VARIABLES` (avoiding conflicting
+`CONDA_PREFIX` virtualenv selection) and set
+`POETRY_VIRTUALENVS_IN_PROJECT=true`. `action_server/tests/conftest.py`
+requires `bin/rcc-18.20.0` unless `--noconftest` is passed for isolated
+read-only checks.
 
 ## Managed worker startup connection timeout
 
@@ -8803,9 +8814,15 @@ their platform guards and preserve the unsupported-platform refusal.
 After relocating an import, run `poetry run invoke lint`. The configured
 Isort check also covers spacing left behind at module scope.
 
-`ExposureSession` is an internal, injected control-plane seam. There is no
-remote management transport or new operator CLI. It uses the existing
-`TunnelManager`. Run `test_exposure_reconcile.py` with temporary private
+Production native MCP exposure is wired across `_exposure_store.py`,
+`_exposure_assertion.py`, `_exposure_cloudflare.py`, `_exposure_connector.py`,
+`_exposure_reconcile.py`, `_exposure_runtime.py`, `_exposure_cli.py`, and
+`mcp/_exposure.py`. Production HTTP code in `action_server` must use `httpx2`
+(never dev-only `httpx`).
+
+`ExposureSession` (`_exposure_reconcile.py`) owns the local reconcile/cleanup
+state machine paired with `CloudflareApiClient` (`_exposure_cloudflare.py`)
+and `TunnelManager`. Run `test_exposure_reconcile.py` with temporary private
 Actions home and a stateful in-process provider. Lose the reply after
 each create and delete, restart the local object, and check operation
 counts and unrelated resources. An empty search cannot confirm removal
@@ -8817,48 +8834,102 @@ Inactive profile reuse requires no management lookup. An active connector
 belongs to its activation. Stop must retain ownership until confirmed, even
 under repeated cancellation. Local admission closes on either deadline.
 Durable state and process identity are different proofs. A new process cannot
-claim another connector based on a journal alone. These controls do not
-qualify a cloud edge, provider entitlement or real client.
+claim another connector based on a journal alone. `ProfileRecord`
+(`_exposure_store.py`) keeps `bearer_secret_ref` separate from
+`connector_secret_ref`. `ManagedCloudflareConnector` (`_exposure_connector.py`)
+guards `os.set_blocking` with `os.name != "nt" and hasattr(os, "set_blocking")`
+for Windows compatibility, and `install_cloudflared` follows at most 3
+validated HTTPS-only redirects (`_MAX_DOWNLOAD_REDIRECTS = 3`) before verifying
+the SHA-256 digest.
 
 ### Local OAuth protocol checks
 
 Use `test_loopback_oauth_sdk_fixture.py` for the locked client's discovery,
 resource mismatch, S256, refresh, revocation and token separation. The
 transport is synthetic. This is not an execution of the upstream conformance
-suite. The independent `test_exposure_assertion.py` verifies signed assertions
-with fixed trust, bounded refresh, rotation, stale keys and failures.
-A signed subject or email alone does not establish human enrollment.
-The injected JWKS fetcher does not certify HTTPS, redirect handling or
-streaming limits on a real origin.
+suite. `test_exposure_assertion.py` verifies `AccessAssertionVerifier` and
+`OAuthBearerVerifier` with fixed trust, bounded refresh, rotation, stale keys
+and failures. `OAuthBearerVerifier` skips unsupported well-formed public JWKs
+while rejecting any JWK containing private key parameters (`d`, `p`, `q`, `dp`,
+`dq`, `qi`, `oth`). A signed subject or email alone does not establish human
+enrollment. An injected JWKS fetcher does not certify live HTTPS edge behavior
+on a real provider origin.
 
-### Private MCP feasibility boundary
+### Private MCP exposure listener boundary
 
-`ExposureView` borrows ordinary catalog callbacks. It is never registered
-by default. The test listener accepts only the exact MCP path, method,
-host and allowed origin. The protocol wrapper does not confer installation
-owner, native app, managed worker or Tasks authority. Deny before metadata
-and body access. Keep the caller separate from headers and recheck at
-Run admission after validation, including under revocation and reload.
+`ExposureView` (`mcp/_exposure.py`, wired by `_exposure_runtime.py`) borrows
+ordinary catalog callbacks and is mounted only when opted in via
+`--expose --expose-profile <name>`. The dedicated loopback listener accepts
+only the exact MCP path (plus RFC 9728 metadata in `oauth-resource-server`
+mode, omitted in `cloudflare-access` mode), method, host, and allowed origin.
+Secondary `uvicorn 0.38+` listeners in `_exposure_runtime.py` must override
+both `capture_signals()` and `install_signal_handlers()`, set
+`interface="asgi3"` and `proxy_headers=False`, and `_server.py` must capture
+and re-raise critical lifespan startup exceptions after `server.serve()`
+because `LifespanOn` otherwise returns exit 0.
+
+The protocol wrapper does not confer installation owner, native app, managed
+worker or Tasks authority. Deny before metadata and body access. Keep the
+caller separate from headers and recheck at Run admission after validation,
+including under revocation and reload. `expose enrollment open` and `revoke`
+route exclusively through the live control channel
+(`/_control/enrollment/open`, `/_control/enrollment/revoke`) when an owned
+activation is active; `expose update` resolves tool names across all enabled
+packages via `resolve_tool_names`.
 
 Use the same scoped catalog for compact and direct discovery and dispatch.
 Preserve historical builtin reservations and reject changed contracts,
 guessed aliases, stale revisions and newly added capabilities. Exercise
 separate profiles, competing signed subjects and expiry between request
 authentication and dispatch. Check IPv4 and IPv6 listener refusal after stop
-and sample administrative routes. An OS bind conflict does not verify a
-live managed edge. Keep the real ChatGPT and Codex steps in the Gate 0
-authorization draft open.
+and sample administrative routes.
+
+For `oauth-resource-server`, supply `--expose-oauth-config` on creation
+with a static connection. The strict UTF-8 JSON loader checks that resource
+and audience both equal the exposed MCP endpoint. Issuer, JWKS and
+authorization-server URLs require public HTTPS syntax without credentials,
+query or fragment. Validation does not resolve DNS.
+
+Run `test_exposure_e2e_acceptance.py` for spawned Runtime lifecycle, warm
+restart, lease expiry, port collision, CLI OAuth creation and injected Access
+enrollment. Verify the installed service, package identity, listener and
+read-only tool separately on the target host. A source checkout or a T3
+connection entry alone cannot establish service health. See the
+[acceptance matrix](../../action_server/docs/guides/05-exposing-acceptance.md).
+
+A pending Cloudflare profile and its intent journal identify interrupted
+provisioning. Inspect `expose teardown --profile NAME --plan` before cleanup.
+Startup refuses to republish pending state. If local secret deletion fails,
+teardown retains the profile and records `cleanup_pending` without a
+`secrets_removed_at` timestamp. Correct the file access issue and retry
+teardown. Reconciliation alone does not remove the remaining local secret.
+Exercise these paths with `test_exposure_startup_recovery.py` and
+`test_exposure_cli_ops.py::test_teardown_retries_failed_secret_removal`.
 
 ### Exposure wire preflight
 
 The Cloudflare schema subset in `test_exposure_wire.py` records types and
-field names. A selectable permission group cannot establish an effective
-grant or Managed OAuth entitlement. Validate endpoint, OAuth resource,
-authorization server, assertion issuer, application audience and callbacks
-against independent expectations. The pinned tunnel rule requires a hostname
-while the terminal HTTP 404 catch-all omits one. Refuse to certify that
-combination until the provider and approved live client flow confirm it.
-The offline tests make no provider request.
+field names; `CloudflareApiClient` (`_exposure_cloudflare.py`) uses bounded
+`_request_paginated` for list queries. `--adopt-tunnel` verifies
+`config_src=cloudflare`, defaults to `external_connector=True`
+(`fetch_token=False`), and serializes adopted ingress updates under the
+`exposure-tunnel-<id>` mutex with verbatim readback/preservation of unrelated
+rules. A selectable permission group cannot establish an effective grant or
+Managed OAuth entitlement. Validate endpoint, OAuth resource, authorization
+server, assertion issuer, application audience and callbacks against
+independent expectations. The pinned tunnel rule requires a hostname while the
+terminal HTTP 404 catch-all omits one.
+
+The production Managed OAuth probe requires a 401 Bearer challenge with a
+single HTTPS `resource_metadata` URL on the configured host. Verify the PRM
+resource equals the exact MCP endpoint and the metadata issuer matches its
+advertised authorization server. A browser redirect does not prove OAuth
+readiness. Qualify client callbacks and signed origin forwarding separately.
+
+Offline, loopback, and real-subprocess exposure tests do not replace live
+Cloudflare / ChatGPT / Codex Gate 0 interoperability or native Windows
+verification; keep those live provider/client and platform gates explicitly
+separate until executed against real targets.
 
 ### Cancelled Robot evidence
 
@@ -9030,19 +9101,23 @@ timer handle and any in-flight `_start_community_expose` startup task (via
 `cancel_expose_startup`) before awaiting `community_tunnel_manager.stop()`. Dead
 third-party tunnel downloaders (`download_bore`, `download_cloudflared`, and
 their constants/location helpers) are removed from `_community_expose.py`;
-`bore` remains disabled because plain-HTTP exposure is rejected. The offline
-exposure feasibility helpers (`_exposure_policy.py`, `_exposure_state.py`,
-`_exposure_connectors.py`) are unit-tested modules not yet wired to HTTP/CLI
-routes. `ExposureView` fails fast with `MCPError(-32602)` before worker launch
-when an exposed Action declares an `OAuth2Secret` parameter without configured
-outbound `IN_MEMORY_SECRETS`, rather than inheriting browser cookies or raising
-an opaque worker error. `foundry/bootstrap.py` enforces an explicit Linux-only
-platform guard (`sys.platform != "linux"`); Windows Foundry runtime parity
-remains deferred.
+`bore` remains disabled because plain-HTTP exposure is rejected. Native secure
+MCP exposure is wired through the production modules `_exposure_store.py`,
+`_exposure_assertion.py`, `_exposure_cloudflare.py`, `_exposure_connector.py`,
+`_exposure_reconcile.py`, `_exposure_runtime.py`, `_exposure_cli.py`, and
+`mcp/_exposure.py`. `ExposureView` fails fast with `MCPError(-32602)` before
+worker launch when an exposed Action declares an `OAuth2Secret` parameter
+without configured outbound `IN_MEMORY_SECRETS`, rather than inheriting browser
+cookies or raising an opaque worker error. `foundry/bootstrap.py` enforces an
+explicit Linux-only platform guard (`sys.platform != "linux"`); Windows Foundry
+runtime parity remains deferred.
 
 `private_roots` (`package/private_paths.py`) rejects packaging or snapshotting
-when `settings.oauth2_settings` or `ACTION_SERVER_OAUTH2_SETTINGS` resolves
-inside the package root (outside excluded homes/datadir), naming the relative
+when `settings.oauth2_settings`, `ACTION_SERVER_OAUTH2_SETTINGS`,
+`ACTION_SERVER_EXPOSURE_TOKEN_FILE`, `CLOUDFLARE_API_TOKEN_FILE`, or saved
+`$ACTIONS_HOME/exposure/connections/*.json` file credential paths resolve
+inside the package root (outside excluded homes/datadir), or when the package
+root itself is nested under `$ACTIONS_HOME/exposure`, naming the relative
 filename and remediation without leaking file contents.
 
 In the Runtime Cockpit, `RunHistory.tsx`, `Logs.tsx`, and `Robots.tsx` expose

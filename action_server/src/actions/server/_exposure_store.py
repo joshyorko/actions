@@ -43,6 +43,17 @@ _COMPOUND_TTL_RE = re.compile(
 _MAX_TTL_SECONDS = 30.0 * 86400.0
 _MAX_SECRET_BYTES = 65_536
 
+# Exact, non-wildcard OAuth client callbacks registered on a Cloudflare Access
+# Managed OAuth application when the connection does not configure its own.
+# ChatGPT uses the stable RFC 9207 callback; Codex uses an explicit loopback
+# port that operators set with `mcp_oauth_callback_port = 8787`; Executor uses
+# its platform callback. Broad localhost/loopback registration stays disabled.
+DEFAULT_OAUTH_CALLBACKS: tuple[str, ...] = (
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "http://127.0.0.1:8787/callback",
+    "https://platform.executor.sh/platform/connect/callback",
+)
+
 _REDACT_KEY_TOKENS = (
     "token",
     "secret",
@@ -199,9 +210,20 @@ class ConnectionRecord(BaseModel):
     credential_source: CredentialSource | None = None
     adopted_tunnel_id: str | None = None
     adopted_tunnel_name: str | None = None
+    cloudflared_path: str | None = None
+    external_connector: bool = False
+    allowed_redirect_uris: list[str] = Field(default_factory=list)
+    allow_any_on_loopback: bool = False
     capabilities: dict[str, Any] = Field(default_factory=dict)
     created_at: str = Field(default_factory=_utc_now_iso)
     updated_at: str = Field(default_factory=_utc_now_iso)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_adopted_connector(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("adopted_tunnel_id"):
+            return {"external_connector": True, **data}
+        return data
 
     @field_validator("name")
     @classmethod
@@ -303,13 +325,44 @@ class ProfileRecord(BaseModel):
     policy_revision: str
     binding: str
     disposable: bool = False
+    provisioning_pending: bool = False
     oauth_discovery: OAuthDiscoveryRecord | None = None
     access: AccessConfigRecord | None = None
     oauth_resource: OAuthResourceServerConfig | None = None
     secret_ref: str | None = None
+    bearer_secret_ref: str | None = None
+    connector_secret_ref: str | None = None
+    external_connector: bool = False
     resources: dict[str, ProviderResourceRecord] = Field(default_factory=dict)
     created_at: str = Field(default_factory=_utc_now_iso)
     updated_at: str = Field(default_factory=_utc_now_iso)
+
+    @property
+    def effective_bearer_secret_ref(self) -> str | None:
+        if self.bearer_secret_ref:
+            return self.bearer_secret_ref
+        if self.auth_mode == "static-bearer" and self.provider == "static":
+            return self.secret_ref
+        return None
+
+    @property
+    def effective_connector_secret_ref(self) -> str | None:
+        if self.connector_secret_ref:
+            return self.connector_secret_ref
+        if self.provider == "cloudflare" and self.auth_mode != "static-bearer":
+            return self.secret_ref
+        return None
+
+    def all_secret_refs(self) -> list[str]:
+        refs: list[str] = []
+        for candidate in (
+            self.bearer_secret_ref,
+            self.connector_secret_ref,
+            self.secret_ref,
+        ):
+            if candidate and candidate not in refs:
+                refs.append(candidate)
+        return refs
 
     @field_validator("profile", "connection")
     @classmethod

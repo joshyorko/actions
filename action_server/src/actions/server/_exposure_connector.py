@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx2
 
@@ -47,6 +47,8 @@ from actions.server._community_expose_lifecycle import (
 
 _MAX_BINARY = 128 * 1024 * 1024
 _MAX_TOKEN = 8192
+_MAX_DOWNLOAD_REDIRECTS = 3
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _VERSION_TIMEOUT = 3.0
 _MAX_VERSION_OUTPUT = 4096
 _DEFAULT_MIN_CLOUDFLARED_VERSION: tuple[int, int, int] = (2025, 4, 0)
@@ -613,13 +615,19 @@ def detect_cloudflared(
 
 
 def _validate_token_file(token_path: Path) -> Path:
-    resolved = Path(token_path)
+    resolved = Path(os.path.abspath(Path(token_path).expanduser()))
+    try:
+        _reject_reparse_ancestors(resolved.parent)
+    except RuntimeError as exc:
+        raise ConnectorError(str(exc)) from exc
     try:
         info = resolved.lstat()
     except OSError:
         raise ConnectorError("Connector token file is missing or unreadable") from None
     if _is_reparse_point(info) or not stat.S_ISREG(info.st_mode):
         raise ConnectorError("Connector token path must be a regular non-symlink file")
+    if info.st_nlink != 1:
+        raise ConnectorError("Connector token path must not be hardlinked")
     if os.name != "nt":
         if info.st_uid != _posix_getuid() or info.st_mode & 0o077:
             raise ConnectorError(
@@ -634,6 +642,7 @@ def _validate_token_file(token_path: Path) -> Path:
             finfo = os.fstat(fd)
             if (
                 not stat.S_ISREG(finfo.st_mode)
+                or finfo.st_nlink != 1
                 or not os.path.samestat(info, finfo)
                 or not 0 < finfo.st_size <= _MAX_TOKEN
             ):
@@ -810,7 +819,8 @@ class ManagedCloudflareConnector(BaseTunnelProvider):
             for stream, stream_name in streams:
                 if stream is not None:
                     descriptor = stream.fileno()
-                    os.set_blocking(descriptor, False)
+                    if os.name != "nt" and hasattr(os, "set_blocking"):
+                        os.set_blocking(descriptor, False)
                     reader = threading.Thread(
                         target=read_stream,
                         args=(descriptor, stream_name),
@@ -864,6 +874,24 @@ class ManagedCloudflareConnector(BaseTunnelProvider):
         await _stop_process_async(tunnel.process)
 
 
+def _validate_https_download_url(url: str) -> bool:
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+        valid = (
+            parsed.scheme == "https"
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+            and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+        )
+        parsed.port
+        return valid
+    except (TypeError, ValueError):
+        return False
+
+
 def install_cloudflared(
     dest_dir: Path,
     *,
@@ -879,19 +907,7 @@ def install_cloudflared(
     ):
         raise ValueError("expected_sha256 must be a 64-character hex SHA-256 digest")
     normalized_sha = expected_sha256.lower()
-    try:
-        parsed = urlsplit(download_url)
-        valid_download = (
-            parsed.scheme == "https"
-            and bool(parsed.hostname)
-            and parsed.username is None
-            and parsed.password is None
-            and not any(c.isspace() or ord(c) < 32 for c in download_url)
-        )
-        parsed.port
-    except (TypeError, ValueError):
-        valid_download = False
-    if not valid_download:
+    if not _validate_https_download_url(download_url):
         raise ValueError("download_url must be a valid HTTPS URL")
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise ValueError("max_bytes must be a positive integer")
@@ -913,25 +929,50 @@ def install_cloudflared(
             timeout=timeout,
             transport=transport,
         ) as client:
-            with client.stream("GET", download_url) as response:
-                if response.status_code != 200:
-                    raise ConnectorError(
-                        f"cloudflared download failed with HTTP {response.status_code}"
-                    )
-                with os.fdopen(fd, "wb") as stream:
-                    fd = -1
-                    for chunk in response.iter_bytes(chunk_size=65536):
-                        if not chunk:
-                            continue
-                        total += len(chunk)
-                        if total > max_bytes:
+            current_url = download_url
+            redirects = 0
+            while True:
+                with client.stream("GET", current_url) as response:
+                    if response.status_code in _REDIRECT_STATUS_CODES:
+                        location = response.headers.get("location")
+                        if not location or any(
+                            c.isspace() or ord(c) < 32 or ord(c) == 127
+                            for c in location
+                        ):
                             raise ConnectorError(
-                                "Downloaded cloudflared binary exceeds size limit"
+                                f"cloudflared download redirect (HTTP {response.status_code}) has missing or invalid Location header"
                             )
-                        digest.update(chunk)
-                        stream.write(chunk)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                        if redirects >= _MAX_DOWNLOAD_REDIRECTS:
+                            raise ConnectorError(
+                                f"cloudflared download exceeded maximum redirects ({_MAX_DOWNLOAD_REDIRECTS})"
+                            )
+                        next_url = urljoin(current_url, location)
+                        if not _validate_https_download_url(next_url):
+                            raise ConnectorError(
+                                "cloudflared download redirect target must be a valid HTTPS URL"
+                            )
+                        current_url = next_url
+                        redirects += 1
+                        continue
+                    if response.status_code != 200:
+                        raise ConnectorError(
+                            f"cloudflared download failed with HTTP {response.status_code}"
+                        )
+                    with os.fdopen(fd, "wb") as stream:
+                        fd = -1
+                        for chunk in response.iter_bytes(chunk_size=65536):
+                            if not chunk:
+                                continue
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ConnectorError(
+                                    "Downloaded cloudflared binary exceeds size limit"
+                                )
+                            digest.update(chunk)
+                            stream.write(chunk)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    break
         if total == 0:
             raise ConnectorError("Downloaded cloudflared binary is empty")
         actual_sha = digest.hexdigest()

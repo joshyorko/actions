@@ -441,6 +441,7 @@ class Settings:
     expose_persistent: bool = False
     expose_cleanup: str = "retain"
     expose_auth_mode: Optional[str] = None
+    expose_oauth_config: Optional[Path] = None
     expose_no_input: bool = False
 
     def redacted_dict(self) -> dict[str, Any]:
@@ -531,6 +532,7 @@ class Settings:
             "expose_persistent",
             "expose_cleanup",
             "expose_auth_mode",
+            "expose_oauth_config",
             "expose_no_input",
             "cors_allow_origins",
             # Distributed mode (Redis)
@@ -584,7 +586,8 @@ class Settings:
             settings.server_url = f"{protocol}://{settings.address}:{settings.port}"
 
         # Used in either import or start commands.
-        settings.verbose = args.verbose
+        if hasattr(args, "verbose"):
+            settings.verbose = args.verbose
 
         if hasattr(args, "db_file"):
             settings.db_file = args.db_file

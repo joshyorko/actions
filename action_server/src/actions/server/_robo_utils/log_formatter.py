@@ -10,7 +10,7 @@ class TransportCredentialFilter(Filter):
     """Remove HTTP and WebSocket credential headers before any handler output."""
 
     _headers = re.compile(
-        r"(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)[^\r\n]*",
+        r"(\b(?:authorization|proxy-authorization|cookie|set-cookie|cf-access-jwt-assertion)\s*:\s*)[^\r\n]*",
         re.IGNORECASE,
     )
 

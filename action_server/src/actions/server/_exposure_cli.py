@@ -53,6 +53,7 @@ from ._exposure_connector import (
 )
 from ._exposure_reconcile import _REMOVE, ExposureSession
 from ._exposure_store import (
+    DEFAULT_OAUTH_CALLBACKS,
     ActivationRecord,
     CapabilityPin,
     CleanupReceipt,
@@ -98,6 +99,29 @@ ControlRequester = Callable[
 CatalogLoader = Callable[[ProfileRecord, list[str] | None], list[CapabilityPin]]
 CloudflaredInstaller = Callable[..., Path]
 CloudflaredDetector = Callable[[Path | None], CloudflaredInfo]
+
+
+def _valid_redirect_uri(uri: str) -> bool:
+    """Accept exact HTTPS or explicit-port loopback HTTP callbacks only."""
+    if (
+        not uri
+        or len(uri) > 2048
+        or "*" in uri
+        or any(c.isspace() or ord(c) < 32 for c in uri)
+    ):
+        return False
+    try:
+        parsed = urlsplit(uri)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.username is not None or parsed.password is not None or parsed.fragment:
+        return False
+    if parsed.scheme == "https":
+        return bool(parsed.hostname)
+    if parsed.scheme == "http":
+        return parsed.hostname in ("127.0.0.1", "localhost", "::1") and port is not None
+    return False
 
 
 class ExposureCliError(RuntimeError):
@@ -419,7 +443,11 @@ def _read_journal_readonly(profile: str) -> dict[str, Any] | None:
     if raw is None:
         return None
     if raw.get("status") == "failed" and "schema_version" not in raw:
-        return None
+        raise ExposureCliError(
+            "journal_unreadable",
+            f"Exposure journal for '{profile}' cannot be read safely ({raw.get('reason', 'unknown')}).",
+            next_action="Restore the journal's owner-only permissions and integrity before retrying.",
+        )
     return raw
 
 
@@ -732,6 +760,10 @@ def cmd_setup(
     token_file: Path | None = None,
     token_env: str | None = None,
     adopt_tunnel: str | None = None,
+    external_connector: bool | None = None,
+    spawn_connector: bool = False,
+    allowed_redirect_uris: Sequence[str] | None = None,
+    allow_any_on_loopback: bool = False,
     cloudflared_path: Path | None = None,
     install_cloudflared_opt_in: bool = False,
     cloudflared_url: str | None = None,
@@ -778,11 +810,41 @@ def cmd_setup(
         f"--create-profile --connection {conn_name} --ttl 2h"
     )
 
+    if external_connector and spawn_connector:
+        raise ExposureCliError(
+            "conflicting_options",
+            "--external-connector and --spawn-connector are mutually exclusive.",
+        )
+    redirect_uris: list[str] = []
+    for raw_uri in allowed_redirect_uris or (
+        DEFAULT_OAUTH_CALLBACKS if provider == "cloudflare" else ()
+    ):
+        uri = str(raw_uri)
+        if not _valid_redirect_uri(uri):
+            raise ExposureCliError(
+                "invalid_redirect_uri",
+                f"Invalid OAuth redirect URI {raw_uri!r}: use an exact HTTPS URI or an "
+                "explicit-port loopback HTTP URI without wildcards.",
+            )
+        if uri not in redirect_uris:
+            redirect_uris.append(uri)
+    if len(redirect_uris) > 32:
+        raise ExposureCliError(
+            "invalid_redirect_uri", "At most 32 OAuth redirect URIs are allowed."
+        )
+
     if provider == "static":
-        if adopt_tunnel is not None:
+        if (
+            adopt_tunnel is not None
+            or external_connector
+            or spawn_connector
+            or redirect_uris
+            or allow_any_on_loopback
+        ):
             raise ExposureCliError(
                 "unsupported_option",
-                "--adopt-tunnel is only supported with --provider cloudflare.",
+                "--adopt-tunnel, connector, and OAuth callback options are only "
+                "supported with --provider cloudflare.",
             )
         record = ConnectionRecord(
             name=conn_name,
@@ -941,9 +1003,30 @@ def cmd_setup(
             "existing_ingress_hostnames": existing_hostnames,
         }
 
+    # An adopted tunnel is normally already served by another connector (for
+    # example an existing service). Never fetch its token or start a competing
+    # replica unless the operator explicitly opts in.
+    if external_connector is not None:
+        effective_external = bool(external_connector)
+    else:
+        effective_external = adopted_tunnel_id is not None and not spawn_connector
+    if spawn_connector:
+        effective_external = False
+    if effective_external and adopted_tunnel_id is None:
+        raise ExposureCliError(
+            "unsupported_option",
+            "--external-connector requires --adopt-tunnel; dedicated tunnels are "
+            "served by a Runtime-managed cloudflared process.",
+        )
+
     warnings: list[str] = []
-    if not cf_info.supported and cf_info.remediation:
+    if not cf_info.supported and cf_info.remediation and not effective_external:
         warnings.append(cf_info.remediation)
+    if allow_any_on_loopback:
+        warnings.append(
+            "allow_any_on_loopback is enabled: any loopback redirect URI can register "
+            "an OAuth client for this Access application."
+        )
 
     record = ConnectionRecord(
         name=conn_name,
@@ -957,6 +1040,10 @@ def cmd_setup(
         credential_source=cred_source,
         adopted_tunnel_id=adopted_tunnel_id,
         adopted_tunnel_name=adopted_tunnel_name,
+        external_connector=effective_external,
+        cloudflared_path=str(cf_info.path.resolve()) if cf_info.path else None,
+        allowed_redirect_uris=redirect_uris,
+        allow_any_on_loopback=bool(allow_any_on_loopback),
         capabilities={
             "entitlement_status": preflight.entitlement_status,
             "cloudflared_supported": cf_info.supported,
@@ -991,6 +1078,9 @@ def cmd_setup(
                 else None
             ),
             "adopted_tunnel": adopted_summary,
+            "external_connector": effective_external,
+            "oauth_callbacks": redirect_uris or list(DEFAULT_OAUTH_CALLBACKS),
+            "allow_any_on_loopback": bool(allow_any_on_loopback),
             "published": False,
             "no_input": bool(no_input),
             "warnings": warnings,
@@ -1050,7 +1140,7 @@ def cmd_connect(profile: str, *, client: str = "chatgpt") -> dict[str, Any]:
         if phase != "bound":
             enrollment_reminder = (
                 f"First-person enrollment is currently '{phase}'. Open a bounded enrollment window with "
-                f"'action-server expose enrollment --profile {profile_name} open --ttl 600' immediately "
+                f"'action-server expose enrollment --profile {profile_name} open --ttl 10m' immediately "
                 "before your first OAuth sign-in (or approve a recorded pending identity with 'approve')."
             )
         else:
@@ -1114,10 +1204,10 @@ def cmd_connect(profile: str, *, client: str = "chatgpt") -> dict[str, Any]:
                 "mcp_url": record.endpoint,
                 "auth_type": "static-bearer",
                 "env_var": env_var,
-                "secret_ref": record.secret_ref,
+                "secret_ref": record.effective_bearer_secret_ref,
                 "commands": [
-                    f'export {env_var}="$(cat "{record.secret_ref or "<private-secret-file>"}")"',
-                    f"codex mcp add {profile_name} --url {record.endpoint}",
+                    f'export {env_var}="$(cat "{record.effective_bearer_secret_ref or "<private-secret-file>"}")"',
+                    f"codex mcp add {profile_name} --url {record.endpoint} --bearer-token-env-var {env_var}",
                 ],
                 "config_toml_path": "~/.codex/config.toml",
                 "config_toml": config_toml,
@@ -1168,7 +1258,7 @@ def cmd_connect(profile: str, *, client: str = "chatgpt") -> dict[str, Any]:
                 "auth_type": "static-bearer",
                 "header_template": f"Authorization: Bearer ${env_var}",
                 "env_var": env_var,
-                "secret_ref": record.secret_ref,
+                "secret_ref": record.effective_bearer_secret_ref,
                 "steps": [
                     f"Import MCP server URL into Executor: {record.endpoint}",
                     f"Configure the Authorization Bearer header using secret environment variable {env_var} (never hardcode the secret).",
@@ -1750,6 +1840,19 @@ def cmd_enrollment(
     live_notified = False
     control_response: dict[str, Any] | None = None
 
+    if (
+        normalized_action in ("open", "revoke", "reset")
+        and activation is not None
+        and activation.phase in ("starting", "active", "stopping")
+        and _owned_live_process(activation.pid, activation.process_created) is not None
+        and not live_active
+    ):
+        raise ExposureCliError(
+            "owner_unavailable",
+            "The live Runtime is not ready to manage enrollment.",
+            next_action="Wait for the Runtime to become active or stop it before retrying.",
+        )
+
     try:
         if normalized_action == "status":
             pass
@@ -1778,9 +1881,6 @@ def cmd_enrollment(
                     )
             else:
                 lease_expires = now + float(ttl_seconds) + 1.0
-            enrollment.open_window(
-                seconds=float(ttl_seconds), lease_expires=lease_expires
-            )
             if live_active and activation is not None:
                 control_response = _invoke_control(
                     control_requester,
@@ -1794,6 +1894,10 @@ def cmd_enrollment(
                     },
                 )
                 live_notified = True
+            else:
+                enrollment.open_window(
+                    seconds=float(ttl_seconds), lease_expires=lease_expires
+                )
         elif normalized_action == "approve":
             if not subject or not subject.strip():
                 raise ExposureCliError(
@@ -1811,13 +1915,6 @@ def cmd_enrollment(
                 )
             )
         elif normalized_action == "revoke":
-            enrollment.revoke()
-            updated_access = record.access.model_copy(update={"enrolled_subject": None})
-            save_profile(
-                record.model_copy(
-                    update={"access": updated_access, "updated_at": _utc_now_iso()}
-                )
-            )
             if live_active and activation is not None:
                 control_response = _invoke_control(
                     control_requester,
@@ -1827,7 +1924,26 @@ def cmd_enrollment(
                     {"profile": profile_name},
                 )
                 live_notified = True
+            else:
+                enrollment.revoke()
+                updated_access = record.access.model_copy(
+                    update={"enrolled_subject": None}
+                )
+                save_profile(
+                    record.model_copy(
+                        update={"access": updated_access, "updated_at": _utc_now_iso()}
+                    )
+                )
         elif normalized_action == "reset":
+            if live_active and activation is not None:
+                control_response = _invoke_control(
+                    control_requester,
+                    activation,
+                    "POST",
+                    "/_control/enrollment/revoke",
+                    {"profile": profile_name},
+                )
+                live_notified = True
             enrollment.reset()
             # Clear the local enrollment file safely so status returns 'unconfigured'.
             enroll_path = enrollment._path
@@ -1844,15 +1960,6 @@ def cmd_enrollment(
                     update={"access": updated_access, "updated_at": _utc_now_iso()}
                 )
             )
-            if live_active and activation is not None:
-                control_response = _invoke_control(
-                    control_requester,
-                    activation,
-                    "POST",
-                    "/_control/enrollment/revoke",
-                    {"profile": profile_name},
-                )
-                live_notified = True
     except ExposureCliError:
         raise
     except (PermissionError, ValueError) as exc:
@@ -1892,6 +1999,13 @@ def cmd_reconcile(
             f"Exposure profile '{profile_name}' does not exist.",
         )
 
+    if record is None and journal is not None and journal.get("phase") != "destroyed":
+        raise ExposureCliError(
+            "profile_record_missing",
+            f"Cannot reconcile '{profile_name}': its profile record is missing while its journal still tracks provisioning.",
+            next_action="Restore the matching profile and connection records before retrying reconciliation.",
+        )
+
     conn = load_connection(record.connection) if record is not None else None
     owner_alive = (
         activation is not None
@@ -1918,7 +2032,7 @@ def cmd_reconcile(
     ):
         planned_actions.append("stop_orphaned_connector")
     should_destroy_remote = bool(
-        (record is not None and record.disposable)
+        (record is not None and (record.disposable or record.provisioning_pending))
         or (activation is not None and activation.phase == "cleanup_pending")
         or journal_phase in ("preparing", "destroying")
     )
@@ -1958,6 +2072,15 @@ def cmd_reconcile(
             f"Exposure profile '{profile_name}' is actively owned by running PID {activation.pid}.",
             next_action=f"Stop it first with 'action-server expose stop --profile {profile_name}'.",
         )
+
+    if (
+        record is not None
+        and journal is None
+        and should_destroy_remote
+        and record.resources
+    ):
+        _seed_journal_from_profile_if_missing(record)
+        journal = _read_journal_readonly(profile_name)
 
     now_iso = _utc_now_iso()
     recovered_owner = False
@@ -1999,7 +2122,7 @@ def cmd_reconcile(
         )
 
         def _forget_reconcile_secret() -> None:
-            _safe_delete_secret_ref(record.secret_ref)
+            _safe_delete_secret_ref(record.effective_connector_secret_ref)
 
         async def _run_reconcile() -> tuple[dict[str, Any], bool, bool]:
             client = client_factory(api_token)
@@ -2164,6 +2287,13 @@ def cmd_teardown(
             }
         )
 
+    if record is None and journal is not None and journal.get("phase") != "destroyed":
+        raise ExposureCliError(
+            "profile_record_missing",
+            f"Cannot tear down '{profile_name}': its profile record is missing while its journal still tracks provisioning.",
+            next_action="Restore the matching profile and connection records before retrying teardown.",
+        )
+
     journal_destroyed = journal is None or journal.get("phase") == "destroyed"
     if (
         record is None
@@ -2195,7 +2325,7 @@ def cmd_teardown(
     local_secrets_to_remove = [
         ref
         for ref in (
-            record.secret_ref if record is not None else None,
+            *(record.all_secret_refs() if record is not None else []),
             activation.control_secret_ref if activation is not None else None,
         )
         if ref
@@ -2264,10 +2394,15 @@ def cmd_teardown(
     def _persist_cleanup_pending(
         err_code: str, err_msg: str, pending_steps: list[str]
     ) -> NoReturn:
+        reconcile_hint = (
+            f"'action-server expose reconcile --profile {profile_name}' or "
+            if err_code != "local_secret_removal_failed"
+            else ""
+        )
         remediation = (
-            f"Local exposure is denied and stopped, but remote teardown failed ({err_msg}). "
-            f"Restore connectivity/credentials and retry 'action-server expose reconcile --profile {profile_name}' "
-            f"or 'action-server expose teardown --profile {profile_name}'."
+            f"Local exposure is denied and stopped, but cleanup failed ({err_msg}). "
+            f"Resolve the cleanup failure and retry {reconcile_hint}"
+            f"'action-server expose teardown --profile {profile_name}'."
         )
         pending_receipt = CleanupReceipt(
             local_denied_at=local_denied_at,
@@ -2316,9 +2451,10 @@ def cmd_teardown(
     removed_secrets: list[str] = []
 
     def _forget_profile_secret() -> None:
-        if record is not None and record.secret_ref:
-            if _safe_delete_secret_ref(record.secret_ref):
-                removed_secrets.append(record.secret_ref)
+        if record is not None and record.effective_connector_secret_ref:
+            ref = record.effective_connector_secret_ref
+            if _safe_delete_secret_ref(ref):
+                removed_secrets.append(ref)
 
     if needs_cloudflare_destroy and record is not None:
         try:
@@ -2398,8 +2534,16 @@ def cmd_teardown(
 
     # Step 3: Remove owned local secret files safely inside $ACTIONS_HOME/exposure/secrets/.
     for ref in local_secrets_to_remove:
-        if ref not in removed_secrets and _safe_delete_secret_ref(ref):
-            removed_secrets.append(ref)
+        if ref not in removed_secrets:
+            try:
+                if delete_private_secret(Path(ref)):
+                    removed_secrets.append(ref)
+            except (ValueError, ExposureStoreError, OSError):
+                _persist_cleanup_pending(
+                    "local_secret_removal_failed",
+                    "Could not safely remove a local exposure secret.",
+                    ["local_secret_removal"],
+                )
     try:
         enroll_file = _actions_home(create=False) / f"enrollment-{profile_name}.json"
         if enroll_file.parent.exists():

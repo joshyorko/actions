@@ -267,3 +267,180 @@ def test_adopted_tunnel_refuses_to_hijack_existing_live_hostname(
             )
 
     asyncio.run(exercise())
+
+
+def test_adopted_tunnel_fetch_token_false_never_fetches_or_exposes_connector_token(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setenv("ACTIONS_HOME", str(tmp_path / "home"))
+    state = _seed_dogfood_state()
+    target_host = "external-conn.yorko.io"
+
+    async def exercise():
+        async with CloudflareApiClient(
+            API_TOKEN, transport=httpx2.MockTransport(state.handler)
+        ) as client:
+            control = CloudflareControlPlane(
+                client,
+                account_id=ACCOUNT_ID,
+                zone_id=ZONE_ID,
+                profile="dogfood-ext",
+                hostname=target_host,
+                listen_port=8912,
+                approved_email="josh@yorko.io",
+                adopted_tunnel_id=DOGFOOD_TUNNEL_ID,
+                fetch_token=False,
+            )
+            intent = "11112222333344445555666677778888"
+            tunnel = await control.create("tunnel", intent, BINDING)
+            assert tunnel.remote_id == DOGFOOD_TUNNEL_ID
+            assert tunnel.owned is False
+            assert control.connector_token is None
+            assert not any(p.endswith("/token") for _, p in state.calls)
+
+    asyncio.run(exercise())
+
+
+def test_adopted_tunnel_ingress_mutex_and_post_put_readback_preservation(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setenv("ACTIONS_HOME", str(tmp_path / "home"))
+    state = _seed_dogfood_state()
+    acquired_locks: list[str] = []
+
+    from actions.server import _exposure_cloudflare as cf_mod
+
+    real_mutex = cf_mod.timed_acquire_mutex
+
+    def _spy_mutex(mutex_name, *args, **kwargs):
+        acquired_locks.append(mutex_name)
+        return real_mutex(mutex_name, *args, **kwargs)
+
+    monkeypatch.setattr(cf_mod, "timed_acquire_mutex", _spy_mutex)
+
+    async def exercise():
+        async with CloudflareApiClient(
+            API_TOKEN, transport=httpx2.MockTransport(state.handler)
+        ) as client:
+            control_a = CloudflareControlPlane(
+                client,
+                account_id=ACCOUNT_ID,
+                zone_id=ZONE_ID,
+                profile="dogfood-a",
+                hostname="mcp-a.yorko.io",
+                listen_port=8912,
+                approved_email="josh@yorko.io",
+                adopted_tunnel_id=DOGFOOD_TUNNEL_ID,
+                fetch_token=False,
+            )
+            control_b = CloudflareControlPlane(
+                client,
+                account_id=ACCOUNT_ID,
+                zone_id=ZONE_ID,
+                profile="dogfood-b",
+                hostname="mcp-b.yorko.io",
+                listen_port=8913,
+                approved_email="josh@yorko.io",
+                adopted_tunnel_id=DOGFOOD_TUNNEL_ID,
+                fetch_token=False,
+            )
+
+            # Concurrent create on the same adopted tunnel serializes cleanly
+            ing_a, ing_b = await asyncio.gather(
+                control_a.create(
+                    "ingress", "aaaa1111bbbb2222cccc3333dddd4444", BINDING
+                ),
+                control_b.create(
+                    "ingress", "eeee5555ffff66660000777711118888", BINDING
+                ),
+            )
+            assert acquired_locks == [
+                f"exposure-tunnel-{DOGFOOD_TUNNEL_ID}",
+                f"exposure-tunnel-{DOGFOOD_TUNNEL_ID}",
+            ]
+            ingress = state.tunnel_configs[DOGFOOD_TUNNEL_ID]["config"]["ingress"]
+            assert LIVE_RULE in ingress
+            assert {
+                "hostname": "mcp-a.yorko.io",
+                "path": "^/mcp$",
+                "service": "http://127.0.0.1:8912",
+            } in ingress
+            assert {
+                "hostname": "mcp-b.yorko.io",
+                "path": "^/mcp$",
+                "service": "http://127.0.0.1:8913",
+            } in ingress
+            assert ingress[-1] == CATCHALL_RULE
+
+            # Removal also acquires per-tunnel mutex and preserves all unrelated rules
+            await control_a.remove(ing_a)
+            assert len(acquired_locks) == 3
+            assert acquired_locks[-1] == f"exposure-tunnel-{DOGFOOD_TUNNEL_ID}"
+            after_remove = state.tunnel_configs[DOGFOOD_TUNNEL_ID]["config"]["ingress"]
+            assert LIVE_RULE in after_remove
+            assert {
+                "hostname": "mcp-b.yorko.io",
+                "path": "^/mcp$",
+                "service": "http://127.0.0.1:8913",
+            } in after_remove
+            assert after_remove[-1] == CATCHALL_RULE
+
+        # Verify post-PUT readback failure if server drops a pre-existing unrelated rule!
+        corrupt_state = _seed_dogfood_state()
+
+        def _clobbering_handler(request: httpx2.Request) -> httpx2.Response:
+            response = corrupt_state.handler(request)
+            path = request.url.path.removeprefix("/client/v4")
+            if (
+                request.method.upper() == "PUT"
+                and path
+                == f"/accounts/{ACCOUNT_ID}/cfd_tunnel/{DOGFOOD_TUNNEL_ID}/configurations"
+            ):
+                # Simulate external race clobbering LIVE_RULE right after PUT
+                corrupt_state.tunnel_configs[DOGFOOD_TUNNEL_ID]["config"]["ingress"] = [
+                    r
+                    for r in corrupt_state.tunnel_configs[DOGFOOD_TUNNEL_ID]["config"][
+                        "ingress"
+                    ]
+                    if r != LIVE_RULE
+                ]
+            return response
+
+        async with CloudflareApiClient(
+            API_TOKEN, transport=httpx2.MockTransport(_clobbering_handler)
+        ) as corrupt_client:
+            control_c = CloudflareControlPlane(
+                corrupt_client,
+                account_id=ACCOUNT_ID,
+                zone_id=ZONE_ID,
+                profile="dogfood-c",
+                hostname="mcp-c.yorko.io",
+                listen_port=8914,
+                approved_email="josh@yorko.io",
+                adopted_tunnel_id=DOGFOOD_TUNNEL_ID,
+                fetch_token=False,
+            )
+            with pytest.raises(CloudflareApiError) as exc_info:
+                await control_c.create(
+                    "ingress", "1234567890abcdef1234567890abcdef", BINDING
+                )
+            assert exc_info.value.code == "ingress_readback_mismatch"
+
+            # Restore LIVE_RULE + managed rule and verify remove("ingress") also catches readback clobber
+            corrupt_state.tunnel_configs[DOGFOOD_TUNNEL_ID]["config"]["ingress"] = [
+                dict(LIVE_RULE),
+                {
+                    "hostname": "mcp-c.yorko.io",
+                    "path": "^/mcp$",
+                    "service": "http://127.0.0.1:8914",
+                },
+                dict(CATCHALL_RULE),
+            ]
+            ing_c = (
+                await control_c.find("ingress", "1234567890abcdef1234567890abcdef")
+            )[0]
+            with pytest.raises(CloudflareApiError) as remove_exc:
+                await control_c.remove(ing_c)
+            assert remove_exc.value.code == "ingress_readback_mismatch"
+
+    asyncio.run(exercise())

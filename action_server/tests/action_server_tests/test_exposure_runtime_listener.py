@@ -10,6 +10,7 @@ import signal
 import socket
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import httpx2
 import pytest
@@ -48,6 +49,7 @@ from actions.server._exposure_store import (
     save_profile,
     write_private_secret,
 )
+from actions.server._protocols import ArgumentsNamespaceStart
 from actions.server._settings import Settings
 from actions.server.mcp._exposure import catalog_capability_pins
 
@@ -81,7 +83,7 @@ def _make_static_profile(
     secret = generate_static_bearer_secret()
     secret_path = write_private_secret(f"bearer-{profile}", secret)
     pins = [
-        CapabilityPin(**p)
+        CapabilityPin.model_validate(p)
         for p in catalog_capability_pins(helper, "one", names or ["hello"])
     ]
     record = ProfileRecord(
@@ -509,7 +511,8 @@ def test_cloudflare_access_and_enrollment_control_endpoints(
     helper, _ = catalog(calls)
     port = _free_loopback_port()
     pins = [
-        CapabilityPin(**p) for p in catalog_capability_pins(helper, "one", ["hello"])
+        CapabilityPin.model_validate(p)
+        for p in catalog_capability_pins(helper, "one", ["hello"])
     ]
     jwks_bytes = jwks(("k1", rsa_key))
     jwks_transport = httpx2.MockTransport(
@@ -652,7 +655,8 @@ def test_oauth_resource_server_mode_over_real_listener(
     helper, _ = catalog(calls)
     port = _free_loopback_port()
     pins = [
-        CapabilityPin(**p) for p in catalog_capability_pins(helper, "one", ["hello"])
+        CapabilityPin.model_validate(p)
+        for p in catalog_capability_pins(helper, "one", ["hello"])
     ]
     jwks_bytes = oauth_jwks(("rsa1", rsa_key, "RS256"))
     jwks_transport = httpx2.MockTransport(
@@ -837,8 +841,8 @@ def test_prepare_profile_for_start_creation_refusals_and_cloudflare_provisioning
         assert created.profile == "demo-static"
         assert created.hostname == "demo-static.example.test"
         assert created.auth_mode == "static-bearer"
-        assert created.secret_ref is not None
-        assert Path(created.secret_ref).exists()
+        assert created.bearer_secret_ref is not None
+        assert Path(created.bearer_secret_ref).exists()
         assert [c.name for c in created.capabilities] == ["hello"]
         assert 1 <= created.listen_port <= 65535
 
@@ -900,8 +904,8 @@ def test_prepare_profile_for_start_creation_refusals_and_cloudflare_provisioning
         assert cf_profile.auth_mode == "cloudflare-access"
         assert cf_profile.access is not None
         assert cf_profile.access.audience
-        assert cf_profile.secret_ref is not None
-        assert Path(cf_profile.secret_ref).exists()
+        assert cf_profile.connector_secret_ref is not None
+        assert Path(cf_profile.connector_secret_ref).exists()
         # Management API token must NEVER appear in persisted ProfileRecord!
         saved_profile_text = json.dumps(cf_profile.model_dump(mode="json"))
         assert API_TOKEN not in saved_profile_text
@@ -987,7 +991,11 @@ def test_server_debug_log_redacts_secrets_and_propagates_profile_startup_error(
     with caplog.at_level(logging.DEBUG, logger="actions.server._server"):
         with _models.create_db(settings.datadir / "server.db"):
             with pytest.raises(RuntimeError, match="does not exist"):
-                _server.start_server(start_args, api_key=None, before_start=())
+                _server.start_server(
+                    cast(ArgumentsNamespaceStart, start_args),
+                    api_key=None,
+                    before_start=(),
+                )
 
     assert legacy_called == []
     full_logs = "\n".join(rec.getMessage() for rec in caplog.records)
@@ -1006,6 +1014,7 @@ def test_activation_live_owner_refusal_and_stale_dead_pid_recovery(
     profile, _ = _make_static_profile(helper, names=["hello"])
 
     import psutil
+
     from actions.server._exposure_store import save_activation
 
     live_pid = os.getpid()
@@ -1087,7 +1096,8 @@ def test_managed_connector_disposable_stop_and_public_edge_probe(
     port = _free_loopback_port()
     token_file = write_private_secret("connector-cf-disp", "fake-connector-token-value")
     pins = [
-        CapabilityPin(**p) for p in catalog_capability_pins(helper, "one", ["hello"])
+        CapabilityPin.model_validate(p)
+        for p in catalog_capability_pins(helper, "one", ["hello"])
     ]
     profile = ProfileRecord(
         profile="cf-disp",
@@ -1117,12 +1127,35 @@ def test_managed_connector_disposable_stop_and_public_edge_probe(
     broken_probe = httpx2.MockTransport(
         lambda req: httpx2.Response(200, json={"unexpected": True})
     )
-    # 2. Healthy public edge (unauthenticated 302 redirect to Access login)
-    healthy_probe = httpx2.MockTransport(
-        lambda req: httpx2.Response(
-            302, headers={"Location": f"{ACCESS_ISSUER}/cdn-cgi/access/login"}
+
+    def managed_edge(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST":
+            return httpx2.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": 'Bearer resource_metadata="https://'
+                    + HOST
+                    + '/.well-known/oauth-protected-resource/mcp"'
+                },
+            )
+        if request.url.host == HOST:
+            return httpx2.Response(
+                200,
+                json={
+                    "resource": f"https://{HOST}/mcp",
+                    "authorization_servers": [ACCESS_ISSUER],
+                },
+            )
+        return httpx2.Response(
+            200,
+            json={
+                "issuer": ACCESS_ISSUER,
+                "authorization_endpoint": ACCESS_ISSUER + "/authorize",
+                "token_endpoint": ACCESS_ISSUER + "/token",
+            },
         )
-    )
+
+    healthy_probe = httpx2.MockTransport(managed_edge)
 
     async def exercise():
         bad_ctrl = ExposureRuntimeController(
@@ -1139,6 +1172,21 @@ def test_managed_connector_disposable_stop_and_public_edge_probe(
         assert failed_act is not None
         assert failed_act.readiness.stage == "failed"
         assert bad_ctrl.control_port is None
+
+        redirect = ExposureRuntimeController(
+            profile,
+            helper,
+            ttl=120.0,
+            cloudflared_binary=fake_cf,
+            verify_public_edge=True,
+            probe_transport=httpx2.MockTransport(
+                lambda req: httpx2.Response(
+                    302, headers={"Location": ACCESS_ISSUER + "/login"}
+                )
+            ),
+        )
+        with pytest.raises(RuntimeError, match="OAuth"):
+            await redirect.start()
 
         good_ctrl = ExposureRuntimeController(
             profile,
@@ -1241,6 +1289,8 @@ def test_prepare_profile_for_start_with_adopted_tunnel(tmp_path: Path, monkeypat
         )
         assert prof.resources["tunnel"].owned is False
         assert prof.resources["tunnel"].remote_id == dogfood_id
+        assert prof.external_connector is True
+        assert prof.connector_secret_ref is None
         # Existing live route on adopted tunnel was preserved!
         ingress = cf_state.tunnel_configs[dogfood_id]["config"]["ingress"]
         assert any(r.get("hostname") == "live.example.test" for r in ingress)

@@ -27,7 +27,7 @@ from starlette.types import Receive, Scope, Send
 
 from ._common.system_mutex import timed_acquire_mutex
 from ._community_expose import TunnelInfo
-from ._community_expose_lifecycle import _actions_home, _write_state
+from ._community_expose_lifecycle import _actions_home, _read_state, _write_state
 from ._exposure_assertion import (
     AccessAssertionVerifier,
     OAuthBearerVerifier,
@@ -42,12 +42,14 @@ from ._exposure_cloudflare import (
 from ._exposure_connector import ManagedCloudflareConnector
 from ._exposure_reconcile import _CREATE, _Intent, _Journal
 from ._exposure_store import (
+    DEFAULT_OAUTH_CALLBACKS,
     AccessConfigRecord,
     ActivationRecord,
     CapabilityPin,
     CleanupReceipt,
     ConnectionRecord,
     CredentialSource,
+    OAuthDiscoveryRecord,
     ProfileRecord,
     ProviderResourceRecord,
     ReadinessRecord,
@@ -326,7 +328,9 @@ class _LocalControlServer:
     async def start(self) -> tuple[int, Path]:
         secret = secrets.token_urlsafe(48)
         self._expected_digest = sha256(f"Bearer {secret}".encode("ascii")).digest()
-        secret_path = write_private_secret(f"control-{self._profile}", secret)
+        secret_path = write_private_secret(
+            f"control-{self._profile}-{uuid4().hex}", secret
+        )
         self.secret_path = secret_path
 
         try:
@@ -414,14 +418,8 @@ class _LocalControlServer:
                     {"error": "invalid_request"}, status_code=err_status or 400
                 )(scope, receive, send)
                 return
-            raw_reason = body.get("reason")
-            reason = (
-                raw_reason
-                if isinstance(raw_reason, str)
-                and raw_reason in ("cli-stop", "lease-expired", "shutdown")
-                else "cli-stop"
-            )
-            receipt = await self._controller.stop_remote_exposure(reason=reason)
+            # Only the lifespan owner may shut down the control server itself.
+            receipt = await self._controller.stop_remote_exposure(reason="cli-stop")
             await _json_response(receipt, status_code=200)(scope, receive, send)
             return
 
@@ -611,23 +609,19 @@ def _parse_capability_selection(raw: Sequence[str] | None) -> list[str] | None:
 
 async def _provision_cloudflare_resources(
     control: CloudflareControlPlane,
-    *,
-    profile: str,
-    endpoint: str,
-    binding: str,
-    listen_port: int,
-    disposable: bool,
-) -> dict[str, ProviderResourceRecord]:
-    """Provision Cloudflare Tunnel/Access/Ingress/DNS persisting intent before mutation."""
+    record: ProfileRecord,
+) -> None:
+    """Keep an inactive recovery profile and journal through each remote write."""
+    profile = record.profile
+    binding = record.binding
     journal_path = _actions_home(create=True) / f"exposure-{profile}.json"
     journal = _Journal(
         binding=binding,
-        endpoint=endpoint,
-        port=listen_port,
+        endpoint=record.endpoint,
+        port=record.listen_port,
         phase="preparing",
-        disposable=disposable,
+        disposable=record.disposable,
     )
-    records: dict[str, ProviderResourceRecord] = {}
 
     with timed_acquire_mutex(
         f"exposure-{profile}",
@@ -635,6 +629,15 @@ async def _provision_cloudflare_resources(
         raise_error_on_timeout=True,
         base_dir=_actions_home(create=True),
     ):
+        prior = _read_state(path=journal_path)
+        if load_profile(profile) is not None or (
+            prior is not None and prior.get("phase") != "destroyed"
+        ):
+            raise RuntimeError(
+                f"Existing exposure state for {profile!r}. Run expose reconcile --profile {profile}."
+            )
+        record.provisioning_pending = True
+        save_profile(record)
         for role in _CREATE:
             intent_key = uuid4().hex
             owned = role not in control.borrowed_roles
@@ -642,6 +645,13 @@ async def _provision_cloudflare_resources(
             journal.resources[role] = intent
             _write_state(journal.model_dump(), path=journal_path)
 
+            resource = ProviderResourceRecord(
+                role=role, intent_key=intent_key, owned=owned
+            )
+            if role == "application" and control.allow_any_on_loopback:
+                resource.extra["allow_any_on_loopback"] = "true"
+            record.resources[role] = resource
+            save_profile(record)
             created = await control.create(role, intent_key, binding)
             hits = await control.find(role, intent_key)
             exact = await control.read(role, created.remote_id)
@@ -651,17 +661,11 @@ async def _provision_cloudflare_resources(
                 )
             intent.remote_id = created.remote_id
             _write_state(journal.model_dump(), path=journal_path)
-            records[role] = ProviderResourceRecord(
-                role=role,
-                intent_key=intent_key,
-                remote_id=created.remote_id,
-                owned=owned,
-            )
+            resource.remote_id = created.remote_id
+            save_profile(record)
 
         journal.phase = "inactive"
         _write_state(journal.model_dump(), path=journal_path)
-
-    return records
 
 
 def _warn_capability_drift(
@@ -723,11 +727,27 @@ async def prepare_profile_for_start(
     helper: McpServerSetupHelper = action_routes.mcp_server_setup_helper
 
     existing = load_profile(profile_name)
+    if settings.expose_oauth_config is not None and (
+        existing is not None or settings.expose_auth_mode != "oauth-resource-server"
+    ):
+        raise ValueError(
+            "--expose-oauth-config requires a new oauth-resource-server profile."
+        )
     if existing is not None:
+        if existing.provisioning_pending:
+            raise RuntimeError(
+                f"Provisioning incomplete. Run action-server expose teardown --profile {profile_name} before retrying."
+            )
         if existing.package_name not in packages_by_name:
             raise RuntimeError(
                 f"Exposure profile {profile_name!r} targets package "
                 f"{existing.package_name!r}, which is not loaded in this Action Server."
+            )
+        if existing.package_id is not None and existing.package_id != getattr(
+            packages_by_name[existing.package_name], "id", None
+        ):
+            raise RuntimeError(
+                f"Exposure profile {profile_name!r} package identity changed."
             )
         if settings.expose_hostname is not None:
             req_host = settings.expose_hostname.strip().rstrip(".").lower()
@@ -796,7 +816,7 @@ async def prepare_profile_for_start(
         elif not connections:
             raise RuntimeError(
                 "No exposure connections exist. Configure one first with "
-                "'action-server expose connect ...'."
+                "'action-server expose setup personal --provider cloudflare'."
             )
         else:
             available = ", ".join(c.name for c in connections)
@@ -827,6 +847,8 @@ async def prepare_profile_for_start(
 
     # Capture exact capability contract pins (never wildcard future tools)
     selected_names = _parse_capability_selection(settings.expose_capabilities)
+    if not selected_names:
+        raise ValueError("Profile creation requires explicit --expose-capabilities.")
     raw_pins = catalog_capability_pins(helper, selected_pkg.name, selected_names)
     if not raw_pins:
         raise RuntimeError(
@@ -853,10 +875,9 @@ async def prepare_profile_for_start(
         raise RuntimeError(
             "auth_mode='cloudflare-access' requires a 'cloudflare' connection."
         )
-    if auth_mode == "oauth-resource-server":
+    if conn.provider == "cloudflare" and auth_mode != "cloudflare-access":
         raise RuntimeError(
-            "OAuth resource-server profiles require explicit issuer/JWKS/audience "
-            "configuration via 'action-server expose profile create'."
+            "Cloudflare Managed OAuth requires cloudflare-access at the origin."
         )
 
     # Determine hostname
@@ -900,14 +921,35 @@ async def prepare_profile_for_start(
     ).hexdigest()[:16]
     disposable = settings.expose_cleanup == "destroy"
 
-    access_record: AccessConfigRecord | None = None
-    secret_ref: str | None = None
-    resources: dict[str, ProviderResourceRecord] = {}
+    record = ProfileRecord(
+        profile=profile_name,
+        connection=conn.name,
+        provider=conn.provider,
+        auth_mode=auth_mode,
+        hostname=hostname,
+        endpoint=endpoint,
+        listen_host=listen_host,
+        listen_port=listen_port,
+        package_name=selected_pkg.name,
+        package_id=getattr(selected_pkg, "id", None),
+        capabilities=capability_pins,
+        policy_revision=policy_revision,
+        binding=binding,
+        disposable=disposable,
+        external_connector=external_connector or conn.external_connector,
+    )
+    if auth_mode == "oauth-resource-server":
+        from ._exposure_oauth_config import load_oauth_config
 
-    if conn.provider == "static":
-        bearer_secret = generate_static_bearer_secret()
-        secret_path = write_private_secret(f"bearer-{profile_name}", bearer_secret)
-        secret_ref = str(secret_path)
+        record.oauth_resource = load_oauth_config(
+            settings.expose_oauth_config, endpoint
+        )
+    elif conn.provider == "static":
+        record.bearer_secret_ref = str(
+            write_private_secret(
+                f"bearer-{profile_name}", generate_static_bearer_secret()
+            )
+        )
     else:
         # Cloudflare provisioning using transient management token from ConnectionRecord
         if (
@@ -921,6 +963,12 @@ async def prepare_profile_for_start(
                 f"Cloudflare connection {conn.name!r} is incomplete (requires "
                 "account_id, zone_id, team_domain, approved_email, and credential_source)."
             )
+        record.oauth_discovery = OAuthDiscoveryRecord(
+            resource=endpoint,
+            allowed_callbacks=list(
+                conn.allowed_redirect_uris or DEFAULT_OAUTH_CALLBACKS
+            ),
+        )
         api_token = _read_credential_source(conn.credential_source)
         try:
             async with CloudflareApiClient(
@@ -939,21 +987,17 @@ async def prepare_profile_for_start(
                     listen_host=listen_host,
                     approved_email=conn.approved_email,
                     adopted_tunnel_id=conn.adopted_tunnel_id,
+                    fetch_token=not record.external_connector,
+                    allowed_redirect_uris=record.oauth_discovery.allowed_callbacks,
+                    allow_any_on_loopback=conn.allow_any_on_loopback,
                     binding=binding,
                 )
-                resources = await _provision_cloudflare_resources(
-                    control,
-                    profile=profile_name,
-                    endpoint=endpoint,
-                    binding=binding,
-                    listen_port=listen_port,
-                    disposable=disposable,
-                )
+                await _provision_cloudflare_resources(control, record)
                 if not control.application_aud:
                     raise RuntimeError(
                         "Cloudflare Access application provisioning did not return an AUD tag."
                     )
-                if not external_connector:
+                if not record.external_connector:
                     if not control.connector_token:
                         raise RuntimeError(
                             "Cloudflare tunnel provisioning did not return a connector token."
@@ -961,10 +1005,10 @@ async def prepare_profile_for_start(
                     connector_secret_path = write_private_secret(
                         f"connector-{profile_name}", control.connector_token
                     )
-                    secret_ref = str(connector_secret_path)
+                    record.connector_secret_ref = str(connector_secret_path)
                 control.connector_token = None
                 issuer = conn.team_domain.rstrip("/")
-                access_record = AccessConfigRecord(
+                record.access = AccessConfigRecord(
                     issuer=issuer,
                     audience=control.application_aud,
                     certs_url=f"{issuer}/cdn-cgi/access/certs",
@@ -974,25 +1018,7 @@ async def prepare_profile_for_start(
             # Drop management token immediately after creation.
             api_token = ""
 
-    record = ProfileRecord(
-        profile=profile_name,
-        connection=conn.name,
-        provider=conn.provider,
-        auth_mode=auth_mode,
-        hostname=hostname,
-        endpoint=endpoint,
-        listen_host=listen_host,
-        listen_port=listen_port,
-        package_name=selected_pkg.name,
-        package_id=getattr(selected_pkg, "id", None),
-        capabilities=capability_pins,
-        policy_revision=policy_revision,
-        binding=binding,
-        disposable=disposable,
-        access=access_record,
-        secret_ref=secret_ref,
-        resources=resources,
-    )
+    record.provisioning_pending = False
     save_profile(record)
     return record
 
@@ -1022,7 +1048,7 @@ class ExposureRuntimeController:
         self._ttl_seconds = _resolve_lease(ttl=ttl, persistent=persistent)
         self._persistent = bool(persistent)
         self._verify_public_edge = bool(verify_public_edge)
-        self._external_connector = bool(external_connector)
+        self._external_connector = external_connector or profile.external_connector
         self._cloudflared_binary = cloudflared_binary
         self._connector_startup_timeout = float(connector_startup_timeout)
         self._allow_loopback_jwks = bool(allow_loopback_jwks)
@@ -1076,11 +1102,12 @@ class ExposureRuntimeController:
     ) -> tuple[Authenticator, dict[str, Any] | None, str | None]:
         mode = self.profile.auth_mode
         if mode == "static-bearer":
-            if not self.profile.secret_ref:
+            bearer_ref = self.profile.effective_bearer_secret_ref
+            if not bearer_ref:
                 raise RuntimeError(
                     f"Static-bearer profile {self.profile.profile!r} is missing secret_ref."
                 )
-            secret = read_private_secret(Path(self.profile.secret_ref)).strip()
+            secret = read_private_secret(Path(bearer_ref)).strip()
             return StaticBearer(secret), None, None
 
         if mode == "cloudflare-access":
@@ -1283,7 +1310,18 @@ class ExposureRuntimeController:
                 save_activation(previous)
             return next_generation
 
-    async def start(self) -> ActivationRecord:
+    async def _serve_public(self, scope: Scope, receive: Receive, send: Send) -> None:
+        assert self.view is not None
+        if scope["type"] == "http" and not self.is_active:
+            await _json_response({"error": "unavailable"}, status_code=503)(
+                scope, receive, send
+            )
+            return
+        await self.view(scope, receive, send)
+
+    async def start(
+        self, *, reserved_socket: socket.socket | None = None
+    ) -> ActivationRecord:
         if self._started:
             raise RuntimeError("ExposureRuntimeController is already started.")
 
@@ -1292,9 +1330,18 @@ class ExposureRuntimeController:
         generation = self._claim_activation_generation()
 
         # 2. Bind dedicated loopback socket first (fails fast on port collision)
-        public_sock, bound_port = bind_loopback_socket(
-            self.profile.listen_host, self.profile.listen_port
-        )
+        if reserved_socket is None:
+            public_sock, bound_port = bind_loopback_socket(
+                self.profile.listen_host, self.profile.listen_port
+            )
+        else:
+            public_sock = reserved_socket
+            host, bound_port = public_sock.getsockname()[:2]
+            if (host, bound_port) != (
+                self.profile.listen_host,
+                self.profile.listen_port,
+            ):
+                raise RuntimeError("Reserved listener does not match exposure profile")
         self._public_sock = public_sock
 
         try:
@@ -1338,7 +1385,7 @@ class ExposureRuntimeController:
 
             # 4. Start secondary public uvicorn server on the bound loopback socket
             public_config = uvicorn.Config(
-                self.view,
+                self._serve_public,
                 interface="asgi3",
                 proxy_headers=False,
                 log_config=None,
@@ -1388,14 +1435,20 @@ class ExposureRuntimeController:
             save_activation(self.activation)
 
             # 7. Start managed cloudflared connector when provider is cloudflare
-            if (
-                self.profile.provider == "cloudflare"
-                and self.profile.secret_ref
-                and not self._external_connector
-            ):
+            if self.profile.provider == "cloudflare" and not self._external_connector:
+                connector_ref = self.profile.effective_connector_secret_ref
+                if not connector_ref:
+                    raise RuntimeError("Missing Cloudflare connector token file.")
+                connection = load_connection(self.profile.connection)
+                if (
+                    self._cloudflared_binary is None
+                    and connection
+                    and connection.cloudflared_path
+                ):
+                    self._cloudflared_binary = Path(connection.cloudflared_path)
                 self._connector = ManagedCloudflareConnector(
                     binary_path=self._cloudflared_binary,
-                    token_path=Path(self.profile.secret_ref),
+                    token_path=Path(connector_ref),
                     public_url=f"https://{self.profile.hostname}",
                     startup_timeout=self._connector_startup_timeout,
                 )
@@ -1421,7 +1474,7 @@ class ExposureRuntimeController:
                     verify_discovery=(self.profile.auth_mode != "static-bearer"),
                     transport=self._probe_transport,
                 )
-                if not probe.unauthenticated_rejected:
+                if not probe.ok:
                     err_msg = (
                         "; ".join(probe.errors)
                         if probe.errors
@@ -1434,6 +1487,16 @@ class ExposureRuntimeController:
                     self.activation.readiness.last_error_message = err_msg
                     save_activation(self.activation)
                     raise RuntimeError(err_msg)
+                if self.profile.oauth_discovery is not None:
+                    discovery = self.profile.oauth_discovery
+                    discovery.resource = probe.prm_resource
+                    discovery.authorization_server = probe.as_issuer
+                    discovery.authorization_endpoint = probe.authorization_endpoint
+                    discovery.token_endpoint = probe.token_endpoint
+                    discovery.registration_mode = (
+                        "dcr" if probe.registration_endpoint else None
+                    )
+                    save_profile(self.profile)
                 self.activation.readiness.stage = "challenge_verified"
                 self.activation.readiness.challenge_verified_at = _utc_now_iso()
                 save_activation(self.activation)
@@ -1595,7 +1658,7 @@ class ExposureRuntimeController:
                 final_phase = "cleanup_pending"
                 pending_steps.append("destroy-remote-resources")
                 remediation = (
-                    f"Run 'action-server expose destroy {self.profile.profile}' "
+                    f"Run 'action-server expose teardown --profile {self.profile.profile}' "
                     "to remove remote Cloudflare resources."
                 )
             else:
@@ -1654,7 +1717,15 @@ class ExposureRuntimeController:
             self.activation.control_port = None
             self.activation.control_secret_ref = None
             try:
-                save_activation(self.activation)
+                current = load_activation(self.profile.profile)
+                if (
+                    current is not None
+                    and current.activation_id == self.activation.activation_id
+                    and current.phase != "destroyed"
+                ):
+                    current.control_port = None
+                    current.control_secret_ref = None
+                    save_activation(current)
             except Exception:
                 log.debug(
                     "Unable to update activation after stopping control channel",

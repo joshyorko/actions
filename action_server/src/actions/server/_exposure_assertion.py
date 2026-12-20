@@ -598,25 +598,42 @@ class OAuthBearerVerifier:
         result: dict[
             str, tuple[RSAPublicKey | EllipticCurvePublicKey, frozenset[str]]
         ] = {}
+        seen_kids: set[str] = set()
         for entry in document["keys"]:
             if not isinstance(entry, dict):
                 _reject()
+            if any(
+                field in entry for field in ("d", "p", "q", "dp", "dq", "qi", "oth")
+            ):
+                _reject()
             kid = entry.get("kid")
-            if not isinstance(kid, str) or not _KID.fullmatch(kid) or kid in result:
+            if not isinstance(kid, str) or not _KID.fullmatch(kid) or kid in seen_kids:
                 _reject()
-            if entry.get("use", "sig") != "sig":
+            seen_kids.add(kid)
+            use = entry.get("use", "sig")
+            if not isinstance(use, str):
                 _reject()
-            if "key_ops" in entry and entry["key_ops"] != ["verify"]:
-                _reject()
-            kty = entry.get("kty")
-            entry_alg = entry.get("alg")
-            if kty == "RSA":
-                if entry_alg is not None and entry_alg not in ("RS256", "PS256"):
-                    _reject()
-                if any(
-                    field in entry for field in ("d", "p", "q", "dp", "dq", "qi", "oth")
+            if use != "sig":
+                continue
+            if "key_ops" in entry:
+                key_ops = entry["key_ops"]
+                if not isinstance(key_ops, list) or not all(
+                    isinstance(op, str) for op in key_ops
                 ):
                     _reject()
+                if key_ops != ["verify"]:
+                    continue
+            kty = entry.get("kty")
+            if not isinstance(kty, str) or not kty:
+                _reject()
+            entry_alg = entry.get("alg")
+            if entry_alg is not None and (
+                not isinstance(entry_alg, str) or not entry_alg
+            ):
+                _reject()
+            if kty == "RSA":
+                if entry_alg is not None and entry_alg not in ("RS256", "PS256"):
+                    continue
                 for field in ("n", "e"):
                     if (
                         not isinstance(entry.get(field), str)
@@ -640,12 +657,13 @@ class OAuthBearerVerifier:
                 )
                 result[kid] = (key, allowed_algs)
             elif kty == "EC":
-                if entry.get("crv") != "P-256":
+                crv = entry.get("crv")
+                if not isinstance(crv, str) or not crv:
                     _reject()
+                if crv != "P-256":
+                    continue
                 if entry_alg is not None and entry_alg != "ES256":
-                    _reject()
-                if "d" in entry:
-                    _reject()
+                    continue
                 for field in ("x", "y"):
                     if not isinstance(entry.get(field), str) or len(entry[field]) > 256:
                         _reject()
@@ -660,7 +678,9 @@ class OAuthBearerVerifier:
                     _reject()
                 result[kid] = (ec_key, frozenset({"ES256"}))
             else:
-                _reject()
+                continue
+        if not result:
+            _reject()
         return result
 
     def _refresh(self, done: threading.Event) -> None:

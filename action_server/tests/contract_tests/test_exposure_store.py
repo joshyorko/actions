@@ -388,3 +388,183 @@ def test_redact_secret_values_recursive_and_non_mutating():
     }
     assert redacted["nested"][0] == {"client_secret": "[REDACTED]", "safe": "visible"}
     assert redacted["nested"][1] == {"assertions": ["[REDACTED]", "[REDACTED]"]}
+
+
+def test_connection_and_profile_distinct_secret_refs_and_v1_compat(
+    actions_home: Path,
+):
+    # ConnectionRecord supports external_connector and explicit DCR callback settings
+    conn = store.ConnectionRecord(
+        name="cf-shared",
+        provider="cloudflare",
+        account_id="acc-1",
+        zone_id="zone-1",
+        adopted_tunnel_id="550e8400-e29b-41d4-a716-446655440001",
+        external_connector=True,
+        allowed_redirect_uris=["http://127.0.0.1:45678/callback"],
+        allow_any_on_loopback=True,
+    )
+    store.save_connection(conn)
+    loaded_conn = store.load_connection("cf-shared")
+    assert loaded_conn == conn
+    assert loaded_conn is not None
+    assert loaded_conn.external_connector is True
+    assert loaded_conn.allowed_redirect_uris == ["http://127.0.0.1:45678/callback"]
+    assert loaded_conn.allow_any_on_loopback is True
+
+    # Schema-v1 JSON without new fields still validates with safe defaults
+    v1_conn = store.ConnectionRecord.model_validate(
+        {"schema_version": 1, "name": "legacy-cf", "provider": "cloudflare"}
+    )
+    assert v1_conn.external_connector is False
+    assert v1_conn.allowed_redirect_uris == []
+    assert v1_conn.allow_any_on_loopback is False
+
+    def _make_profile(**overrides: object) -> store.ProfileRecord:
+        payload: dict[str, object] = {
+            "profile": "demo",
+            "connection": "cf-shared",
+            "hostname": "demo.example.test",
+            "endpoint": "https://demo.example.test/mcp",
+            "listen_port": 8123,
+            "package_name": "pkg",
+            "policy_revision": "rev-1",
+            "binding": _sample_binding("demo"),
+            **overrides,
+        }
+        return store.ProfileRecord.model_validate(payload)
+
+    # Cloudflare + static-bearer with distinct refs keeps them strictly separate
+    cf_both = _make_profile(
+        provider="cloudflare",
+        auth_mode="static-bearer",
+        bearer_secret_ref="/secrets/bearer.secret",
+        connector_secret_ref="/secrets/connector.secret",
+        secret_ref="/secrets/legacy.secret",
+        external_connector=False,
+    )
+    assert cf_both.effective_bearer_secret_ref == "/secrets/bearer.secret"
+    assert cf_both.effective_connector_secret_ref == "/secrets/connector.secret"
+    assert cf_both.all_secret_refs() == [
+        "/secrets/bearer.secret",
+        "/secrets/connector.secret",
+        "/secrets/legacy.secret",
+    ]
+
+    # CRITICAL (C1): Cloudflare profile with ONLY legacy secret_ref MUST NEVER
+    # return a Cloudflare connector token as a static bearer secret!
+    cf_access_legacy = _make_profile(
+        provider="cloudflare",
+        auth_mode="cloudflare-access",
+        secret_ref="/secrets/cf-connector.secret",
+    )
+    assert cf_access_legacy.effective_bearer_secret_ref is None
+    assert (
+        cf_access_legacy.effective_connector_secret_ref
+        == "/secrets/cf-connector.secret"
+    )
+    assert cf_access_legacy.all_secret_refs() == ["/secrets/cf-connector.secret"]
+
+    cf_static_legacy_ambiguous = _make_profile(
+        provider="cloudflare",
+        auth_mode="static-bearer",
+        secret_ref="/secrets/ambiguous.secret",
+    )
+    assert cf_static_legacy_ambiguous.effective_bearer_secret_ref is None
+    assert cf_static_legacy_ambiguous.effective_connector_secret_ref is None
+    assert cf_static_legacy_ambiguous.all_secret_refs() == ["/secrets/ambiguous.secret"]
+
+    # Static provider + static-bearer falls back to legacy secret_ref for bearer only
+    static_legacy = _make_profile(
+        provider="static",
+        auth_mode="static-bearer",
+        secret_ref="/secrets/static-bearer.secret",
+    )
+    assert static_legacy.effective_bearer_secret_ref == "/secrets/static-bearer.secret"
+    assert static_legacy.effective_connector_secret_ref is None
+    assert static_legacy.all_secret_refs() == ["/secrets/static-bearer.secret"]
+
+    # Deduplication in all_secret_refs
+    dup_refs = _make_profile(
+        provider="cloudflare",
+        auth_mode="cloudflare-access",
+        connector_secret_ref="/secrets/same.secret",
+        secret_ref="/secrets/same.secret",
+        external_connector=True,
+    )
+    assert dup_refs.external_connector is True
+    assert dup_refs.all_secret_refs() == ["/secrets/same.secret"]
+
+
+def test_private_roots_rejects_saved_connection_token_file_inside_package_root(
+    actions_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from actions.server._errors_action_server import ActionServerValidationError
+    from actions.server.package.private_paths import private_roots
+
+    monkeypatch.setenv("ROBOTS_HOME", str(tmp_path / "robots-home"))
+    pkg_root = tmp_path / "my-package"
+    pkg_root.mkdir()
+    secret_inside_pkg = pkg_root / "cf-api.token"
+    secret_inside_pkg.write_text("cf-secret-token", encoding="utf-8")
+    outside_secret = tmp_path / "outside-cf.token"
+    outside_secret.write_text("cf-secret-token", encoding="utf-8")
+
+    # Connection pointing outside package root is allowed
+    store.save_connection(
+        store.ConnectionRecord(
+            name="cf-safe",
+            provider="cloudflare",
+            credential_source=store.CredentialSource(
+                kind="file", path=str(outside_secret)
+            ),
+        )
+    )
+    # Corrupt JSON file in connections dir is safely ignored
+    corrupt = actions_home / "exposure" / "connections" / "corrupt.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    assert private_roots(pkg_root) == set()
+
+    # Connection pointing INSIDE package root MUST be rejected before packaging
+    store.save_connection(
+        store.ConnectionRecord(
+            name="cf-leaky",
+            provider="cloudflare",
+            credential_source=store.CredentialSource(
+                kind="file", path=str(secret_inside_pkg)
+            ),
+        )
+    )
+    with pytest.raises(ActionServerValidationError, match="cf-leaky"):
+        private_roots(pkg_root)
+
+    # Removing the offending connection makes package root clean again
+    store.delete_connection("cf-leaky")
+    assert private_roots(pkg_root) == set()
+
+
+def test_transport_credential_filter_redacts_cf_access_jwt_assertion():
+    import logging
+
+    from actions.server._robo_utils.log_formatter import TransportCredentialFilter
+
+    filt = TransportCredentialFilter()
+    for header_name in (
+        "cf-access-jwt-assertion",
+        "CF-Access-Jwt-Assertion",
+        "Cf-Access-Jwt-Assertion",
+    ):
+        record = logging.LogRecord(
+            name="uvicorn.error",
+            level=logging.DEBUG,
+            pathname=__file__,
+            lineno=1,
+            msg="< %s: %s\nHost: mcp.example.test",
+            args=(header_name, "eyJhbGciOiJSUzI1NiJ9.secret-payload.signature"),
+            exc_info=None,
+        )
+        assert filt.filter(record) is True
+        rendered = record.getMessage()
+        assert f"{header_name}: <redacted>" in rendered
+        assert "secret-payload" not in rendered
+        assert "Host: mcp.example.test" in rendered

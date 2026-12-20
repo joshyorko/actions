@@ -156,7 +156,9 @@ class FakeCloudflareState:
         query = {
             k: v[0] for k, v in parse_qs(request.url.query.decode("ascii")).items()
         }
-        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        body: Any = (
+            json.loads(request.content.decode("utf-8")) if request.content else None
+        )
         self.calls.append((method, path))
 
         if path in self.deny_paths:
@@ -209,12 +211,12 @@ class FakeCloudflareState:
             name_filter = query.get("name")
             is_deleted = query.get("is_deleted")
             items = []
-            for t in self.tunnels.values():
-                if is_deleted == "false" and t.get("deleted_at"):
+            for tunnel in self.tunnels.values():
+                if is_deleted == "false" and tunnel.get("deleted_at"):
                     continue
-                if name_filter and t.get("name") != name_filter:
+                if name_filter and tunnel.get("name") != name_filter:
                     continue
-                items.append(t)
+                items.append(tunnel)
             return self._ok(items)
 
         if path == tunnel_base and method == "POST":
@@ -1061,7 +1063,7 @@ def test_probe_public_endpoint_happy_fallback_and_failures():
         assert bad.ok is False
         assert bad.unauthenticated_rejected is False
         assert bad.distinct_identities_ok is False
-        assert bad.prm_url == f"https://{HOSTNAME}/.well-known/oauth-protected-resource"
+        assert bad.prm_url is None
         assert len(bad.errors) >= 2
 
     asyncio.run(exercise())
@@ -1101,3 +1103,368 @@ def test_nonsecret_plan_export_import_and_secret_rejection():
     tampered["connector_token"] = "leak"
     with pytest.raises(ValueError, match="secret field"):
         import_nonsecret_plan(json.dumps(tampered))
+
+
+def test_paginated_lookup_for_apps_policies_tunnels_and_policy_removal():
+    intent = "0123456789abcdef0123456789abcdef"
+    expected_name = f"actions-mcp-mcp-prod-{intent[:8]}"
+    policy_id = "pol-page2-id"
+    app_id = "app-page2-id"
+    tunnel_id = "550e8400-e29b-41d4-a716-446655440099"
+    pages_seen: dict[str, list[int]] = {}
+
+    def _paginated_handler(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path.removeprefix("/client/v4")
+        query = {
+            k: v[0] for k, v in parse_qs(request.url.query.decode("ascii")).items()
+        }
+        page = int(query.get("page", "1"))
+        pages_seen.setdefault(path, []).append(page)
+
+        if path == f"/accounts/{ACCOUNT_ID}/access/policies":
+            items: list[dict[str, Any]]
+            if page == 1:
+                items = [
+                    {
+                        "id": "pol-p1",
+                        "name": "other-pol",
+                        "decision": "allow",
+                        "include": [{"email": {"email": "other@yorko.io"}}],
+                    }
+                ]
+            else:
+                items = [
+                    {
+                        "id": policy_id,
+                        "name": expected_name,
+                        "decision": "allow",
+                        "include": [{"email": {"email": "josh@yorko.io"}}],
+                    }
+                ]
+            return httpx2.Response(
+                200,
+                json={
+                    "success": True,
+                    "errors": [],
+                    "messages": [],
+                    "result": items,
+                    "result_info": {"page": page, "per_page": 1, "total_pages": 2},
+                },
+            )
+
+        if path == f"/accounts/{ACCOUNT_ID}/access/apps":
+            if page == 1:
+                items = [
+                    {
+                        "id": "app-p1",
+                        "name": "unrelated-app",
+                        "type": "self_hosted",
+                        "domain": "other.yorko.io",
+                        "policies": ["unrelated-pol"],
+                    }
+                ]
+            else:
+                items = [
+                    {
+                        "id": app_id,
+                        "aud": "aud-page2",
+                        "name": expected_name,
+                        "type": "self_hosted",
+                        "domain": HOSTNAME,
+                        "policies": [policy_id],
+                        "oauth_configuration": {
+                            "enabled": True,
+                            "dynamic_client_registration": {
+                                "enabled": True,
+                                "allowed_uris": ["http://127.0.0.1:45678/callback"],
+                            },
+                        },
+                    }
+                ]
+            return httpx2.Response(
+                200,
+                json={
+                    "success": True,
+                    "errors": [],
+                    "messages": [],
+                    "result": items,
+                    "result_info": {"page": page, "per_page": 1, "total_pages": 2},
+                },
+            )
+
+        if path == f"/accounts/{ACCOUNT_ID}/cfd_tunnel":
+            if page == 1:
+                items = [
+                    {
+                        "id": "tun-p1",
+                        "name": "other-tunnel",
+                        "config_src": "cloudflare",
+                        "deleted_at": None,
+                    }
+                ]
+            else:
+                items = [
+                    {
+                        "id": tunnel_id,
+                        "name": expected_name,
+                        "config_src": "cloudflare",
+                        "metadata": {"actions_runtime_binding": BINDING},
+                        "deleted_at": None,
+                    }
+                ]
+            # Test count/per_page fallback without total_pages
+            return httpx2.Response(
+                200,
+                json={
+                    "success": True,
+                    "errors": [],
+                    "messages": [],
+                    "result": items if page <= 2 else [],
+                    "result_info": {
+                        "count": len(items) if page <= 2 else 0,
+                        "per_page": 1,
+                    },
+                },
+            )
+
+        if path == "/accounts":
+            return httpx2.Response(
+                200,
+                json={
+                    "success": True,
+                    "errors": [],
+                    "messages": [],
+                    "result": [{"id": f"acc-p{page}", "name": f"Acct {page}"}],
+                    "result_info": {"page": page, "per_page": 1, "total_pages": 99},
+                },
+            )
+
+        return httpx2.Response(404, json={"success": False, "errors": []})
+
+    async def exercise():
+        async with CloudflareApiClient(
+            API_TOKEN, transport=httpx2.MockTransport(_paginated_handler)
+        ) as client:
+            control = _make_control(client)
+            control.set_binding(BINDING)
+
+            pol_hits = await control.find("policy", intent)
+            assert len(pol_hits) == 1
+            assert pol_hits[0].remote_id == policy_id
+            assert pages_seen[f"/accounts/{ACCOUNT_ID}/access/policies"] == [1, 2]
+
+            app_hits = await control.find("application", intent)
+            assert len(app_hits) == 1
+            assert app_hits[0].remote_id == app_id
+            assert app_hits[0].binding == BINDING
+            assert pages_seen[f"/accounts/{ACCOUNT_ID}/access/apps"] == [1, 2]
+
+            resolved_tid = await control._resolve_tunnel_id_for_ingress()
+            assert resolved_tid == tunnel_id
+            assert pages_seen[f"/accounts/{ACCOUNT_ID}/cfd_tunnel"][:2] == [1, 2]
+
+            # remove("policy") scans ALL pages and detects bare-string policy ref on page 2
+            with pytest.raises(CloudflareApiError) as exc_info:
+                await control.remove(pol_hits[0])
+            assert exc_info.value.code == "policy_in_use"
+
+            # max_pages strictly bounds runaway pagination
+            bounded_accts = await client._request_paginated(
+                "/accounts", max_pages=3, per_page=1
+            )
+            assert len(bounded_accts) == 3
+
+    asyncio.run(exercise())
+
+
+def test_application_precedence_and_dcr_omitted_false_boolean_readback():
+    state = FakeCloudflareState()
+
+    async def exercise():
+        async with _make_client(state) as client:
+            control = _make_control(client)
+            control.set_binding(BINDING)
+            intent = "abcdef0123456789abcdef0123456789"
+            pol = await control.create("policy", intent, BINDING)
+            app = await control.create("application", intent, BINDING)
+
+            # _create_application sends {"id": ..., "precedence": 1}
+            stored_app = state.apps[app.remote_id]
+            assert stored_app["policies"] == [{"id": pol.remote_id, "precedence": 1}]
+
+            # Omitted false booleans in DCR + bare string policy ID read back cleanly
+            stored_app["policies"] = [pol.remote_id]
+            stored_app["oauth_configuration"]["dynamic_client_registration"] = {
+                "enabled": True,
+                "allowed_uris": ["http://127.0.0.1:45678/callback"],
+            }
+            read_ok = await control.read("application", app.remote_id)
+            assert read_ok is not None
+            assert read_ok.binding == BINDING
+
+            # Non-bool truthy values or True when False expected are rejected as drifted
+            for bad_dcr in (
+                {
+                    "enabled": True,
+                    "allow_any_on_localhost": True,
+                    "allowed_uris": ["http://127.0.0.1:45678/callback"],
+                },
+                {
+                    "enabled": True,
+                    "allow_any_on_localhost": "false",
+                    "allowed_uris": ["http://127.0.0.1:45678/callback"],
+                },
+                {
+                    "enabled": True,
+                    "allow_any_on_loopback": True,
+                    "allowed_uris": ["http://127.0.0.1:45678/callback"],
+                },
+                {
+                    "enabled": True,
+                    "allow_any_on_loopback": 1,
+                    "allowed_uris": ["http://127.0.0.1:45678/callback"],
+                },
+            ):
+                stored_app["oauth_configuration"][
+                    "dynamic_client_registration"
+                ] = bad_dcr
+                read_bad = await control.read("application", app.remote_id)
+                assert read_bad is not None
+                assert read_bad.binding == "drifted-application"
+
+            # When allow_any_on_loopback=True is expected, omitted false is drifted
+            loopback_control = _make_control(client, allow_any_on_loopback=True)
+            loopback_control.set_binding(BINDING)
+            loopback_control.policy_id = pol.remote_id
+            stored_app["oauth_configuration"]["dynamic_client_registration"] = {
+                "enabled": True,
+                "allowed_uris": ["http://127.0.0.1:45678/callback"],
+            }
+            read_missing_true = await loopback_control.read(
+                "application", app.remote_id
+            )
+            assert read_missing_true is not None
+            assert read_missing_true.binding == "drifted-application"
+
+    asyncio.run(exercise())
+
+
+def test_preflight_ignores_response_too_large_on_permission_groups(monkeypatch):
+    state = FakeCloudflareState(
+        permission_groups=[{"id": f"pg-{i}", "name": "x" * 200} for i in range(50)]
+    )
+    monkeypatch.setattr(
+        "actions.server._exposure_cloudflare.detect_cloudflared",
+        lambda _path=None: CloudflaredInfo(
+            path=Path("/usr/bin/cloudflared"),
+            version="2025.4.0",
+            version_tuple=(2025, 4, 0),
+            supported=True,
+            arch="x64",
+        ),
+    )
+
+    async def exercise():
+        async with _make_client(state, max_response_bytes=4096) as client:
+            res = await client.preflight(hostname_base=HOSTNAME)
+            assert res.ok is True
+            assert res.permission_groups == ()
+
+    asyncio.run(exercise())
+
+
+def test_disconnect_retirement_polls_until_connections_clear_and_bounds_timeout():
+    state = FakeCloudflareState()
+    tid = "550e8400-e29b-41d4-a716-446655440077"
+    remaining_polls = [2]
+
+    def _delayed_disconnect_handler(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path.removeprefix("/client/v4")
+        method = request.method.upper()
+        if (
+            method == "DELETE"
+            and path == f"/accounts/{ACCOUNT_ID}/cfd_tunnel/{tid}/connections"
+        ):
+            # Do NOT clear connections immediately; simulate edge propagation lag
+            state.disconnected_tunnels.append(tid)
+            return state._ok({})
+        if method == "GET" and path == f"/accounts/{ACCOUNT_ID}/cfd_tunnel/{tid}":
+            if remaining_polls[0] > 0:
+                remaining_polls[0] -= 1
+                conns = [{"id": "conn-lagging"}]
+            else:
+                conns = []
+            return state._ok(
+                {
+                    "id": tid,
+                    "name": "lagging-tunnel",
+                    "config_src": "cloudflare",
+                    "connections": conns,
+                    "deleted_at": None,
+                }
+            )
+        return state.handler(request)
+
+    async def exercise():
+        async with CloudflareApiClient(
+            API_TOKEN, transport=httpx2.MockTransport(_delayed_disconnect_handler)
+        ) as client:
+            control = CloudflareControlPlane(
+                client,
+                account_id=ACCOUNT_ID,
+                zone_id=ZONE_ID,
+                profile="mcp-prod",
+                hostname=HOSTNAME,
+                listen_port=8912,
+                approved_email="josh@yorko.io",
+                disconnect_poll_timeout=2.0,
+                disconnect_poll_interval=0.01,
+            )
+            tunnel_res = control._tunnel_to_resource(
+                {"id": tid, "config_src": "cloudflare"}, expected_intent="a" * 32
+            )
+            assert tunnel_res is not None
+            await control.retire(tunnel_res, "disconnect")
+            assert remaining_polls[0] == 0
+            assert await control.retirement_pending(tunnel_res, "disconnect") is False
+
+            # When connections never clear, polling exits cleanly at timeout and remains pending
+            remaining_polls[0] = 999
+            short_control = CloudflareControlPlane(
+                client,
+                account_id=ACCOUNT_ID,
+                zone_id=ZONE_ID,
+                profile="mcp-prod",
+                hostname=HOSTNAME,
+                listen_port=8912,
+                approved_email="josh@yorko.io",
+                disconnect_poll_timeout=0.05,
+                disconnect_poll_interval=0.01,
+            )
+            await short_control.retire(tunnel_res, "disconnect")
+            assert (
+                await short_control.retirement_pending(tunnel_res, "disconnect") is True
+            )
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "challenge",
+    [
+        "Bearer",
+        'Bearer resource_metadata="https://other.example.test/prm"',
+        'Bearer realm="oauth"',
+    ],
+)
+def test_managed_discovery_requires_origin_bound_challenge(challenge):
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST":
+            return httpx2.Response(401, headers={"WWW-Authenticate": challenge})
+        raise AssertionError("Do not follow missing or untrusted metadata references")
+
+    result = asyncio.run(
+        probe_public_endpoint(HOSTNAME, transport=httpx2.MockTransport(handler))
+    )
+    assert not result.ok
+    assert result.prm_url is None

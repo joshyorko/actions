@@ -250,6 +250,34 @@ def test_managed_connector_rejects_old_version_and_unsafe_token_files(tmp_path: 
                 ).start(8912)
             )
 
+        # Hardlinked token file refused (st_nlink != 1)
+        hardlink_src = _write_token(tmp_path / "hardlink-src")
+        hardlink_alias = tmp_path / "hardlink-alias"
+        os.link(hardlink_src, hardlink_alias)
+        with pytest.raises(ConnectorError, match="hardlinked"):
+            asyncio.run(
+                ManagedCloudflareConnector(
+                    binary_path=good_bin,
+                    token_path=hardlink_alias,
+                    public_url="https://mcp.yorko.io",
+                ).start(8912)
+            )
+
+        # Symlinked parent directory ancestor refused
+        real_dir = tmp_path / "real-dir"
+        real_dir.mkdir()
+        nested_tok = _write_token(real_dir / "nested-token")
+        symlink_dir = tmp_path / "symlink-dir"
+        symlink_dir.symlink_to(real_dir)
+        with pytest.raises(ConnectorError, match="links"):
+            asyncio.run(
+                ManagedCloudflareConnector(
+                    binary_path=good_bin,
+                    token_path=symlink_dir / nested_tok.name,
+                    public_url="https://mcp.yorko.io",
+                ).start(8912)
+            )
+
 
 def test_managed_connector_handles_early_exit_timeout_and_cancellation(tmp_path: Path):
     token_file = _write_token(tmp_path / "token")
@@ -339,19 +367,83 @@ def test_install_cloudflared_verifies_sha256_and_rejects_tampering(tmp_path: Pat
             transport=transport_ok,
         )
 
-    # Redirect rejected (follow_redirects=False)
-    redir_transport = httpx2.MockTransport(
+    # Follows HTTPS 302 redirect (GitHub Releases -> objects.githubusercontent.com)
+    seen_urls: list[str] = []
+
+    def _https_redirect_handler(request: httpx2.Request) -> httpx2.Response:
+        seen_urls.append(str(request.url))
+        if request.url.host == "github.com":
+            return httpx2.Response(
+                302,
+                headers={
+                    "location": "https://objects.githubusercontent.com/releases/cloudflared?sig=abc"
+                },
+            )
+        if request.url.host == "objects.githubusercontent.com":
+            return httpx2.Response(200, content=payload)
+        return httpx2.Response(404)
+
+    dest_redir = tmp_path / "bin-redir"
+    installed_redir = install_cloudflared(
+        dest_redir,
+        expected_sha256=expected_sha,
+        download_url="https://github.com/cloudflare/cloudflared/releases/download/2025.4.0/cloudflared",
+        transport=httpx2.MockTransport(_https_redirect_handler),
+    )
+    assert installed_redir.read_bytes() == payload
+    assert seen_urls == [
+        "https://github.com/cloudflare/cloudflared/releases/download/2025.4.0/cloudflared",
+        "https://objects.githubusercontent.com/releases/cloudflared?sig=abc",
+    ]
+
+    # Rejects HTTP downgrade on redirect
+    downgrade_transport = httpx2.MockTransport(
         lambda _req: httpx2.Response(
-            302, headers={"location": "https://mirror.example.test/cloudflared"}
+            302, headers={"location": "http://mirror.example.test/cloudflared"}
         )
     )
-    with pytest.raises(ConnectorError, match="HTTP 302"):
+    with pytest.raises(ConnectorError, match="HTTPS"):
         install_cloudflared(
             dest,
             expected_sha256=expected_sha,
             download_url="https://github.com/cloudflare/cloudflared/releases/download/2025.4.0/cloudflared",
-            transport=redir_transport,
+            transport=downgrade_transport,
         )
+
+    # Rejects redirect containing embedded credentials
+    userinfo_transport = httpx2.MockTransport(
+        lambda _req: httpx2.Response(
+            302,
+            headers={"location": "https://user:pass@mirror.example.test/cloudflared"},
+        )
+    )
+    with pytest.raises(ConnectorError, match="HTTPS"):
+        install_cloudflared(
+            dest,
+            expected_sha256=expected_sha,
+            download_url="https://github.com/cloudflare/cloudflared/releases/download/2025.4.0/cloudflared",
+            transport=userinfo_transport,
+        )
+
+    # Rejects >3 redirect hops
+    hop_count = 0
+
+    def _too_many_hops(request: httpx2.Request) -> httpx2.Response:
+        nonlocal hop_count
+        hop_count += 1
+        return httpx2.Response(
+            302,
+            headers={"location": f"https://mirror.example.test/hop-{hop_count}"},
+        )
+
+    with pytest.raises(ConnectorError, match="maximum redirects"):
+        install_cloudflared(
+            dest,
+            expected_sha256=expected_sha,
+            download_url="https://github.com/cloudflare/cloudflared/releases/download/2025.4.0/cloudflared",
+            transport=httpx2.MockTransport(_too_many_hops),
+        )
+    assert hop_count == 4
 
     # Oversized binary rejected
     with pytest.raises(ConnectorError, match="size limit"):

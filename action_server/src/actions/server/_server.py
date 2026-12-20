@@ -1118,21 +1118,37 @@ def start_server(
             nonlocal profile_expose_error
             from ._exposure_runtime import (
                 ExposureRuntimeController,
+                bind_loopback_socket,
                 prepare_profile_for_start,
             )
+            from ._exposure_store import load_profile
 
             controller: ExposureRuntimeController | None = None
+            reserved: socket.socket | None = None
             try:
+                # Reserve the target before publishing any route to it.
+                if (
+                    settings.expose_create_profile
+                    and settings.expose_profile
+                    and load_profile(settings.expose_profile) is None
+                ):
+                    reserved, settings.expose_port = bind_loopback_socket(
+                        "127.0.0.1", settings.expose_port or 0
+                    )
                 profile = await prepare_profile_for_start(settings, action_routes)
                 controller = ExposureRuntimeController(
                     profile,
                     action_routes.mcp_server_setup_helper,
                     ttl=settings.expose_ttl,
                     persistent=settings.expose_persistent,
+                    external_connector=profile.external_connector,
+                    verify_public_edge=profile.provider == "cloudflare",
                 )
-                await controller.start()
+                await controller.start(reserved_socket=reserved)
                 main_app.state.exposure_controller = controller
             except BaseException as exc:
+                if reserved is not None:
+                    reserved.close()
                 profile_expose_error = exc
                 if controller is not None:
                     try:

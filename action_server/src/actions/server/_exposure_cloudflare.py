@@ -6,12 +6,16 @@ no redirect following, bounded response reads, and strict secret redaction.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
 import re
 import secrets
-from collections.abc import Callable, Sequence
+import time
+import weakref
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -20,6 +24,8 @@ from urllib.parse import urlsplit
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ._common.system_mutex import timed_acquire_mutex
+from ._community_expose_lifecycle import _actions_home
 from ._exposure_connector import CloudflaredInfo, detect_cloudflared
 from ._exposure_reconcile import Resource
 
@@ -276,14 +282,14 @@ class CloudflareApiClient:
             headers["Content-Type"] = "application/json"
         return headers
 
-    async def _request(
+    async def _request_envelope(
         self,
         method: str,
         path: str,
         *,
         params: dict[str, Any] | None = None,
         json_body: Any = None,
-    ) -> Any:
+    ) -> dict[str, Any]:
         url = f"{self._api_base_url}/{path.lstrip('/')}"
         try:
             async with self._client.stream(
@@ -377,7 +383,84 @@ class CloudflareApiClient:
                 remediation=_default_remediation(status_code),
             )
 
+        return payload
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+    ) -> Any:
+        payload = await self._request_envelope(
+            method, path, params=params, json_body=json_body
+        )
         return payload.get("result")
+
+    async def _request_paginated(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        max_pages: int = 20,
+        per_page: int = 100,
+    ) -> list[dict[str, Any]]:
+        if (
+            isinstance(max_pages, bool)
+            or not isinstance(max_pages, int)
+            or max_pages <= 0
+        ):
+            raise ValueError("max_pages must be a positive integer")
+        if isinstance(per_page, bool) or not isinstance(per_page, int) or per_page <= 0:
+            raise ValueError("per_page must be a positive integer")
+        items: list[dict[str, Any]] = []
+        base_params = dict(params) if params else {}
+        for page in range(1, max_pages + 1):
+            page_params = {**base_params, "page": page, "per_page": per_page}
+            payload = await self._request_envelope("GET", path, params=page_params)
+            result = payload.get("result")
+            if not isinstance(result, list):
+                break
+            page_items = [item for item in result if isinstance(item, dict)]
+            items.extend(page_items)
+            result_info = payload.get("result_info")
+            if not isinstance(result_info, dict):
+                break
+            raw_total_pages = result_info.get("total_pages")
+            if isinstance(raw_total_pages, int) and not isinstance(
+                raw_total_pages, bool
+            ):
+                if page >= raw_total_pages:
+                    break
+                continue
+            raw_per_page = result_info.get("per_page")
+            effective_per_page = (
+                raw_per_page
+                if isinstance(raw_per_page, int)
+                and not isinstance(raw_per_page, bool)
+                and raw_per_page > 0
+                else per_page
+            )
+            raw_total_count = result_info.get("total_count")
+            if (
+                isinstance(raw_total_count, int)
+                and not isinstance(raw_total_count, bool)
+                and raw_total_count >= 0
+            ):
+                if len(items) >= raw_total_count or not page_items:
+                    break
+                continue
+            raw_count = result_info.get("count")
+            if (
+                isinstance(raw_count, int)
+                and not isinstance(raw_count, bool)
+                and raw_count < effective_per_page
+            ):
+                break
+            if len(result) < effective_per_page or not result:
+                break
+        return items
 
     async def preflight(
         self,
@@ -428,8 +511,8 @@ class CloudflareApiClient:
                 str(acct["name"]) if acct.get("name") is not None else None
             )
         else:
-            accounts = await self._request("GET", "/accounts")
-            if not isinstance(accounts, list) or not accounts:
+            accounts = await self._request_paginated("/accounts")
+            if not accounts:
                 raise CloudflareApiError(
                     code="no_accounts",
                     message="No Cloudflare accounts are accessible with this API token",
@@ -492,21 +575,19 @@ class CloudflareApiClient:
                 candidate = ".".join(labels[idx:])
                 if "." not in candidate:
                     break
-                zones = await self._request(
-                    "GET",
+                zones = await self._request_paginated(
                     "/zones",
                     params={"name": candidate, "account.id": resolved_account_id},
                 )
-                if isinstance(zones, list):
-                    for z in zones:
-                        if not isinstance(z, dict) or not z.get("name"):
-                            continue
-                        zname = _normalize_hostname(str(z["name"]))
-                        if normalized_host == zname or normalized_host.endswith(
-                            f".{zname}"
-                        ):
-                            matched_zone = z
-                            break
+                for z in zones:
+                    if not z.get("name"):
+                        continue
+                    zname = _normalize_hostname(str(z["name"]))
+                    if normalized_host == zname or normalized_host.endswith(
+                        f".{zname}"
+                    ):
+                        matched_zone = z
+                        break
                 if matched_zone is not None:
                     break
             if matched_zone is None:
@@ -565,7 +646,7 @@ class CloudflareApiClient:
                     if isinstance(group, dict) and isinstance(group.get("name"), str):
                         permission_groups.append(group["name"])
         except CloudflareApiError as exc:
-            if exc.status_code not in (403, 404):
+            if exc.status_code not in (403, 404) and exc.code != "response_too_large":
                 raise
 
         probes = (
@@ -773,6 +854,60 @@ def _is_catchall_rule(rule: dict[str, Any]) -> bool:
     return not rule.get("hostname") and not rule.get("path")
 
 
+_LOOP_TUNNEL_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, asyncio.Lock]
+] = weakref.WeakKeyDictionary()
+
+
+def _get_loop_tunnel_lock(tunnel_id: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    locks = _LOOP_TUNNEL_LOCKS.setdefault(loop, {})
+    lock = locks.get(tunnel_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[tunnel_id] = lock
+    return lock
+
+
+def _extract_policy_ids(raw_policies: Any) -> list[str]:
+    if not isinstance(raw_policies, list):
+        return []
+    ids: list[str] = []
+    for pol in raw_policies:
+        if isinstance(pol, dict):
+            pid = pol.get("id")
+            if isinstance(pid, str) and pid:
+                ids.append(pid)
+        elif isinstance(pol, str) and pol:
+            ids.append(pol)
+    return ids
+
+
+def _verify_unrelated_rules_preserved(
+    expected_unrelated: list[dict[str, Any]],
+    observed_ingress: list[dict[str, Any]],
+) -> None:
+    remaining = list(observed_ingress)
+    for rule in expected_unrelated:
+        try:
+            idx = remaining.index(rule)
+        except ValueError:
+            raise CloudflareApiError(
+                code="ingress_readback_mismatch",
+                message=(
+                    "Post-PUT tunnel configuration readback failed to preserve "
+                    "pre-existing unrelated ingress rules verbatim"
+                ),
+                status_code=409,
+                retryable=False,
+                remediation=(
+                    "Inspect the Cloudflare tunnel ingress configuration immediately "
+                    "for concurrent modifications before retrying."
+                ),
+            ) from None
+        remaining.pop(idx)
+
+
 class CloudflareControlPlane:
     """Production ``ControlPlane`` backed by Cloudflare REST API v4.
 
@@ -796,6 +931,9 @@ class CloudflareControlPlane:
         allow_any_on_loopback: bool = False,
         app_domain_include_path: bool = False,
         adopted_tunnel_id: str | None = None,
+        fetch_token: bool = True,
+        disconnect_poll_timeout: float = 5.0,
+        disconnect_poll_interval: float = 0.2,
         binding: str | None = None,
         on_forget_connector: Callable[[], None] | None = None,
     ) -> None:
@@ -817,6 +955,24 @@ class CloudflareControlPlane:
             adopted_tunnel_id
         ):
             raise ValueError("Invalid adopted_tunnel_id")
+        if (
+            isinstance(disconnect_poll_timeout, bool)
+            or not isinstance(disconnect_poll_timeout, (int, float))
+            or not math.isfinite(disconnect_poll_timeout)
+            or disconnect_poll_timeout < 0.0
+        ):
+            raise ValueError(
+                "disconnect_poll_timeout must be a non-negative finite number"
+            )
+        if (
+            isinstance(disconnect_poll_interval, bool)
+            or not isinstance(disconnect_poll_interval, (int, float))
+            or not math.isfinite(disconnect_poll_interval)
+            or disconnect_poll_interval <= 0.0
+        ):
+            raise ValueError(
+                "disconnect_poll_interval must be a positive finite number"
+            )
 
         self.client = client
         self.account_id = account_id
@@ -830,6 +986,9 @@ class CloudflareControlPlane:
         self.allow_any_on_loopback = bool(allow_any_on_loopback)
         self.app_domain_include_path = bool(app_domain_include_path)
         self.adopted_tunnel_id = adopted_tunnel_id
+        self.fetch_token = bool(fetch_token)
+        self._disconnect_poll_timeout = float(disconnect_poll_timeout)
+        self._disconnect_poll_interval = float(disconnect_poll_interval)
         self._on_forget_connector = on_forget_connector
 
         self.tunnel_id: str | None = adopted_tunnel_id
@@ -905,31 +1064,43 @@ class CloudflareControlPlane:
             raise ValueError("binding must be a 64-character lowercase hex string")
         self._binding = binding
 
+    @asynccontextmanager
+    async def _tunnel_config_lock(self, tunnel_id: str) -> AsyncIterator[None]:
+        if self.adopted_tunnel_id is None:
+            yield
+            return
+        async with _get_loop_tunnel_lock(tunnel_id):
+            with timed_acquire_mutex(
+                f"exposure-tunnel-{tunnel_id}",
+                timeout=10,
+                raise_error_on_timeout=True,
+                base_dir=_actions_home(create=True),
+            ):
+                yield
+
     async def _resolve_tunnel_id_for_ingress(self) -> str | None:
         if self.tunnel_id is not None:
             return self.tunnel_id
         if self.adopted_tunnel_id is not None:
             self.tunnel_id = self.adopted_tunnel_id
             return self.tunnel_id
-        tunnels = await self.client._request(
-            "GET",
+        tunnels = await self.client._request_paginated(
             f"/accounts/{self.account_id}/cfd_tunnel",
             params={"is_deleted": "false"},
         )
         prefix = f"actions-mcp-{self.profile}-"
         candidates = []
-        if isinstance(tunnels, list):
-            for t in tunnels:
-                if not isinstance(t, dict) or t.get("deleted_at"):
-                    continue
-                name = str(t.get("name") or "")
-                raw_meta = t.get("metadata")
-                meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-                if name.startswith(prefix):
-                    if self._binding and meta.get("actions_runtime_binding"):
-                        if meta["actions_runtime_binding"] != self._binding:
-                            continue
-                    candidates.append(t)
+        for t in tunnels:
+            if t.get("deleted_at"):
+                continue
+            name = str(t.get("name") or "")
+            raw_meta = t.get("metadata")
+            meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+            if name.startswith(prefix):
+                if self._binding and meta.get("actions_runtime_binding"):
+                    if meta["actions_runtime_binding"] != self._binding:
+                        continue
+                candidates.append(t)
         if len(candidates) == 1 and candidates[0].get("id"):
             self.tunnel_id = str(candidates[0]["id"])
             return self.tunnel_id
@@ -1053,19 +1224,16 @@ class CloudflareControlPlane:
 
     async def _find_policy(self, intent: str) -> tuple[Resource, ...]:
         expected_name = self._resource_name(intent)
-        results = await self.client._request(
-            "GET", f"/accounts/{self.account_id}/access/policies"
+        results = await self.client._request_paginated(
+            f"/accounts/{self.account_id}/access/policies"
         )
         hits: list[Resource] = []
-        if isinstance(results, list):
-            for obj in results:
-                if not isinstance(obj, dict):
-                    continue
-                if obj.get("name") != expected_name:
-                    continue
-                resource = self._policy_to_resource(obj, expected_intent=intent)
-                if resource is not None:
-                    hits.append(resource)
+        for obj in results:
+            if obj.get("name") != expected_name:
+                continue
+            resource = self._policy_to_resource(obj, expected_intent=intent)
+            if resource is not None:
+                hits.append(resource)
         if len(hits) == 1:
             self.policy_id = hits[0].remote_id
             self._verified_intents[("policy", hits[0].remote_id)] = hits[0].intent
@@ -1101,19 +1269,16 @@ class CloudflareControlPlane:
 
     async def _find_application(self, intent: str) -> tuple[Resource, ...]:
         expected_name = self._resource_name(intent)
-        results = await self.client._request(
-            "GET", f"/accounts/{self.account_id}/access/apps"
+        results = await self.client._request_paginated(
+            f"/accounts/{self.account_id}/access/apps"
         )
         hits: list[Resource] = []
-        if isinstance(results, list):
-            for obj in results:
-                if not isinstance(obj, dict):
-                    continue
-                if obj.get("name") != expected_name:
-                    continue
-                resource = self._app_to_resource(obj, expected_intent=intent)
-                if resource is not None:
-                    hits.append(resource)
+        for obj in results:
+            if obj.get("name") != expected_name:
+                continue
+            resource = self._app_to_resource(obj, expected_intent=intent)
+            if resource is not None:
+                hits.append(resource)
         if len(hits) == 1:
             self.application_id = hits[0].remote_id
             self._verified_intents[("application", hits[0].remote_id)] = hits[0].intent
@@ -1138,21 +1303,43 @@ class CloudflareControlPlane:
             if isinstance(oauth_cfg, dict)
             else None
         )
+        raw_localhost = (
+            dcr_cfg.get("allow_any_on_localhost", False)
+            if isinstance(dcr_cfg, dict)
+            else None
+        )
+        raw_loopback = (
+            dcr_cfg.get("allow_any_on_loopback", False)
+            if isinstance(dcr_cfg, dict)
+            else None
+        )
+        raw_allowed_uris = (
+            dcr_cfg.get("allowed_uris") if isinstance(dcr_cfg, dict) else None
+        )
+        uris_ok = (raw_allowed_uris is None and not self.allowed_redirect_uris) or (
+            isinstance(raw_allowed_uris, list)
+            and raw_allowed_uris == list(self.allowed_redirect_uris)
+        )
         oauth_ok = (
             isinstance(oauth_cfg, dict)
             and oauth_cfg.get("enabled") is True
             and isinstance(dcr_cfg, dict)
             and dcr_cfg.get("enabled") is True
-            and dcr_cfg.get("allow_any_on_localhost") is False
-            and dcr_cfg.get("allow_any_on_loopback") is self.allow_any_on_loopback
-            and list(dcr_cfg.get("allowed_uris") or [])
-            == list(self.allowed_redirect_uris)
+            and isinstance(raw_localhost, bool)
+            and raw_localhost is False
+            and isinstance(raw_loopback, bool)
+            and raw_loopback is self.allow_any_on_loopback
+            and uris_ok
         )
+        policies_ok = True
+        if self.policy_id is not None and "policies" in obj:
+            policies_ok = self.policy_id in _extract_policy_ids(obj.get("policies"))
         drifted = (
             (bool(expected_name) and name != expected_name)
             or obj.get("type") != "self_hosted"
             or obj.get("domain") != self.expected_app_domain
             or not oauth_ok
+            or not policies_ok
         )
         binding = "drifted-application" if drifted else self._effective_binding()
         return Resource(
@@ -1403,7 +1590,7 @@ class CloudflareControlPlane:
                 self.account_id,
                 self.adopted_tunnel_id,
                 hostname=self.hostname,
-                fetch_token=True,
+                fetch_token=self.fetch_token,
             )
             if inspection.hostname_conflict:
                 rule = inspection.conflicting_rule or {}
@@ -1422,7 +1609,9 @@ class CloudflareControlPlane:
                         remediation="Choose a dedicated unused hostname for MCP exposure.",
                     )
             self.tunnel_id = inspection.tunnel_id
-            self.connector_token = inspection.connector_token
+            self.connector_token = (
+                inspection.connector_token if self.fetch_token else None
+            )
             self._verified_intents[("tunnel", inspection.tunnel_id)] = intent
             return Resource(
                 role="tunnel",
@@ -1509,7 +1698,7 @@ class CloudflareControlPlane:
             "type": "self_hosted",
             "name": self._resource_name(intent),
             "domain": self.expected_app_domain,
-            "policies": [{"id": self.policy_id}],
+            "policies": [{"id": self.policy_id, "precedence": 1}],
             "oauth_configuration": {
                 "enabled": True,
                 "dynamic_client_registration": {
@@ -1550,65 +1739,103 @@ class CloudflareControlPlane:
         if not tunnel_id:
             raise RuntimeError("Tunnel must exist before configuring ingress")
 
-        # Read-before-write compare
-        cfg_res = await self.client._request(
-            "GET",
-            f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
-        )
-        current_config: dict[str, Any] = {}
-        if isinstance(cfg_res, dict) and isinstance(cfg_res.get("config"), dict):
-            current_config = dict(cfg_res["config"])
-        raw_existing_ingress = current_config.get("ingress")
-        existing_ingress = [
-            dict(rule)
-            for rule in (
-                raw_existing_ingress if isinstance(raw_existing_ingress, list) else []
+        async with self._tunnel_config_lock(tunnel_id):
+            # Read-before-write compare
+            cfg_res = await self.client._request(
+                "GET",
+                f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
             )
-            if isinstance(rule, dict)
-        ]
+            current_config: dict[str, Any] = {}
+            if isinstance(cfg_res, dict) and isinstance(cfg_res.get("config"), dict):
+                current_config = dict(cfg_res["config"])
+            raw_existing_ingress = current_config.get("ingress")
+            existing_ingress = [
+                dict(rule)
+                for rule in (
+                    raw_existing_ingress
+                    if isinstance(raw_existing_ingress, list)
+                    else []
+                )
+                if isinstance(rule, dict)
+            ]
 
-        expected_rule = self._expected_ingress_rule()
-        already_present = False
-        for rule in existing_ingress:
-            rhost = rule.get("hostname")
-            if (
-                isinstance(rhost, str)
-                and rhost.strip().rstrip(".").lower() == self.hostname
-            ):
+            expected_rule = self._expected_ingress_rule()
+            already_present = False
+            for rule in existing_ingress:
+                rhost = rule.get("hostname")
                 if (
-                    rule.get("path") == expected_rule["path"]
-                    and rule.get("service") == expected_rule["service"]
+                    isinstance(rhost, str)
+                    and rhost.strip().rstrip(".").lower() == self.hostname
                 ):
-                    already_present = True
-                else:
-                    raise CloudflareApiError(
-                        code="ingress_hostname_conflict",
-                        message=(
-                            f"Refusing to overwrite existing ingress rule for "
-                            f"'{self.hostname}' on tunnel {tunnel_id}"
-                        ),
-                        status_code=409,
-                        retryable=False,
-                        remediation="Choose an unused hostname so existing tunnel routes remain untouched.",
+                    if (
+                        rule.get("path") == expected_rule["path"]
+                        and rule.get("service") == expected_rule["service"]
+                    ):
+                        already_present = True
+                    else:
+                        raise CloudflareApiError(
+                            code="ingress_hostname_conflict",
+                            message=(
+                                f"Refusing to overwrite existing ingress rule for "
+                                f"'{self.hostname}' on tunnel {tunnel_id}"
+                            ),
+                            status_code=409,
+                            retryable=False,
+                            remediation="Choose an unused hostname so existing tunnel routes remain untouched.",
+                        )
+
+            pre_existing_unrelated = [
+                rule
+                for rule in existing_ingress
+                if not (
+                    isinstance(rule.get("hostname"), str)
+                    and rule["hostname"].strip().rstrip(".").lower() == self.hostname
+                )
+            ]
+
+            if self.adopted_tunnel_id is None:
+                new_ingress = [expected_rule, {"service": "http_status:404"}]
+            else:
+                non_catchall = [r for r in existing_ingress if not _is_catchall_rule(r)]
+                catchall = [r for r in existing_ingress if _is_catchall_rule(r)]
+                if not catchall:
+                    catchall = [{"service": "http_status:404"}]
+                if not already_present:
+                    non_catchall.append(expected_rule)
+                new_ingress = non_catchall + catchall
+
+            updated_config = {**current_config, "ingress": new_ingress}
+            await self.client._request(
+                "PUT",
+                f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
+                json_body={"config": updated_config},
+            )
+            if self.adopted_tunnel_id is not None:
+                readback_res = await self.client._request(
+                    "GET",
+                    f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
+                )
+                raw_readback_cfg = (
+                    readback_res.get("config")
+                    if isinstance(readback_res, dict)
+                    else None
+                )
+                readback_cfg: dict[str, Any] = (
+                    raw_readback_cfg if isinstance(raw_readback_cfg, dict) else {}
+                )
+                raw_readback_ingress = readback_cfg.get("ingress")
+                readback_ingress = [
+                    dict(rule)
+                    for rule in (
+                        raw_readback_ingress
+                        if isinstance(raw_readback_ingress, list)
+                        else []
                     )
-
-        if self.adopted_tunnel_id is None:
-            new_ingress = [expected_rule, {"service": "http_status:404"}]
-        else:
-            non_catchall = [r for r in existing_ingress if not _is_catchall_rule(r)]
-            catchall = [r for r in existing_ingress if _is_catchall_rule(r)]
-            if not catchall:
-                catchall = [{"service": "http_status:404"}]
-            if not already_present:
-                non_catchall.append(expected_rule)
-            new_ingress = non_catchall + catchall
-
-        updated_config = {**current_config, "ingress": new_ingress}
-        await self.client._request(
-            "PUT",
-            f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
-            json_body={"config": updated_config},
-        )
+                    if isinstance(rule, dict)
+                ]
+                _verify_unrelated_rules_preserved(
+                    pre_existing_unrelated, readback_ingress
+                )
         remote_id = self._ingress_remote_id(tunnel_id, intent)
         self._verified_intents[("ingress", remote_id)] = intent
         return Resource(
@@ -1741,6 +1968,12 @@ class CloudflareControlPlane:
                     "DELETE",
                     f"/accounts/{self.account_id}/cfd_tunnel/{item.remote_id}/connections",
                 )
+                deadline = time.monotonic() + self._disconnect_poll_timeout
+                while await self.retirement_pending(item, "disconnect"):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(self._disconnect_poll_interval, remaining))
                 return
             if step == "forget-connector":
                 self.connector_token = None
@@ -1777,41 +2010,72 @@ class CloudflareControlPlane:
             tunnel_id = parsed[0] if parsed else self.tunnel_id
             if not tunnel_id:
                 raise RuntimeError("Unable to identify tunnel for ingress removal")
-            cfg_res = await self.client._request(
-                "GET",
-                f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
-            )
-            current_config: dict[str, Any] = {}
-            if isinstance(cfg_res, dict) and isinstance(cfg_res.get("config"), dict):
-                current_config = dict(cfg_res["config"])
-            raw_existing_ingress = current_config.get("ingress")
-            existing_ingress = [
-                dict(rule)
-                for rule in (
-                    raw_existing_ingress
-                    if isinstance(raw_existing_ingress, list)
-                    else []
+            async with self._tunnel_config_lock(tunnel_id):
+                cfg_res = await self.client._request(
+                    "GET",
+                    f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
                 )
-                if isinstance(rule, dict)
-            ]
-            remaining = [
-                rule
-                for rule in existing_ingress
-                if not (
-                    isinstance(rule.get("hostname"), str)
-                    and rule["hostname"].strip().rstrip(".").lower() == self.hostname
-                    and rule.get("path") == "^/mcp$"
-                    and rule.get("service") == self.expected_service
+                current_config: dict[str, Any] = {}
+                if isinstance(cfg_res, dict) and isinstance(
+                    cfg_res.get("config"), dict
+                ):
+                    current_config = dict(cfg_res["config"])
+                raw_existing_ingress = current_config.get("ingress")
+                existing_ingress = [
+                    dict(rule)
+                    for rule in (
+                        raw_existing_ingress
+                        if isinstance(raw_existing_ingress, list)
+                        else []
+                    )
+                    if isinstance(rule, dict)
+                ]
+                pre_existing_unrelated = [
+                    rule
+                    for rule in existing_ingress
+                    if not (
+                        isinstance(rule.get("hostname"), str)
+                        and rule["hostname"].strip().rstrip(".").lower()
+                        == self.hostname
+                        and rule.get("path") == "^/mcp$"
+                        and rule.get("service") == self.expected_service
+                    )
+                ]
+                remaining = list(pre_existing_unrelated)
+                if not any(_is_catchall_rule(r) for r in remaining):
+                    remaining.append({"service": "http_status:404"})
+                updated_config = {**current_config, "ingress": remaining}
+                await self.client._request(
+                    "PUT",
+                    f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
+                    json_body={"config": updated_config},
                 )
-            ]
-            if not any(_is_catchall_rule(r) for r in remaining):
-                remaining.append({"service": "http_status:404"})
-            updated_config = {**current_config, "ingress": remaining}
-            await self.client._request(
-                "PUT",
-                f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
-                json_body={"config": updated_config},
-            )
+                if self.adopted_tunnel_id is not None:
+                    readback_res = await self.client._request(
+                        "GET",
+                        f"/accounts/{self.account_id}/cfd_tunnel/{tunnel_id}/configurations",
+                    )
+                    raw_readback_cfg = (
+                        readback_res.get("config")
+                        if isinstance(readback_res, dict)
+                        else None
+                    )
+                    readback_cfg: dict[str, Any] = (
+                        raw_readback_cfg if isinstance(raw_readback_cfg, dict) else {}
+                    )
+                    raw_readback_ingress = readback_cfg.get("ingress")
+                    readback_ingress = [
+                        dict(rule)
+                        for rule in (
+                            raw_readback_ingress
+                            if isinstance(raw_readback_ingress, list)
+                            else []
+                        )
+                        if isinstance(rule, dict)
+                    ]
+                    _verify_unrelated_rules_preserved(
+                        pre_existing_unrelated, readback_ingress
+                    )
             return
 
         if item.role == "tunnel":
@@ -1831,29 +2095,21 @@ class CloudflareControlPlane:
             return
 
         if item.role == "policy":
-            apps = await self.client._request(
-                "GET", f"/accounts/{self.account_id}/access/apps"
+            apps = await self.client._request_paginated(
+                f"/accounts/{self.account_id}/access/apps"
             )
-            if isinstance(apps, list):
-                for app in apps:
-                    if not isinstance(app, dict):
-                        continue
-                    policies = app.get("policies")
-                    if not isinstance(policies, list):
-                        continue
-                    for pol in policies:
-                        pol_id = pol.get("id") if isinstance(pol, dict) else pol
-                        if pol_id == item.remote_id:
-                            raise CloudflareApiError(
-                                code="policy_in_use",
-                                message=(
-                                    f"Refusing to delete Access policy '{item.remote_id}': "
-                                    f"still referenced by application '{app.get('id')}'"
-                                ),
-                                status_code=409,
-                                retryable=False,
-                                remediation="Remove referencing Access applications before deleting the policy.",
-                            )
+            for app in apps:
+                if item.remote_id in _extract_policy_ids(app.get("policies")):
+                    raise CloudflareApiError(
+                        code="policy_in_use",
+                        message=(
+                            f"Refusing to delete Access policy '{item.remote_id}': "
+                            f"still referenced by application '{app.get('id')}'"
+                        ),
+                        status_code=409,
+                        retryable=False,
+                        remediation="Remove referencing Access applications before deleting the policy.",
+                    )
             await self.client._request(
                 "DELETE",
                 f"/accounts/{self.account_id}/access/policies/{item.remote_id}",
@@ -1957,10 +2213,32 @@ async def probe_public_endpoint(
 
         # 2. Optional RFC 9728 PRM + RFC 8414 AS metadata verification
         if verify_discovery:
-            prm_candidates = (
-                f"https://{normalized}/.well-known/oauth-protected-resource/mcp",
-                f"https://{normalized}/.well-known/oauth-protected-resource",
+            challenge = www_authenticate or ""
+            references = re.findall(
+                r'(?:^Bearer\s+|,\s*)resource_metadata\s*=\s*"([^"]+)"',
+                challenge,
+                flags=re.IGNORECASE,
             )
+            prm_candidates: tuple[str, ...] = ()
+            if (
+                challenge_status != 401
+                or not challenge.lower().startswith("bearer ")
+                or len(references) != 1
+            ):
+                errors.append(
+                    "OAuth requires a 401 Bearer challenge with resource_metadata"
+                )
+            else:
+                try:
+                    advertised = _validate_https_url(references[0], allow_path=True)
+                    if urlsplit(advertised).netloc != normalized:
+                        raise ValueError
+                except ValueError:
+                    errors.append(
+                        "OAuth metadata URL must match the configured HTTPS origin"
+                    )
+                else:
+                    prm_candidates = (advertised,)
             prm_doc: dict[str, Any] | None = None
             for candidate_url in prm_candidates:
                 try:
@@ -1991,6 +2269,10 @@ async def probe_public_endpoint(
                 else:
                     errors.append("PRM missing 'resource' field")
 
+                if prm_resource != canonical_endpoint:
+                    errors.append(
+                        "OAuth resource does not match the configured MCP endpoint"
+                    )
                 auth_servers = prm_doc.get("authorization_servers")
                 if (
                     not isinstance(auth_servers, list)
@@ -2086,6 +2368,10 @@ async def probe_public_endpoint(
                                 and authorization_endpoint is not None
                                 and token_endpoint is not None
                             ):
+                                if as_issuer != as_base:
+                                    errors.append(
+                                        "OAuth issuer does not match the advertised authorization server"
+                                    )
                                 distinct_identities_ok = (
                                     authorization_endpoint != token_endpoint
                                     and as_issuer != canonical_endpoint

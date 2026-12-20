@@ -607,6 +607,7 @@ def test_cmd_setup_cloudflare_env_and_token_file_and_no_input(
 
     saved = store.load_connection("cf-main")
     assert saved is not None
+    assert saved.cloudflared_path == "/usr/local/bin/cloudflared"
     assert saved.credential_source == store.CredentialSource(
         kind="env", env_var="CLOUDFLARE_API_TOKEN"
     )
@@ -691,7 +692,20 @@ def test_cmd_setup_adopt_tunnel_records_borrowed_and_does_not_mutate(
     assert conn is not None
     assert conn.adopted_tunnel_id == adopted_uuid
     assert conn.adopted_tunnel_name == "existing-shared-tunnel"
+    assert conn.external_connector is True
+    assert conn.allowed_redirect_uris == list(store.DEFAULT_OAUTH_CALLBACKS)
     _assert_no_canaries(receipt)
+
+    without_binary = cmd_setup(
+        "cf-adopted-no-binary",
+        provider="cloudflare",
+        hostname_base="mcp.yorko.io",
+        adopt_tunnel=adopted_uuid,
+        api_client_factory=backend.client_factory(),
+        detector=_missing_cloudflared,
+    )
+    assert without_binary["external_connector"] is True
+    assert without_binary["warnings"] == []
 
     # Local-managed tunnel (config_src='local') must be refused.
     local_uuid = str(uuid.uuid4())
@@ -713,6 +727,28 @@ def test_cmd_setup_adopt_tunnel_records_borrowed_and_does_not_mutate(
         )
     assert exc_info.value.error_code == "local_managed_tunnel"
     assert store.load_connection("cf-bad-adopt") is None
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://example.com/cb",
+        "https://*.example.com/cb",
+        " https://example.com/cb",
+        "http://localhost/cb",
+        "https://example.com/cb#fragment",
+    ],
+)
+def test_setup_rejects_invalid_oauth_redirects(actions_home: Path, uri: str):
+    with pytest.raises(ExposureCliError) as exc:
+        cmd_setup(
+            "bad-callback",
+            provider="cloudflare",
+            hostname_base="mcp.yorko.io",
+            allowed_redirect_uris=[uri],
+        )
+    assert exc.value.error_code == "invalid_redirect_uri"
+    assert store.load_connection("bad-callback") is None
 
 
 def test_cmd_setup_static_missing_token_multi_account_and_opt_in_installer(
@@ -1194,6 +1230,27 @@ def test_cmd_enrollment_full_lifecycle_and_live_notifications(actions_home: Path
         payload: dict[str, Any] | None,
     ) -> dict[str, Any]:
         notified.append((method, path))
+        from actions.server._exposure_cli import _build_access_enrollment
+
+        current = store.load_profile("access-enr")
+        assert current is not None and current.access is not None
+        owner_enrollment = _build_access_enrollment(current)
+        if path.endswith("/open"):
+            assert payload is not None
+            owner_enrollment.open_window(
+                seconds=payload["seconds"], lease_expires=lease_end
+            )
+        elif path.endswith("/revoke"):
+            owner_enrollment.revoke()
+            store.save_profile(
+                current.model_copy(
+                    update={
+                        "access": current.access.model_copy(
+                            update={"enrolled_subject": None}
+                        )
+                    }
+                )
+            )
         return {"ok": True}
 
     # status -> unconfigured
@@ -1250,6 +1307,136 @@ def test_cmd_enrollment_full_lifecycle_and_live_notifications(actions_home: Path
     _assert_no_canaries(approved)
     _assert_no_canaries(revoked)
     _assert_no_canaries(reset)
+
+
+def test_live_enrollment_failure_does_not_write_local_state(actions_home: Path):
+    _create_profile("live-failure")
+    me = psutil.Process(os.getpid())
+    store.save_activation(
+        store.ActivationRecord(
+            activation_id="live",
+            profile="live-failure",
+            generation=1,
+            phase="active",
+            pid=me.pid,
+            process_created=me.create_time(),
+            listen_port=8090,
+            control_port=52100,
+            expires_epoch=time.time() + 60,
+        )
+    )
+    before = _snapshot_tree(actions_home)
+
+    def fail(*_args: Any) -> dict[str, Any]:
+        raise ExposureCliError("control_failed", "owner unavailable")
+
+    for action in ("open", "revoke", "reset"):
+        with pytest.raises(ExposureCliError, match="owner unavailable"):
+            cmd_enrollment("live-failure", action, control_requester=fail)
+        assert _snapshot_tree(actions_home) == before
+
+
+def test_separate_secret_refs_are_used_for_recipes_and_teardown(actions_home: Path):
+    bearer = store.write_private_secret("bearer-token", STATIC_CANARY_SECRET)
+    connector = store.write_private_secret("connector-token", CONNECTOR_CANARY_TOKEN)
+    profile = _create_profile("separate", provider="static", auth_mode="static-bearer")
+    store.save_profile(
+        profile.model_copy(
+            update={
+                "bearer_secret_ref": str(bearer),
+                "connector_secret_ref": str(connector),
+            }
+        )
+    )
+    recipe = cmd_connect("separate", client="codex")["recipe"]
+    assert recipe["secret_ref"] == str(bearer)
+    assert "--bearer-token-env-var" in recipe["commands"][1]
+    plan = cmd_teardown("separate", plan_only=True)["plan"]
+    assert set(plan["local_files_to_remove"]) == {str(bearer), str(connector)}
+    cmd_teardown("separate")
+    assert not bearer.exists() and not connector.exists()
+
+
+def test_teardown_retries_failed_secret_removal(
+    actions_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from actions.server import _exposure_cli
+
+    secret = store.write_private_secret("retry-bearer", STATIC_CANARY_SECRET)
+    _create_profile(
+        "retry-secret",
+        provider="static",
+        auth_mode="static-bearer",
+        secret_ref=str(secret),
+    )
+    delete_secret = _exposure_cli.delete_private_secret
+
+    def fail_delete(path: Path) -> bool:
+        raise PermissionError("secret removal denied")
+
+    monkeypatch.setattr(_exposure_cli, "delete_private_secret", fail_delete)
+    with pytest.raises(ExposureCliError) as exc:
+        cmd_teardown("retry-secret")
+    assert exc.value.retryable
+    assert secret.exists()
+    assert store.load_profile("retry-secret") is not None
+    activation = store.load_activation("retry-secret")
+    assert activation is not None and activation.phase == "cleanup_pending"
+    assert activation.cleanup_receipt is not None
+    assert activation.cleanup_receipt.secrets_removed_at is None
+    assert "local_secret_removal" in activation.cleanup_receipt.pending_steps
+    monkeypatch.setattr(_exposure_cli, "delete_private_secret", delete_secret)
+    assert cmd_teardown("retry-secret")["state"] == "destroyed"
+    assert not secret.exists()
+
+
+def test_missing_profile_with_partial_journal_fails_closed(actions_home: Path):
+    actions_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    journal = actions_home / "exposure-orphan.json"
+    journal.write_text(
+        json.dumps({"schema_version": 1, "phase": "preparing", "resources": {}})
+    )
+    if os.name != "nt":
+        journal.chmod(0o600)
+    before = _snapshot_tree(actions_home)
+    for operation in (cmd_reconcile, cmd_teardown):
+        with pytest.raises(ExposureCliError) as exc:
+            operation("orphan")
+        assert exc.value.error_code == "profile_record_missing"
+        assert _snapshot_tree(actions_home) == before
+
+    journal.write_text("invalid json")
+    before = _snapshot_tree(actions_home)
+    for operation in (cmd_reconcile, cmd_teardown):
+        with pytest.raises(ExposureCliError) as exc:
+            operation("orphan")
+        assert exc.value.error_code == "journal_unreadable"
+        assert _snapshot_tree(actions_home) == before
+
+
+def test_reconcile_destroys_pending_provisioning_with_inactive_journal(
+    actions_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    backend = FakeCloudflareBackend()
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", CF_CANARY_TOKEN)
+    cmd_setup(
+        "cf-pending",
+        provider="cloudflare",
+        hostname_base="yorko.io",
+        approved_email=APPROVED_EMAIL,
+        api_client_factory=backend.client_factory(),
+        detector=_supported_cloudflared,
+    )
+    conn = store.load_connection("cf-pending")
+    assert conn is not None
+    record = _create_profile("pending", connection="cf-pending")
+    record = record.model_copy(update={"provisioning_pending": True})
+    store.save_profile(record)
+    _provision_real_cf_session(backend, record, conn)
+    plan = cmd_reconcile("pending", plan_only=True)
+    assert plan["cleanup_pending"] is True
+    result = cmd_reconcile("pending", api_client_factory=backend.client_factory())
+    assert result["phase"] == "destroyed"
 
 
 # ---------------------------------------------------------------------------

@@ -247,6 +247,13 @@ def _add_start_server_command(command_parser, defaults):
         help="Explicit authentication mode override for --create-profile.",
     )
     start_parser.add_argument(
+        "--expose-oauth-config",
+        type=Path,
+        metavar="PATH",
+        default=None,
+        help="Public OAuth resource-server JSON configuration for --create-profile.",
+    )
+    start_parser.add_argument(
         "--no-input",
         dest="expose_no_input",
         action="store_true",
@@ -426,7 +433,11 @@ def _add_start_server_command(command_parser, defaults):
 
 
 def _add_expose_command(command_parser):
-    from actions.server._cli_helpers import add_data_args, add_json_output_args
+    from actions.server._cli_helpers import (
+        add_data_args,
+        add_json_output_args,
+        add_verbose_args,
+    )
     from actions.server._settings import Settings
 
     defaults = Settings.defaults()
@@ -495,7 +506,50 @@ def _add_expose_command(command_parser):
         help=(
             "Safely adopt an existing remotely-managed Cloudflare named tunnel "
             "(marked borrowed; unrelated ingress rules are preserved and the tunnel "
-            "is never deleted on teardown)."
+            "is never deleted on teardown). Defaults to --external-connector unless "
+            "--spawn-connector is passed."
+        ),
+    )
+    connector_group = setup_parser.add_mutually_exclusive_group()
+    connector_group.add_argument(
+        "--external-connector",
+        dest="external_connector",
+        action="store_true",
+        default=None,
+        help=(
+            "Expect an external cloudflared connector process to serve the tunnel "
+            "(default when --adopt-tunnel is used)."
+        ),
+    )
+    connector_group.add_argument(
+        "--spawn-connector",
+        dest="spawn_connector",
+        action="store_true",
+        default=False,
+        help=(
+            "Explicitly opt in to fetching the connector token and spawning a "
+            "managed cloudflared process when using --adopt-tunnel."
+        ),
+    )
+    setup_parser.add_argument(
+        "--allowed-redirect-uri",
+        dest="allowed_redirect_uris",
+        action="append",
+        default=None,
+        metavar="URI",
+        help=(
+            "Explicit OAuth DCR redirect URI allowlist entry for Cloudflare Access "
+            "(repeatable; defaults to ChatGPT, Codex 127.0.0.1:8787, and Executor callbacks)."
+        ),
+    )
+    setup_parser.add_argument(
+        "--allow-loopback-callback",
+        dest="allow_any_on_loopback",
+        action="store_true",
+        default=False,
+        help=(
+            "Opt in to Cloudflare Access DCR allow_any_on_loopback (default: False; "
+            "explicit callback URIs are preferred)."
         ),
     )
     setup_parser.add_argument(
@@ -604,6 +658,7 @@ def _add_expose_command(command_parser):
         help="Never prompt for confirmation.",
     )
     add_data_args(update_parser, defaults)
+    add_verbose_args(update_parser, defaults)
     add_json_output_args(update_parser)
 
     enrollment_parser = expose_subparsers.add_parser(
@@ -1459,14 +1514,17 @@ def _load_catalog_pins_from_datadir(
     expose_args: typing.Any,
 ) -> list[typing.Any]:
     """Load current MCP capability pins for a package from the Runtime DB."""
+    import json
+
     from ._api_action_routes import (
         _make_name_user_friendly,
         get_action_description_from_docs,
     )
     from ._exposure_store import CapabilityPin
-    from ._models import Action, ActionPackage, load_db
+    from ._models import Action, ActionPackage, McpCatalogName, load_db
     from ._settings import Settings
     from .mcp._exposure import catalog_capability_pins
+    from .mcp.catalog import BUILTIN_TOOL_NAMES
     from .mcp.setup_mcp_server_from_actions import McpServerSetupHelper
 
     package_name = profile_record.package_name
@@ -1479,21 +1537,46 @@ def _load_catalog_pins_from_datadir(
         )
     target: typing.Union[Path, str] = settings.database_url or db_path
     with load_db(target) as db:
-        packages = {
-            pkg.id: pkg for pkg in db.all(ActionPackage) if pkg.name == package_name
-        }
-        if not packages:
+        all_packages = {pkg.id: pkg for pkg in db.all(ActionPackage)}
+        if not any(pkg.name == package_name for pkg in all_packages.values()):
             raise RuntimeError(
                 f"Action package {package_name!r} was not found in the Runtime database."
             )
-        actions = [
-            action
-            for action in db.all(Action)
-            if action.action_package_id in packages and action.enabled
-        ]
+        actions_to_register: list[tuple[ActionPackage, Action]] = []
+        for action in db.all(Action):
+            if not action.enabled:
+                continue
+            pkg = all_packages.get(action.action_package_id)
+            if pkg is None:
+                continue
+            actions_to_register.append((pkg, action))
+
+        try:
+            reserved_names = {binding.id: binding for binding in db.all(McpCatalogName)}
+        except Exception:
+            reserved_names = {}
+        legacy_tool_owners = {
+            binding.name: (binding.package_name, binding.action_name)
+            for binding in reserved_names.values()
+            if binding.namespace == "tool" and binding.name in BUILTIN_TOOL_NAMES
+        }
+
         helper = McpServerSetupHelper()
-        for action in actions:
-            pkg = packages[action.action_package_id]
+        helper._catalog.discovery_tool_names = BUILTIN_TOOL_NAMES.difference(
+            legacy_tool_owners
+        )
+        tool_names = helper.resolve_tool_names(
+            actions_to_register, bare_name_owners=legacy_tool_owners
+        )
+        for pkg, action in actions_to_register:
+            doc_desc = (
+                get_action_description_from_docs(action.docs) if action.docs else ""
+            )
+            display_name = _make_name_user_friendly(action.name)
+            if action.options:
+                options_as_dict = json.loads(action.options)
+                if options_as_dict and options_as_dict.get("display_name"):
+                    display_name = options_as_dict["display_name"]
 
             async def _noop(**kwargs: typing.Any) -> str:
                 return ""
@@ -1502,8 +1585,9 @@ def _load_catalog_pins_from_datadir(
                 _noop,
                 pkg,
                 action,
-                _make_name_user_friendly(action.name),
-                get_action_description_from_docs(action.docs),
+                display_name,
+                doc_desc,
+                tool_name=tool_names.get(action.id),
             )
         raw_pins = catalog_capability_pins(helper, package_name, selected_names)
         return [
@@ -1577,6 +1661,10 @@ def _handle_expose_command(expose_args: typing.Any) -> int:
                 token_file=expose_args.token_file,
                 token_env=expose_args.token_env,
                 adopt_tunnel=expose_args.adopt_tunnel,
+                external_connector=expose_args.external_connector,
+                spawn_connector=expose_args.spawn_connector,
+                allowed_redirect_uris=expose_args.allowed_redirect_uris,
+                allow_any_on_loopback=expose_args.allow_any_on_loopback,
                 cloudflared_path=expose_args.cloudflared_path,
                 install_cloudflared_opt_in=expose_args.install_cloudflared,
                 cloudflared_url=expose_args.cloudflared_url,
@@ -1836,6 +1924,17 @@ information from this datadir.
                 ):
                     log.critical(
                         "Unable to start Action Server: --expose-profile requires --expose."
+                    )
+                    return 1
+
+                if not getattr(start_args, "expose_profile", None) and (
+                    getattr(start_args, "expose_create_profile", False)
+                    or getattr(start_args, "expose_oauth_config", None)
+                    or getattr(start_args, "expose_capabilities", None)
+                    or getattr(start_args, "expose_auth_mode", None)
+                ):
+                    log.critical(
+                        "Native profile options require --expose --expose-profile PROFILE."
                     )
                     return 1
 
