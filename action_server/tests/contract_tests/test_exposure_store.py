@@ -568,3 +568,9 @@ def test_transport_credential_filter_redacts_cf_access_jwt_assertion():
         assert f"{header_name}: <redacted>" in rendered
         assert "secret-payload" not in rendered
         assert "Host: mcp.example.test" in rendered
+
+
+def test_executor_cloud_callback_is_exact():
+    from actions.server._exposure_store import DEFAULT_OAUTH_CALLBACKS
+
+    assert "https://executor.sh/api/oauth/callback" in DEFAULT_OAUTH_CALLBACKS

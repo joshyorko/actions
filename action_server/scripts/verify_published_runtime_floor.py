@@ -21,7 +21,7 @@ from urllib.request import url2pathname
 EXPECTED_CORE = "1.0.2"
 EXPECTED_HELPER = "1.0.3"
 EXPECTED_RUNTIME = "1.0.4"
-RELEASE_RUNTIME = "1.4.0"
+RELEASE_RUNTIME = "1.5.0"
 EXPECTED_PUBLIC_PACKAGES = {
     "actions-core": {
         "version": EXPECTED_CORE,
@@ -54,6 +54,19 @@ EXPECTED_PUBLIC_PROFILES = {
             "version": "0.6.0",
             "url": "https://files.pythonhosted.org/packages/f2/ae/37f5718be4374e49b6a363e871a5866c024a0904d8010009b5ab7d2af6a7/actions_work_items-0.6.0-py3-none-any.whl",
             "sha256": "43bf0cbb11ae78f9e5acdc357a3702efd23b300d097e6977c1369b52adcd3a0f",
+        },
+    },
+    "1.5.0": {
+        "actions-core": {
+            "version": "1.1.2",
+            "url": "https://files.pythonhosted.org/packages/dc/5e/0cec397afc8d28728bd152f8779a37edd4279f97099d6e37763e3f869547/actions_core-1.1.2-py3-none-any.whl",
+            "sha256": "df358f853683006a78de33119d61225913cddea95ff5bfb426b7baed6e93bffa",
+        },
+        "actions-http-helper": EXPECTED_PUBLIC_PACKAGES["actions-http-helper"],
+        "actions-work-items": {
+            "version": "0.6.1",
+            "url": "https://files.pythonhosted.org/packages/a7/3e/46703eac3ffe855be37e45fd716c4147cb7a0bc5fc9fc9404663ca4a5fa2/actions_work_items-0.6.1-py3-none-any.whl",
+            "sha256": "8cf1bfa0358ec370aad2041077aa7ef9b009925f9d5e99a5866329782ad313a9",
         },
     },
 }

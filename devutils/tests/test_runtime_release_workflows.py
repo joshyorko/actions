@@ -2443,3 +2443,16 @@ def test_formal_arm64_lane_has_unique_bytes_and_real_rcc_consumer_gate():
         step.get("with", {}).get("name") == "runtime-arm64-wheel-acceptance"
         for step in steps
     )
+
+
+def test_runtime_150_public_companion_profile():
+    verifier = load_floor_verifier()
+    profile = verifier.public_profile("1.5.0")
+    assert {name: pkg["version"] for name, pkg in profile.items()} == {
+        "actions-core": "1.1.2",
+        "actions-http-helper": "1.0.3",
+        "actions-work-items": "0.6.1",
+    }
+    assert profile["actions-work-items"]["sha256"] == (
+        "8cf1bfa0358ec370aad2041077aa7ef9b009925f9d5e99a5866329782ad313a9"
+    )

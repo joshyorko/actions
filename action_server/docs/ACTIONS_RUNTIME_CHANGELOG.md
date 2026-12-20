@@ -8,6 +8,13 @@ an Actions Runtime release.
 
 ## Unreleased
 
+## actions-runtime-1.5.0
+
+- Expose selected MCP capabilities through a dedicated loopback listener with saved profiles, bounded leases, local enrollment, stop and teardown commands (#400, #401).
+- Support Cloudflare Access Managed OAuth, external OAuth resource servers and dedicated bearer credentials. Existing local API-key and legacy tunnel workflows remain available.
+- Default to an external connector when adopting a named Cloudflare tunnel. Use the exact callback shown by your OAuth client when configuring redirects.
+- Publish Linux x86-64, Linux ARM64 and Windows x86-64 builds. macOS remains paused.
+
 ## actions-runtime-1.4.0
 
 - This release ships for Linux x86-64, Linux ARM64, and Windows x86-64. macOS binaries and wheels remain paused; previous releases are unchanged.

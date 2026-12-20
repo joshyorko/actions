@@ -51,7 +51,7 @@ _MAX_SECRET_BYTES = 65_536
 DEFAULT_OAUTH_CALLBACKS: tuple[str, ...] = (
     "https://chatgpt.com/connector_platform_oauth_redirect",
     "http://127.0.0.1:8787/callback",
-    "https://platform.executor.sh/platform/connect/callback",
+    "https://executor.sh/api/oauth/callback",
 )
 
 _REDACT_KEY_TOKENS = (

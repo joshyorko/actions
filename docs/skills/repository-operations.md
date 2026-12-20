@@ -2211,9 +2211,10 @@ does not match). The selected section runs through the next H1 or H2, includes
 any H3 subsections, and omits its matched heading. The generic `inv set-version`
 helper updates the legacy `action_server/docs/CHANGELOG.md` using a dated H2;
 it does not prepare the dedicated Runtime changelog. A Runtime release bump
-also updates the strict `EXPECTED_RUNTIME` pin in
+also updates `RELEASE_RUNTIME` and the exact public companion profile in
 `action_server/scripts/verify_published_runtime_floor.py` and the corresponding
-release identity/fixture tests; do not change the public dependency versions,
+release identity tests. Preserve the historical `EXPECTED_RUNTIME` floor.
+Do not change the public dependency versions,
 registry URLs/digests or wrong-version rejection rules to make that bump pass.
 The historical
 `action_server/docs/CHANGELOG.md` and `action-server-v1.2.x` tags remain a
@@ -8912,6 +8913,20 @@ The fixture launches registered scripts with the base interpreter so the
 connector owns the child that writes both pipes. Assert persisted connector
 paths against `Path.resolve()` on the test host. These checks still require
 separate qualification with a real cloudflared binary.
+
+For an expired, unbound enrollment, use the local owner commands to
+revoke it and open a new bounded window before retrying the account check.
+Revocation clears pending identity state. Confirm the profile is bound before
+testing invocation. Match the callback to the client’s displayed redirect URI.
+Executor Cloud uses `https://executor.sh/api/oauth/callback`.
+
+An authenticated MCP response can have `isError: false` and still carry a
+null result and an action error. Compare the live service and candidate
+worker’s effective application data root, including `XDG_DATA_HOME` and
+package overrides. Unit files may differ from the running process. Verify
+the existing database identity and requested record through a read-only
+lookup, keeping Runtime queues and metadata separate. Never initialize a
+replacement database to satisfy this check.
 
 ### Exposure wire preflight
 
