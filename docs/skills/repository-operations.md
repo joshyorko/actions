@@ -8906,12 +8906,27 @@ teardown. Reconciliation alone does not remove the remaining local secret.
 Exercise these paths with `test_exposure_startup_recovery.py` and
 `test_exposure_cli_ops.py::test_teardown_retries_failed_secret_removal`.
 
+When an expiry receipt stays active on Windows, check the lease watcher
+for WinError 5 or 32 at atomic replacement. `_write_state` retries that
+operation for up to six attempts while keeping the old record intact.
+Check listener closure independently of receipt persistence. Exercise
+transient and persistent failures with `test_activation_replace_contention`.
+
 In `test_exposure_managed_connector.py`, use `fake_cloudflared` for
 subprocess contracts. Windows cannot execute a Python shebang directly.
 The fixture launches registered scripts with the base interpreter so the
 connector owns the child that writes both pipes. Assert persisted connector
 paths against `Path.resolve()` on the test host. These checks still require
 separate qualification with a real cloudflared binary.
+
+For an intermittent 403 after Access enrollment, correlate the activation
+generation and request timing with enrollment mutex refusals. Log adjacency
+alone cannot establish a specific request ID. Bound reads verify the signed
+identity against an atomic file snapshot without acquiring the enrollment
+writer mutex. First binding and pending identity updates still re-read under
+the mutex. Run `test_exposure_enrollment.py` to exercise overlapping
+`tools/list` calls, competing first subjects and revocation between a bound
+snapshot and dispatch. Never relax subject checks or reuse a cached approval.
 
 ### Exposure wire preflight
 

@@ -161,3 +161,93 @@ def test_expiry_between_authentication_and_dispatch_does_not_issue_callback(key,
         )
         assert not calls
         assert response.status_code == 403
+
+
+@pytest.mark.parametrize("alternate", [False, True])
+def test_overlapping_bound_reads_do_not_exclude_each_other(
+    key, home, monkeypatch, alternate
+):
+    auth = enrollment(key, [1000.0])
+    auth.record_pending = True
+    auth.open_window(seconds=30, lease_expires=1100.0)
+    assertion = human(key, common_name="alternate") if alternate else human(key)
+    if alternate:
+        with pytest.raises(PermissionError):
+            auth.authenticate(headers(assertion))
+        auth.approve_pending("first")
+    else:
+        auth.authenticate(headers(assertion))
+
+    helper, _ = catalog([])
+    before = auth._path.read_bytes()
+    inside, release = threading.Event(), threading.Event()
+    original = auth._read
+
+    def pause_first_reader():
+        state = original()
+        if not inside.is_set():
+            inside.set()
+            assert release.wait(10)
+        return state
+
+    monkeypatch.setattr(auth, "_read", pause_first_reader)
+    with client_for(profile(helper, auth=auth)) as client:
+
+        def read(proof):
+            return rpc(
+                client, "tools/list", headers={"Cf-Access-Jwt-Assertion": proof}
+            ).status_code
+
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(read, assertion)
+            try:
+                assert inside.wait(10)
+                assert read(assertion) == 200
+                assert read(human(key, "other")) == 403
+                if not alternate:
+                    assert read(human(key, common_name="unapproved")) == 403
+            finally:
+                release.set()
+            assert first.result(timeout=10) == 200
+        assert auth._path.read_bytes() == before
+        auth.revoke()
+        assert read(assertion) == 403
+
+
+def test_bound_read_rechecks_revocation_before_dispatch(key, home, monkeypatch):
+    auth = enrollment(key, [1000.0])
+    auth.open_window(seconds=30, lease_expires=1100.0)
+    proof = human(key)
+    auth.authenticate(headers(proof))
+    calls = []
+    helper, _ = catalog(calls)
+    original = auth._read
+    entered, release = threading.Event(), threading.Event()
+
+    def stale_snapshot():
+        state = original()
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return state
+
+    monkeypatch.setattr(auth, "_read", stale_snapshot)
+    with client_for(profile(helper, auth=auth)) as client, ThreadPoolExecutor(
+        1
+    ) as pool:
+        request = pool.submit(
+            rpc,
+            client,
+            "tools/call",
+            name="hello",
+            arguments={},
+            headers={"Cf-Access-Jwt-Assertion": proof},
+        )
+        try:
+            assert entered.wait(10)
+            enrollment(key, [1000.0]).revoke()
+        finally:
+            release.set()
+        assert request.result(timeout=10).status_code == 403
+    assert not calls
+    assert auth.status()["phase"] == "revoked"
