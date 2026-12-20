@@ -8,7 +8,7 @@
   },
   "capabilities": {
     "schema_version": "actions.managed-work-items/v1",
-    "runtime_version": "1.4.0",
+    "runtime_version": "1.5.0",
     "sdk_version": "0.6.1",
     "workspace_id": "54395f8f-e506-4cc6-98b1-b8be552ac3bc",
     "operations": [
@@ -30,7 +30,7 @@
   "queues": {
     "schema_version": "actions.managed-work-items/v1",
     "operation": "queues.list",
-    "runtime_version": "1.4.0",
+    "runtime_version": "1.5.0",
     "result": {
       "queues": [
         {
@@ -63,7 +63,7 @@
   "items": {
     "schema_version": "actions.managed-work-items/v1",
     "operation": "items.list",
-    "runtime_version": "1.4.0",
+    "runtime_version": "1.5.0",
     "result": {
       "items": [
         {
@@ -183,7 +183,7 @@
   "item": {
     "schema_version": "actions.managed-work-items/v1",
     "operation": "items.get",
-    "runtime_version": "1.4.0",
+    "runtime_version": "1.5.0",
     "result": {
       "item": {
         "queue": {
