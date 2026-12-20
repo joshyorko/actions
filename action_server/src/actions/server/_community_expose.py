@@ -242,7 +242,7 @@ class BoreProvider(BaseTunnelProvider):
 
     Uses the bore binary to create TCP tunnels.
     Simple and lightweight (~500KB Rust binary).
-    Will auto-download if not available.
+    Requires an installed bore binary (discovery never auto-downloads).
 
     Note: bore.pub doesn't provide HTTPS, just HTTP over the tunnel port.
 
@@ -656,7 +656,6 @@ class TunnelManager:
                 "No HTTPS tunnel providers available for automatic selection. Install one of:\n"
                 "  - SSH (for localhost.run) - usually pre-installed\n"
                 "  - cloudflared for automatic HTTPS selection: https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/installation/\n"
-                "  - bore: https://github.com/ekzhang/bore (plain HTTP; explicit only)\n"
             )
 
         errors: list[tuple[str, str]] = []

@@ -2,6 +2,15 @@ usage: action-server start [-h] [-a ADDRESS] [-p PORT] [--expose]
                            [--server-url SERVER_URL]
                            [--cors-allow-origin ORIGIN]
                            [--expose-provider {auto,localhost.run,bore,cloudflare}]
+                           [--expose-profile PROFILE] [--create-profile]
+                           [--connection CONNECTION]
+                           [--expose-package PACKAGE]
+                           [--expose-capabilities CAPABILITY]
+                           [--expose-hostname HOSTNAME] [--expose-port PORT]
+                           [--ttl DURATION] [--persistent]
+                           [--cleanup {retain,destroy}]
+                           [--expose-auth-mode {cloudflare-access,static-bearer,oauth-resource-server}]
+                           [--expose-oauth-config PATH] [--no-input]
                            [--api-key API_KEY] [--actions-sync ACTIONS_SYNC]
                            [--dir PATH] [--skip-lint]
                            [--min-processes MIN_PROCESSES]
@@ -33,10 +42,50 @@ options:
                         explicit http(s) scheme/host/port values without
                         credentials, paths, queries, or fragments.
   --expose-provider {auto,localhost.run,bore,cloudflare}
-                        Tunnel provider for --expose. Options: auto (try HTTPS
-                        providers in order), localhost.run (SSH-based HTTPS),
-                        bore (plain HTTP, disabled), cloudflare (cloudflared
-                        HTTPS). (default: auto)
+                        Tunnel provider for legacy --expose. Options: auto
+                        (try HTTPS providers in order), localhost.run (SSH-
+                        based HTTPS), bore (plain HTTP, disabled), cloudflare
+                        (cloudflared HTTPS). (default: auto)
+  --expose-profile PROFILE
+                        Activate a saved native secure MCP exposure profile on
+                        a dedicated isolated loopback listener (requires
+                        --expose).
+  --create-profile      Authorize creating a new exposure profile (and
+                        dedicated provider resources) when --expose-profile
+                        does not exist yet.
+  --connection CONNECTION
+                        Saved provider connection name to use with --create-
+                        profile.
+  --expose-package PACKAGE
+                        Explicit Action Package name to bind when creating an
+                        exposure profile.
+  --expose-capabilities CAPABILITY
+                        Explicit capability name(s) (repeatable or comma-
+                        separated) to publish when creating an exposure
+                        profile.
+  --expose-hostname HOSTNAME
+                        Explicit public HTTPS hostname override for --create-
+                        profile.
+  --expose-port PORT    Explicit loopback listener port to persist for
+                        --create-profile.
+  --ttl DURATION        Temporary exposure lease duration (e.g. '30m', '2h',
+                        '3600s'; default: 2h). Cannot be combined with
+                        --persistent.
+  --persistent          Keep the exposure profile active for the lifetime of
+                        this foreground Runtime without an automatic lease
+                        TTL. Cannot be combined with --ttl.
+  --cleanup {retain,destroy}
+                        Profile cleanup policy on stop/expiry: 'retain' keeps
+                        reusable resources (default); 'destroy' marks the
+                        profile disposable.
+  --expose-auth-mode {cloudflare-access,static-bearer,oauth-resource-server}
+                        Explicit authentication mode override for --create-
+                        profile.
+  --expose-oauth-config PATH
+                        Public OAuth resource-server JSON configuration for
+                        --create-profile.
+  --no-input            Disable interactive prompts and browser launches
+                        during exposure setup.
   --api-key API_KEY     Adds authentication. Pass it as `{"Authorization":
                         "Bearer <API_KEY>"}` header. Pass `--api-key None` to
                         disable authentication.

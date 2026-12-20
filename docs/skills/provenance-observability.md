@@ -557,10 +557,32 @@ bounded deadline shorter than the fixture's natural completion.
 Keep legacy connector startup, public challenge verification and authenticated
 MCP observation distinct. Record a nonsecret activation identifier, policy
 revision, absolute expiry, last verification time and pending cleanup steps
-when available. Separate local denial, stream closure, connector retirement
-and provider grant revocation. Redact bearer values, assertion headers,
-cookies, token files and management credentials from logs and receipts.
-Never infer an authenticated client or provider revocation from a process ID.
+when available. Native exposure persists schema-versioned (`schema_version=1`)
+receipts under private `$ACTIONS_HOME/exposure/`: `ConnectionRecord`,
+`ProfileRecord`, `ActivationRecord`, `ReadinessRecord`, and `CleanupReceipt`
+(`_exposure_store.py`). `CleanupReceipt` records teardown phases as distinct
+timestamps — `local_denied_at`, `streams_closed_at`, `assertion_expires_at`,
+`connector_retired_at`, `app_tokens_revoked_at`, and `secrets_removed_at` —
+alongside `pending_steps` and `remediation`, keeping local denial, stream
+closure, assertion expiry, connector retirement, provider grant revocation,
+and secret removal independently auditable.
+
+Redact bearer values, assertion headers, cookies, token files and management
+credentials from logs and receipts. `redact_secret_values()`
+(`_exposure_store.py`) recursively redacts values under normalized keys
+containing secret substrings (`token`, `secret`, `password`, `passwd`,
+`api_key`, `apikey`, `authorization`, `assertion`, `private_key`, `bearer`,
+`cookie`) unless the key ends with a safe metadata suffix (`_at`, `_endpoint`,
+`_url`, `_ref`, `_source`, `_mode`, `_count`, `_revoked`, `_removed`); keep
+nonsecret receipt field names free of those secret substrings unless they use
+a safe metadata suffix. `TransportCredentialFilter`
+(`_robo_utils/log_formatter.py`) redacts `cf-access-jwt-assertion` headers in
+addition to `authorization`, `proxy-authorization`, `cookie`, and `set-cookie`.
+
+Never infer an authenticated client, active ownership, or provider revocation
+from a bare process ID: activation and connector liveness checks verify both
+PID and `process_created` (`psutil.Process(pid).create_time()`) before treating
+a persisted record as live or owned.
 
 The scoped exposure canary regression uses a synthetic ASGI request and a real
 local Action worker. It checks the captured worker IPC, Action request metadata

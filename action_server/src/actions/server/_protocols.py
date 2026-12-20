@@ -1,5 +1,6 @@
 import typing
 from enum import Enum
+from pathlib import Path
 from typing import (
     Any,
     Generic,
@@ -233,6 +234,20 @@ class ArgumentsNamespaceStart(ArgumentsNamespaceBaseImportOrStart):
     command: Literal["start"]
     actions_sync: bool
     expose: bool
+    expose_provider: str
+    expose_profile: Optional[str]
+    expose_create_profile: bool
+    expose_connection: Optional[str]
+    expose_package: Optional[str]
+    expose_capabilities: Optional[list[str]]
+    expose_hostname: Optional[str]
+    expose_port: Optional[int]
+    expose_ttl: Optional[str]
+    expose_persistent: bool
+    expose_cleanup: str
+    expose_auth_mode: Optional[str]
+    expose_oauth_config: Optional[Path]
+    expose_no_input: bool
     api_key: str
     parent_pid: int
     port: bool

@@ -2,11 +2,11 @@ import logging
 import os
 import sys
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterator, Optional, Sequence
-from urllib.parse import urlsplit
+from typing import Any, Iterator, Optional, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 from termcolor import colored
 
@@ -176,6 +176,26 @@ def validate_cors_origins(origins: Sequence[str]) -> tuple[str, ...]:
     """Validate configured origins without including their values in errors."""
     OriginPolicy(origins)
     return tuple(origins)
+
+
+def _redact_url_credentials(url: str) -> str:
+    """Strip embedded userinfo and query parameters from URLs such as redis_url."""
+    try:
+        parsed = urlsplit(url)
+        if not parsed.scheme or not parsed.netloc:
+            return url
+        if parsed.username is None and parsed.password is None and not parsed.query:
+            return url
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return "<redacted URL>"
+    if not hostname:
+        return "<redacted URL>"
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    netloc = hostname if port is None else f"{hostname}:{port}"
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
 
 
 def _get_redis_url_from_env() -> Optional[str]:
@@ -409,6 +429,37 @@ class Settings:
     worker_concurrency: int = 4
     worker_poll_timeout: int = 30
 
+    # Native MCP exposure profile settings
+    expose_profile: Optional[str] = None
+    expose_create_profile: bool = False
+    expose_connection: Optional[str] = None
+    expose_package: Optional[str] = None
+    expose_capabilities: Optional[list[str]] = None
+    expose_hostname: Optional[str] = None
+    expose_port: Optional[int] = None
+    expose_ttl: Optional[str] = None
+    expose_persistent: bool = False
+    expose_cleanup: str = "retain"
+    expose_auth_mode: Optional[str] = None
+    expose_oauth_config: Optional[Path] = None
+    expose_no_input: bool = False
+
+    def redacted_dict(self) -> dict[str, Any]:
+        """Return a deep copy of settings with all secrets and embedded URL credentials redacted."""
+        from ._database import redact_database_url
+        from ._exposure_store import redact_secret_values
+
+        redacted = redact_secret_values(asdict(self))
+        if redacted.get("database_url") is not None:
+            redacted["database_url"] = redact_database_url(redacted["database_url"])
+        if isinstance(redacted.get("redis_url"), str):
+            redacted["redis_url"] = _redact_url_credentials(redacted["redis_url"])
+        return redacted
+
+    def __repr__(self) -> str:
+        items = ", ".join(f"{k}={v!r}" for k, v in self.redacted_dict().items())
+        return f"Settings({items})"
+
     @classmethod
     def defaults(cls):
         fields = cls.__dataclass_fields__
@@ -470,6 +521,19 @@ class Settings:
             "ssl_certfile",
             "oauth2_settings",
             "expose_provider",
+            "expose_profile",
+            "expose_create_profile",
+            "expose_connection",
+            "expose_package",
+            "expose_capabilities",
+            "expose_hostname",
+            "expose_port",
+            "expose_ttl",
+            "expose_persistent",
+            "expose_cleanup",
+            "expose_auth_mode",
+            "expose_oauth_config",
+            "expose_no_input",
             "cors_allow_origins",
             # Distributed mode (Redis)
             "redis_url",
@@ -522,7 +586,8 @@ class Settings:
             settings.server_url = f"{protocol}://{settings.address}:{settings.port}"
 
         # Used in either import or start commands.
-        settings.verbose = args.verbose
+        if hasattr(args, "verbose"):
+            settings.verbose = args.verbose
 
         if hasattr(args, "db_file"):
             settings.db_file = args.db_file
@@ -580,7 +645,7 @@ class Settings:
             if settings.redis_url:
                 log.info(
                     colored(
-                        f"Distributed mode enabled (Redis: {settings.redis_url})",
+                        f"Distributed mode enabled (Redis: {_redact_url_credentials(settings.redis_url)})",
                         attrs=["bold"],
                     )
                 )
