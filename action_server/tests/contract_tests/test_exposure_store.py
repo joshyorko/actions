@@ -570,6 +570,12 @@ def test_transport_credential_filter_redacts_cf_access_jwt_assertion():
         assert "Host: mcp.example.test" in rendered
 
 
+def test_executor_cloud_callback_is_exact():
+    from actions.server._exposure_store import DEFAULT_OAUTH_CALLBACKS
+
+    assert "https://executor.sh/api/oauth/callback" in DEFAULT_OAUTH_CALLBACKS
+
+
 @pytest.mark.parametrize(
     "winerror,transient", [(5, True), (32, True), (5, False), (None, False)]
 )

@@ -2282,7 +2282,10 @@ that its epoch and lease deadline are present together. Display recorded
 values without inferring live ownership from the browser clock. Parent,
 child, Run and review references identify records. They grant no permission
 to act on them. Use `test_managed_ui_fixture.py` with both SQL backends
-and the managed session and item component tests.
+and the managed session and item component tests. When bumping Runtime,
+update every `runtime_version` in
+`action_server/frontend/__tests__/fixtures/managed-ui.json`. The handler
+contract compares these values with the running package version.
 
 For the host-bound reader, use the exact per-state counts and server time
 from `queues.list`. Queue and item pages can have independent continuation
