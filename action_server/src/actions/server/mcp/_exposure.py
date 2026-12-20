@@ -308,6 +308,15 @@ class AccessEnrollment:
         identity = self.verifier.verify(headers)
         if identity.email != self.email:
             raise PermissionError("Unapproved identity")
+        # Bound requests are read-only. Mutations below re-read under the mutex.
+        state = self._read()
+        if state and state.get("phase") == "bound":
+            if state.get("subject") != identity.subject or not (
+                identity.human_shape
+                or (self.record_pending and state.get("approved_alternate_shape") is True)
+            ):
+                raise PermissionError("Identity is not enrolled")
+            return "access", identity.issuer, identity.subject, identity.expires
         if not identity.human_shape:
             if not self.record_pending:
                 raise PermissionError("Unapproved identity")

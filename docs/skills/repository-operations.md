@@ -8913,6 +8913,15 @@ connector owns the child that writes both pipes. Assert persisted connector
 paths against `Path.resolve()` on the test host. These checks still require
 separate qualification with a real cloudflared binary.
 
+For an intermittent 403 after Access enrollment, correlate the activation
+generation and request timing with enrollment mutex refusals. Log adjacency
+alone cannot establish a specific request ID. Bound reads verify the signed
+identity against an atomic file snapshot without acquiring the enrollment
+writer mutex. First binding and pending identity updates still re-read under
+the mutex. Run `test_exposure_enrollment.py` to exercise overlapping
+`tools/list` calls, competing first subjects and revocation between a bound
+snapshot and dispatch. Never relax subject checks or reuse a cached approval.
+
 ### Exposure wire preflight
 
 The Cloudflare schema subset in `test_exposure_wire.py` records types and
