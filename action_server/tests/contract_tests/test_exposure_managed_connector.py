@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,7 +29,7 @@ def _write_fake_cloudflared(
     mode: str = "register",
     marker: Path | None = None,
 ) -> Path:
-    script = f"""#!{sys.executable}
+    script = f"""
 import json, os, sys, time
 from pathlib import Path
 
@@ -79,7 +80,6 @@ else:
     time.sleep(30)
 """
     path.write_text(script, encoding="utf-8")
-    path.chmod(0o755)
     return path
 
 
@@ -90,15 +90,38 @@ def _write_token(path: Path, value: str = "synthetic-managed-token-value") -> Pa
     return path
 
 
-def test_detect_cloudflared_enforces_min_version_2025_4_0(tmp_path: Path):
-    old_bin = _write_fake_cloudflared(tmp_path / "cloudflared-old", version="2024.12.2")
+@pytest.fixture
+def fake_cloudflared(monkeypatch):
+    """Launch only registered fixture scripts with Python, including on Windows."""
+    scripts: set[str] = set()
+    popen = subprocess.Popen
+    interpreter = getattr(sys, "_base_executable", None) or sys.executable
+
+    def launch(args, *positional, **kwargs):
+        if isinstance(args, list) and args and args[0] in scripts:
+            args = [interpreter, "-I", *args]
+        return popen(args, *positional, **kwargs)
+
+    def write(path: Path, **options) -> Path:
+        script = _write_fake_cloudflared(path.with_suffix(".py"), **options)
+        scripts.add(str(script))
+        return script
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    return write
+
+
+def test_detect_cloudflared_enforces_min_version_2025_4_0(
+    tmp_path: Path, fake_cloudflared
+):
+    old_bin = fake_cloudflared(tmp_path / "cloudflared-old", version="2024.12.2")
     info_old = detect_cloudflared(old_bin)
     assert info_old.supported is False
     assert info_old.version == "2024.12.2"
     assert info_old.remediation is not None
     assert "2025.4.0" in info_old.remediation
 
-    new_bin = _write_fake_cloudflared(tmp_path / "cloudflared-new", version="2025.4.0")
+    new_bin = fake_cloudflared(tmp_path / "cloudflared-new", version="2025.4.0")
     info_new = detect_cloudflared(new_bin)
     assert info_new.supported is True
     assert info_new.version == "2025.4.0"
@@ -112,10 +135,10 @@ def test_detect_cloudflared_enforces_min_version_2025_4_0(tmp_path: Path):
 
 
 def test_managed_connector_scrubs_env_uses_token_file_and_detects_edge(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, fake_cloudflared
 ):
     marker = tmp_path / "marker.json"
-    binary = _write_fake_cloudflared(tmp_path / "cloudflared", marker=marker)
+    binary = fake_cloudflared(tmp_path / "cloudflared", marker=marker)
     token_file = _write_token(tmp_path / "token")
 
     # Inject sensitive secrets into parent env that MUST NEVER leak to cloudflared
@@ -178,8 +201,10 @@ def test_managed_connector_scrubs_env_uses_token_file_and_detects_edge(
     asyncio.run(exercise())
 
 
-def test_managed_connector_accepts_alt_registered_log_format(tmp_path: Path):
-    binary = _write_fake_cloudflared(tmp_path / "cloudflared", mode="register_alt")
+def test_managed_connector_accepts_alt_registered_log_format(
+    tmp_path: Path, fake_cloudflared
+):
+    binary = fake_cloudflared(tmp_path / "cloudflared", mode="register_alt")
     token_file = _write_token(tmp_path / "token")
     connector = ManagedCloudflareConnector(
         binary_path=binary,
@@ -198,11 +223,11 @@ def test_managed_connector_accepts_alt_registered_log_format(tmp_path: Path):
     asyncio.run(exercise())
 
 
-def test_managed_connector_rejects_old_version_and_unsafe_token_files(tmp_path: Path):
-    old_bin = _write_fake_cloudflared(tmp_path / "cloudflared-old", version="2025.3.9")
-    good_bin = _write_fake_cloudflared(
-        tmp_path / "cloudflared-good", version="2025.4.0"
-    )
+def test_managed_connector_rejects_old_version_and_unsafe_token_files(
+    tmp_path: Path, fake_cloudflared
+):
+    old_bin = fake_cloudflared(tmp_path / "cloudflared-old", version="2025.3.9")
+    good_bin = fake_cloudflared(tmp_path / "cloudflared-good", version="2025.4.0")
     token_file = _write_token(tmp_path / "token")
 
     # Old cloudflared refused
@@ -279,11 +304,13 @@ def test_managed_connector_rejects_old_version_and_unsafe_token_files(tmp_path: 
             )
 
 
-def test_managed_connector_handles_early_exit_timeout_and_cancellation(tmp_path: Path):
+def test_managed_connector_handles_early_exit_timeout_and_cancellation(
+    tmp_path: Path, fake_cloudflared
+):
     token_file = _write_token(tmp_path / "token")
 
     # Early exit
-    exiting_bin = _write_fake_cloudflared(tmp_path / "exit-bin", mode="early_exit")
+    exiting_bin = fake_cloudflared(tmp_path / "exit-bin", mode="early_exit")
     conn_exit = ManagedCloudflareConnector(
         binary_path=exiting_bin,
         token_path=token_file,
@@ -295,7 +322,7 @@ def test_managed_connector_handles_early_exit_timeout_and_cancellation(tmp_path:
     assert conn_exit.edge_connected is False
 
     # Timeout
-    hanging_bin = _write_fake_cloudflared(tmp_path / "hang-bin", mode="hang")
+    hanging_bin = fake_cloudflared(tmp_path / "hang-bin", mode="hang")
     conn_timeout = ManagedCloudflareConnector(
         binary_path=hanging_bin,
         token_path=token_file,

@@ -99,7 +99,7 @@ def _snapshot_tree(root: Path) -> dict[str, tuple[int, bytes]]:
 
 def _supported_cloudflared(_path: Path | None = None) -> CloudflaredInfo:
     return CloudflaredInfo(
-        path=Path("/usr/local/bin/cloudflared"),
+        path=Path("test-bin") / "cloudflared",
         version="2026.2.0",
         version_tuple=(2026, 2, 0),
         supported=True,
@@ -607,7 +607,7 @@ def test_cmd_setup_cloudflare_env_and_token_file_and_no_input(
 
     saved = store.load_connection("cf-main")
     assert saved is not None
-    assert saved.cloudflared_path == "/usr/local/bin/cloudflared"
+    assert saved.cloudflared_path == str((Path("test-bin") / "cloudflared").resolve())
     assert saved.credential_source == store.CredentialSource(
         kind="env", env_var="CLOUDFLARE_API_TOKEN"
     )

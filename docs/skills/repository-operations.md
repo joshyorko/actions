@@ -8906,6 +8906,13 @@ teardown. Reconciliation alone does not remove the remaining local secret.
 Exercise these paths with `test_exposure_startup_recovery.py` and
 `test_exposure_cli_ops.py::test_teardown_retries_failed_secret_removal`.
 
+In `test_exposure_managed_connector.py`, use `fake_cloudflared` for
+subprocess contracts. Windows cannot execute a Python shebang directly.
+The fixture launches registered scripts with the base interpreter so the
+connector owns the child that writes both pipes. Assert persisted connector
+paths against `Path.resolve()` on the test host. These checks still require
+separate qualification with a real cloudflared binary.
+
 ### Exposure wire preflight
 
 The Cloudflare schema subset in `test_exposure_wire.py` records types and
