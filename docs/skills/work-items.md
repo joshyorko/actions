@@ -566,6 +566,28 @@ quiesced. The marker outlives item cleanup and also protects cross-queue output
 and explicitly targeted seed operations. See
 `test_redis_legacy_writer_and_enrollment_choose_one_authority`.
 
+### Inbound mail with standalone SQLite
+
+Use [Actions Inbound Email](../../inbound-email/) with a dedicated local directory
+outside robot artifacts. The account alias, provider and folder select a private
+spool and an enrolled Work Items queue. Keep them together for backup and restore.
+Never point this at Runtime's ordinary Work Items database. The Work Item carries
+only an opaque delivery key and schema discriminator. A completed ingest claim
+means the local input was verified. Only acknowledgment confirms consumption.
+
+Gmail captures a history baseline before the first snapshot page. Drain pending
+message IDs before following the next page token or advancing history. After
+an expired history ID, one bounded snapshot restarts the feed and existing keys
+suppress duplicates. Watch notifications may wake the robot but never set progress.
+
+Run `poetry run python examples/offline.py` and `poetry run pytest tests` from
+`inbound-email/` after RCC Bootstrap. The process-exit cases in
+`tests/test_mailbox.py` exercise submission, claim, result, publication, destination
+commit and acknowledgment separately. Only the local ingest step can resolve an
+expired lease under the spool lock. The destination must persist its own unique
+delivery key in the transaction that applies the business effect. Never replay a
+stopped delivery until that destination can safely accept the same key.
+
 ### Artifact and legacy queue boundaries
 
 Action Server filesystem artifacts use canonical, root-relative run keys. The

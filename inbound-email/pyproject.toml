@@ -1,0 +1,39 @@
+[project]
+name = "actions-inbound-email"
+version = "0.1.0"
+description = "Read-only inbox synchronization and recoverable SQLite Work Item delivery"
+authors = [{name = "Community Contributors"}]
+license = "Apache-2.0"
+readme = "README.md"
+requires-python = ">=3.10,<4.0"
+dependencies = ["actions-work-items>=0.6.1,<0.7"]
+
+[project.urls]
+Repository = "https://github.com/joshyorko/actions"
+Documentation = "https://github.com/joshyorko/actions/tree/community/inbound-email"
+
+[tool.poetry]
+packages = [{include = "actions", from = "src"}]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3.4"
+pytest-cov = "5.0.0"
+ruff = "^0.12.0"
+mypy = "1.17.1"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+files = ["src"]
+strict = true
+follow_imports = "silent"

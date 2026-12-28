@@ -77,6 +77,7 @@ The community release surface has one server distribution and separate library d
 | `actions-runtime` | `action-server`, `actions.server` | Canonical Action Server install target |
 | `actions-core` | `actions`, `actions.mcp` | Core action and MCP decorators used by projects |
 | `actions-work-items` | `actions.work_items` | Optional work-item producers and consumers |
+| [`actions-inbound-email`](./inbound-email/) | `actions.inbound_email` | Read-only mailbox sync and private SQLite Work Item delivery (source preview) |
 | `actions-http-helper` | `actions_http` | Transitive HTTP certificate-store helper |
 
 “Action Server” names the executable and server product. “Actions Runtime” names its PyPI distribution; they are not parallel server packages.
