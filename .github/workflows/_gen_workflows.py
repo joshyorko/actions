@@ -92,6 +92,7 @@ def collect_deps_pyprojects(root_pyproject: Path, found=None) -> Iterator[Path]:
         "actions-http-helper": "actions-http-helper",
         "actions-work-items": "work-items",
         "actions-robot-utils": "robot-utils",
+        "actions-inbound-email": "inbound-email",
         "actions-local-devutils": "devutils",
     }
     for key in dependencies:
@@ -5182,7 +5183,7 @@ def generate_dependabot_config():
     package_json_dirs = {
         str(f.parent.relative_to(root))
         for f in root.rglob("package.json")
-        if "node_modules" not in str(f)
+        if "node_modules" not in str(f) and "/docs/program/evidence/" not in f.as_posix()
     }
 
     # GitHub Actions is always in .github/workflows

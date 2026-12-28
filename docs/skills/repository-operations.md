@@ -9079,6 +9079,31 @@ empty and unavailable history separately in `SchedulesPage.test.tsx`.
 The trigger response reports an execution status; its acknowledgement alone
 does not establish that a Run succeeded.
 
+### Inbound Email independent release
+
+`actions-inbound-email` is a standalone consumer of published Work Items
+0.6.1. Changes confined to this SDK do not require a Runtime binary or
+companion package version bump. Keep it in the developer package gates and
+the generated dependency inventory. Rebuild the latter with
+`generate_dependabot_config()` in `.github/workflows/_gen_workflows.py`.
+
+The verification job in `.github/workflows/inbound_email_release.yml` checks
+the Poetry lock, tests, source bytes and exact wheel/sdist inventory,
+strict Twine validation, and the offline restart example in a clean install.
+Before the first upload, the PyPI owner must bind the project to repository
+`joshyorko/actions`, workflow `inbound_email_release.yml`, environment `pypi`
+using [Trusted Publishing](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
+No sibling package token is used.
+
+After checks, review and merge, verify the exact commit on `origin/community`
+and use the package's `invoke make-release` from a clean local `community`
+checkout. Only the matching `actions-inbound-email-X.Y.Z` tag can publish.
+The protected job verifies downloaded hashes and uses OIDC without a checkout.
+Check both PyPI version files against that run's SHA256SUMS before handing
+off the pin. For a rejected publisher, keep the tag and verified artifacts,
+correct the publisher binding, and retry only the failed job after confirming
+the index has no conflicting or partial upload. Never move a published tag.
+
 ### Robot Utils independent PyPI release and Work Items coordination
 
 `actions-robot-utils` is released independently of `actions-runtime` through
