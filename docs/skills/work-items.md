@@ -580,6 +580,15 @@ message IDs before following the next page token or advancing history. After
 an expired history ID, one bounded snapshot restarts the feed and existing keys
 suppress duplicates. Watch notifications may wake the robot but never set progress.
 
+IMAP uses read-only selection, non-marking body fetches and UID ranges under
+UIDVALIDITY. A transport interruption leaves the cursor unchanged. Use IDLE
+when both client and server support it, otherwise the watch interval controls
+polling. Graph validates delta and continuation URLs before OAuth is attached.
+If the server returns more entries than the remaining budget, the private cursor
+retains only their identities, thread IDs and times until they are drained.
+Run `poetry run pytest tests/test_contract.py` to exercise all three adapters
+at their offline protocol boundaries, including scope separation and reset.
+
 Run `poetry run python examples/offline.py` and `poetry run pytest tests` from
 `inbound-email/` after RCC Bootstrap. The process-exit cases in
 `tests/test_mailbox.py` exercise submission, claim, result, publication, destination
