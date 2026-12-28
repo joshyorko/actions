@@ -583,7 +583,10 @@ suppress duplicates. Watch notifications may wake the robot but never set progre
 IMAP uses read-only selection, non-marking body fetches and UID ranges under
 UIDVALIDITY. A transport interruption leaves the cursor unchanged. Use IDLE
 when both client and server support it, otherwise the watch interval controls
-polling. Graph validates delta and continuation URLs before OAuth is attached.
+polling. Standard-library IMAP capability names are strings. Keep the
+string-valued test fixture and run `python -I scripts/verify_idle.py` under
+Python 3.14+ with the wheel installed. The socket-pair peer requires EXAMINE,
+IDLE and DONE. Graph validates delta and continuation URLs before OAuth is attached.
 If the server returns more entries than the remaining budget, the private cursor
 retains only their identities, thread IDs and times until they are drained.
 Run `poetry run pytest tests/test_contract.py` to exercise all three adapters
@@ -596,6 +599,10 @@ commit and acknowledgment separately. Only the local ingest step can resolve an
 expired lease under the spool lock. The destination must persist its own unique
 delivery key in the transaction that applies the business effect. Never replay a
 stopped delivery until that destination can safely accept the same key.
+The separate `test_competing_consumer_processes_call_once_per_ticket` case
+counts callback entries from two independently spawned consumers without a
+destination uniqueness constraint. This covers contention while workers are
+alive. It does not remove the need for destination deduplication after a crash.
 After a worker exits during failure handling, reopen the same scope before
 reviewing its retry budget. The Work Items failure count can be ahead of the
 private spool. Reopening repairs that count and stops exhausted deliveries.

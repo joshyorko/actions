@@ -45,7 +45,7 @@ class SyntheticImap:
     def idle(self, duration: float) -> None:
         self.idle_calls.append(duration)
 
-    capabilities = (b"IMAP4rev1", b"IDLE")
+    capabilities = ("IMAP4REV1", "IDLE")
 
 
 def test_fetch_uses_readonly_select_uidvalidity_and_bounded_uid_page() -> None:

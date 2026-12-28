@@ -1,4 +1,5 @@
 import logging
+import multiprocessing
 import os
 import sqlite3
 import subprocess
@@ -190,6 +191,41 @@ def test_concurrent_sync_and_consumers(tmp_path):
         list(pool.map(lambda b: b.deliver(lambda event, _: effects.append(event)), boxes))
     assert len(effects) == 1
     assert not boxes[0].pending()
+
+
+def _compete(directory, barrier):
+    box = connect("race", Fixture(), directory=directory)
+    barrier.wait(timeout=15)
+
+    def accept(event, resolve):
+        with sqlite3.connect(directory / "calls.db") as db:
+            db.execute("INSERT INTO calls VALUES (?)", (event["delivery_id"],))
+
+    box.deliver(accept)
+
+
+def test_competing_consumer_processes_call_once_per_ticket(tmp_path):
+    box = connect("race", Fixture(*(message(str(i)) for i in range(10))), directory=tmp_path)
+    box.sync()
+    with sqlite3.connect(tmp_path / "calls.db") as db:
+        db.execute("CREATE TABLE calls (id TEXT)")
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(2)
+    children = [context.Process(target=_compete, args=(tmp_path, barrier)) for _ in range(2)]
+    for child in children:
+        child.start()
+    try:
+        for child in children:
+            child.join(timeout=30)
+            assert child.exitcode == 0
+    finally:
+        for child in children:
+            if child.is_alive():
+                child.terminate()
+                child.join()
+    with sqlite3.connect(tmp_path / "calls.db") as db:
+        assert db.execute("SELECT count(*), count(DISTINCT id) FROM calls").fetchone() == (10, 10)
+    assert not box.pending()
 
 
 @pytest.mark.parametrize("cut", ["submit", "claim", "finish", "publish", "effect", "ack"])

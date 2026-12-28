@@ -194,7 +194,7 @@ class Imap:
         with self._lock:
             session = self._connect()
             idle = getattr(session, "idle", None)
-            if not callable(idle) or b"IDLE" not in session.capabilities:
+            if not callable(idle) or "IDLE" not in session.capabilities:
                 cancel.wait(timeout)
                 return
             try:
