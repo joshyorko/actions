@@ -253,7 +253,9 @@ def consume(grant: OAuth2Secret[Literal["owned"], list[Literal["read"]]]) -> boo
         finally:
             process.stop()
             _private(process.get_stdout() + process.get_stderr(), issuer)
-            logs = "".join(log.read_text() for log in data.glob("server_log.txt*"))
+            logs = "".join(
+                log.read_text(encoding="utf-8") for log in data.glob("server_log.txt*")
+            )
             _private(logs, issuer)
             assert "/oauth2/" in logs
 
@@ -261,7 +263,8 @@ def consume(grant: OAuth2Secret[Literal["owned"], list[Literal["read"]]]) -> boo
 
 
 def _private(text, issuer):
-    if any(value in text for value in issuer.private):
+    raw = text.encode("utf-8") if isinstance(text, str) else text
+    if any(value.encode("utf-8") in raw for value in issuer.private):
         pytest.fail("OAuth data in diagnostic output")
 
 
@@ -293,6 +296,10 @@ def test_local_grant(runtime, issuer, tmp_path, external):
         callback = authorized.headers["Location"]
         if external:
             callback = callback.replace("/actions/oauth2/?", "/actions/oauth2?")
+        other = requests.get(callback, allow_redirects=False, timeout=5)
+        assert other.status_code == 400
+        _private(other.text, issuer)
+        assert issuer.exchanges == 0
         done = browser.get(callback, allow_redirects=False, timeout=5)
         assert done.status_code == 200
         assert "window.opener.finishOAuth2()" in done.text
@@ -361,14 +368,16 @@ def test_local_grant(runtime, issuer, tmp_path, external):
     assert list(artifacts.rglob("output.robolog"))
     for file in artifacts.rglob("*"):
         if file.is_file():
-            _private(file.read_bytes().decode(errors="ignore"), issuer)
+            raw = file.read_bytes()
+            _private(raw, issuer)
             if file.name == "log.html":
                 from actions._logging._log_formatting import (
                     pretty_format_logs_from_log_html_contents,
                 )
 
                 _private(
-                    pretty_format_logs_from_log_html_contents(file.read_text()), issuer
+                    pretty_format_logs_from_log_html_contents(raw.decode("utf-8")),
+                    issuer,
                 )
 
 
@@ -444,3 +453,25 @@ def test_unusable_stored_grant():
         )
         with pytest.raises(RuntimeError, match="Reconnect"):
             oauth.refresh_tokens("local", [grant])
+
+
+def test_expired_session_removes_only_its_own_grant():
+    from starlette.requests import Request
+
+    from actions.server._models import OAuth2UserData, UserSession, create_db
+    from actions.server._user_session import SessionScopeContext, create_user_session
+
+    with create_db(":memory:") as db:
+        expired = create_user_session(external=False)
+        other = create_user_session(external=True)
+        with db.transaction():
+            expired.created_at = expired.accessed_at = "2020-01-01T00:00:00"
+            db.update(expired, "created_at", "accessed_at")
+            for owner in (expired, other):
+                db.insert(OAuth2UserData(owner.id, "local", "", "", "", "Bearer", ""))
+        cookie = f"{COOKIE_SESSION_ID}={expired.id}".encode()
+        request = Request({"type": "http", "headers": [(b"cookie", cookie)]})
+        replacement = SessionScopeContext(request)
+        assert replacement.session_id not in {expired.id, other.id}
+        assert {s.id for s in db.all(UserSession)} == {replacement.session_id, other.id}
+        assert [g.user_session_id for g in db.all(OAuth2UserData)] == [other.id]

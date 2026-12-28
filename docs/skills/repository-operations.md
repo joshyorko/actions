@@ -8858,6 +8858,29 @@ candidate entry point and verify the imported Runtime comes from the wheel.
 Retain only aggregate results. Browser grants do not authorize scheduled
 runs or exposed MCP calls.
 
+Read rotated `server_log.txt*` and Core `log.html` as strict UTF-8. Scan
+arbitrary artifacts for the sentinel bytes before parsing the HTML log.
+On Linux with glibc locale sources, exercise Windows-style default decoding
+in a private test directory without changing the host locale. Confirm the
+file encoding is CP1252 before interpreting the result as a regression check.
+
+```sh
+(
+  set -e
+  export LOCPATH="${TMPDIR:?set TMPDIR to a private test directory}/locale"
+  mkdir -p "$LOCPATH"
+  localedef --no-archive -i en_US -f CP1252 "$LOCPATH/en_US.CP1252"
+  export LC_ALL=en_US.CP1252 PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 PYTHONIOENCODING=utf-8
+  poetry run python -c 'import locale; assert locale.getencoding().upper() == "CP1252"'
+  poetry run python -m pytest -q -n 0 tests/action_server_tests/test_oauth2_grants.py
+)
+```
+
+Check that a different browser cannot consume the owner's pending state.
+For expired sessions, verify both replacement of the cookie session and
+preservation of another owner's grant. The grant model maps to
+`o_auth2_user_data`, including in databases created by the session migration.
+
 Use `test_loopback_oauth_sdk_fixture.py` for the locked client's discovery,
 resource mismatch, S256, refresh, revocation and token separation. The
 transport is synthetic. This is not an execution of the upstream conformance

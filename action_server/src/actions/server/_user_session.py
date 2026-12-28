@@ -101,7 +101,7 @@ def get_user_session_from_id(
 
 
 def _get_session_id(request: Request) -> str:
-    from actions.server._models import get_db
+    from actions.server._models import OAuth2UserData, get_db
 
     db = get_db()
     with db.connect(), db.transaction():
@@ -132,9 +132,8 @@ def _get_session_id(request: Request) -> str:
                             "DELETE FROM temp_user_session_data WHERE user_session_id = ?",
                             [session_id],
                         )
-                        db.execute(
-                            "DELETE FROM oauth2 WHERE user_session_id = ?",
-                            [session_id],
+                        db.delete_where(
+                            OAuth2UserData, "user_session_id = ?", [session_id]
                         )
                         db.execute(
                             "DELETE FROM user_session WHERE id = ?", [session_id]
