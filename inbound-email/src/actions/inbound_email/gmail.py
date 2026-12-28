@@ -63,8 +63,8 @@ class Gmail:
             if expiration_ms <= 0 or not isinstance(history_id, str) or not history_id:
                 raise ValueError
             return datetime.fromtimestamp(expiration_ms / 1000, tz=timezone.utc)
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise MailError("invalid_request") from exc
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            raise MailError("invalid_response") from None
 
     def _initial_page(self, folder: str, state: dict[str, Any], limit: int) -> Page:
         params = {"labelIds": folder, "maxResults": str(min(limit, _MAX_RESULTS))}
@@ -188,10 +188,10 @@ class Gmail:
         payload = self._transport(method, url, params=params, body=body)
         try:
             decoded = json.loads(payload)
-        except (UnicodeDecodeError, json.JSONDecodeError, TypeError) as exc:
-            raise MailError("invalid_request") from exc
+        except (ValueError, TypeError, RecursionError):
+            raise MailError("invalid_response") from None
         if not isinstance(decoded, dict):
-            raise MailError("invalid_request")
+            raise MailError("invalid_response")
         return decoded
 
 
@@ -225,8 +225,8 @@ def _decode_cursor(cursor: str) -> dict[str, Any]:
         ):
             raise ValueError
         return state
-    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError, binascii.Error) as exc:
-        raise MailError("invalid_cursor") from exc
+    except (ValueError, TypeError, RecursionError, binascii.Error):
+        raise MailError("invalid_cursor") from None
 
 
 def _decode_base64url(value: str) -> bytes:

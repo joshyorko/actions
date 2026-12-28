@@ -154,6 +154,26 @@ def test_refuses_changed_work_item_payload(tmp_path):
         box.deliver(lambda *_: pytest.fail("unverified delivery"))
 
 
+def test_exit_after_retry_receipt_does_not_reset_the_budget(tmp_path, monkeypatch):
+    box = connect("a", Fixture(message()), directory=tmp_path, max_attempts=1)
+    box.sync()
+    (key,) = box.pending()
+    record = RecoveryQueue.delivery_failed
+
+    def stop_after_recording(queue, publication):
+        record(queue, publication)
+        raise SystemExit(70)
+
+    monkeypatch.setattr(RecoveryQueue, "delivery_failed", stop_after_recording)
+    with pytest.raises(SystemExit):
+        box.deliver(lambda *_: 1 / 0)
+    restarted = connect("a", Fixture(), directory=tmp_path, max_attempts=1)
+    assert restarted.quarantined() == ((key, "consumer_failed"),)
+    assert not restarted.pending()
+    assert restarted.retry(key)
+    assert restarted.deliver(lambda *_: None) == 1
+
+
 def test_concurrent_sync_and_consumers(tmp_path):
     barrier = threading.Barrier(2)
 

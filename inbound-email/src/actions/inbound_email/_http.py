@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from time import time
 from typing import Any
 from urllib.error import HTTPError
@@ -44,7 +45,7 @@ def _failure(response: HTTPError) -> MailError:
                 if value.isdigit()
                 else parsedate_to_datetime(value).timestamp() - time()
             )
-            delay = max(0, delay)
+            delay = min(86400, max(0, delay))
         except (TypeError, ValueError, OverflowError, OSError):
             pass
     return MailError(code, retry_after=delay)
@@ -117,6 +118,6 @@ class OAuth:
                     if exc.code == 401 and attempt == 0 and self._refresh:
                         continue
                     raise _failure(exc) from None
-            except (OSError, EOFError):
+            except (OSError, EOFError, HTTPException):
                 raise MailError("disconnected") from None
         raise MailError("unauthorized")

@@ -101,13 +101,17 @@ class Mailbox:
                 authenticated INTEGER, created REAL, publication TEXT, error TEXT,
                 attempts INTEGER DEFAULT 0, retry REAL DEFAULT 0, done INTEGER DEFAULT 0)""")
             db.execute("CREATE INDEX IF NOT EXISTS mail_open ON mail(done, error, retry)")
-            # An exit after Work Items ack can leave private bytes awaiting removal.
-            for key, publication in db.execute(
-                "SELECT id,publication FROM mail WHERE done=0 AND publication IS NOT NULL"
+            # Repair a crash between the Work Items receipt and the private update.
+            for key, publication, attempts in db.execute(
+                "SELECT id,publication,attempts FROM mail WHERE done=0 AND publication IS NOT NULL"
             ).fetchall():
                 delivery = self._queue.delivery(publication)
+                if delivery.operation != key or not delivery.current:
+                    raise MailError("invalid_message")
                 if delivery.acknowledgment:
                     self._ack(db, key, publication)
+                elif delivery.failures > attempts:
+                    self._record_failure(db, key, delivery.failures)
 
     @contextmanager
     def _db(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -429,13 +433,25 @@ class Mailbox:
                 == 1
             )
 
+    def _record_failure(self, db: sqlite3.Connection, key: str, attempt: int) -> None:
+        held = attempt >= self._attempts
+        db.execute(
+            "UPDATE mail SET attempts=?,retry=?,error=? WHERE id=?",
+            (
+                attempt,
+                0 if held else time() + _delay(attempt),
+                "consumer_failed" if held else None,
+                key,
+            ),
+        )
+
     def deliver(self, consumer: Consumer, *, limit: int = 25) -> int:
         """Run a short local idempotent callback, with bounded retries per delivery."""
         delivered = 0
         for key in self.pending(limit=limit):
             with self._db(write=True) as db:
                 row = db.execute(
-                    "SELECT publication FROM mail WHERE id=? AND done=0 AND error IS NULL AND retry<=?",
+                    "SELECT publication,attempts FROM mail WHERE id=? AND done=0 AND error IS NULL AND retry<=?",
                     (key, time()),
                 ).fetchone()
                 if not row:
@@ -445,6 +461,9 @@ class Mailbox:
                 if delivery.operation != key or not delivery.current:
                     raise MailError("invalid_message")
                 if not delivery.acknowledgment:
+                    if delivery.failures > row["attempts"]:
+                        self._record_failure(db, key, delivery.failures)
+                        continue
                     plan = self._queue.plan(key)
                     payload = self._adapter.load_payload(plan.item)
                     if not isinstance(payload, dict) or payload != _event(key):
@@ -453,17 +472,7 @@ class Mailbox:
                         consumer(payload, self.resolve)
                     except Exception:
                         self._queue.delivery_failed(publication)
-                        attempt = delivery.failures + 1
-                        held = attempt >= self._attempts
-                        db.execute(
-                            "UPDATE mail SET attempts=?,retry=?,error=? WHERE id=?",
-                            (
-                                attempt,
-                                0 if held else time() + _delay(attempt),
-                                "consumer_failed" if held else None,
-                                key,
-                            ),
-                        )
+                        self._record_failure(db, key, delivery.failures + 1)
                         continue
                     delivered += 1
                 self._ack(db, key, publication)

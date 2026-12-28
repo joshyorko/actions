@@ -596,6 +596,11 @@ commit and acknowledgment separately. Only the local ingest step can resolve an
 expired lease under the spool lock. The destination must persist its own unique
 delivery key in the transaction that applies the business effect. Never replay a
 stopped delivery until that destination can safely accept the same key.
+After a worker exits during failure handling, reopen the same scope before
+reviewing its retry budget. The Work Items failure count can be ahead of the
+private spool. Reopening repairs that count and stops exhausted deliveries.
+Use `tests/test_boundaries.py` to verify that malformed MIME and HTTP errors
+cannot expose untrusted content through filenames or exception chains.
 
 ### Artifact and legacy queue boundaries
 
