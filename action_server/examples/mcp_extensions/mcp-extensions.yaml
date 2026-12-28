@@ -1,0 +1,6 @@
+openai/mentions:
+  searchTool: find_books
+  searchHint: library books
+openai/settings:
+  readTool: library_settings
+  updateTool: save_settings

@@ -37,6 +37,7 @@ from actions.server._exposure_assertion import (
 
 from .gateway_metadata import McpRequestMetadataMiddleware
 from .resource_routing import ResourceRoutingProjection
+from .server_extensions import admitted_extensions
 from .setup_mcp_server_v2 import ActionInfo, McpServerSetupHelper, _McpCatalog
 
 log = logging.getLogger(__name__)
@@ -802,6 +803,7 @@ class ExposureView:
             )
         )
         subset.resource_routing_history = (*catalog.resource_routing_history, routing)
+        subset.extensions = admitted_extensions(subset.tool_name_to_action_info)
         self._view._catalog = subset
         self._revision = revision
         self._generation = catalog

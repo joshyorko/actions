@@ -467,6 +467,10 @@ def _add_actions_to_db(
     from actions.server._errors_action_server import ActionServerValidationError
     from actions.server._gen_ids import gen_uuid
     from actions.server._models import Action
+    from actions.server.mcp.server_extensions import (
+        HANDLER_OPTION,
+        bind_package_extensions,
+    )
 
     if runtime_descriptor is None:
         from actions.server._settings import get_python_exe_from_env
@@ -613,6 +617,10 @@ cli.main(["{command}"])
                 managed_params_str = json.dumps(action_fields["managed_params_schema"])
 
             options = action_fields.get("options") or {}
+            if HANDLER_OPTION in options:
+                raise ActionServerValidationError(
+                    f"Reserved action option {HANDLER_OPTION!r}"
+                )
             actions.append(
                 Action(
                     id=gen_uuid("action"),
@@ -635,6 +643,12 @@ cli.main(["{command}"])
         raise ActionServerValidationError(
             f"Duplicate action name in package {action_package.name!r}"
         )
+    try:
+        bind_package_extensions(import_path, actions)
+    except ValueError as exc:
+        raise ActionServerValidationError(
+            f"Package {action_package.name!r}: {exc}"
+        ) from exc
     if _prepared is not None:
         _prepared.append((action_package, actions))
     else:

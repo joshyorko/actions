@@ -595,6 +595,89 @@ silently change release policy to erase them.
 
 ## MCP Apps public metadata
 
+The Actions Core public `mcp.tool` and `mcp.resource` decorators accept `meta=`
+as a detached JSON object, bounded to 64 KiB and 16 nesting levels. They reject
+non-JSON values and validate the stable MCP Apps `ui.resourceUri`, `ui.visibility`
+and four CSP domain-list fields while preserving unrelated JSON extension keys.
+UI resources use the `ui://` scheme and `text/html;profile=mcp-app` MIME type.
+Queries and fragments remain part of the exact resource identity. Runtime
+places resource `_meta` on each `resources/read` content item and retains
+result-level metadata for existing clients. It checks that every tool
+association resolves to a resource with that MIME type before publication.
+Keep global, thread and deep-link entrypoints in tool `_meta["openai/ui"]`
+and display modes on the UI resource. A metadata key alone never registers
+a server handler. App-only visibility is a presentation hint. Authenticate
+each call and authorize each requested record in the handler.
+
+### Package search and settings discovery
+
+Place [`mcp-extensions.yaml`](../../action_server/examples/mcp_extensions/mcp-extensions.yaml)
+at the package root beside the [library tools](../../action_server/examples/mcp_extensions/library_actions.py).
+Both entries are optional.
+
+```yaml
+openai/mentions:
+  searchTool: find_books
+  searchHint: library books
+openai/settings:
+  readTool: library_settings
+  updateTool: save_settings
+```
+
+Use original, case-sensitive `@mcp.tool` names from this package. Runtime
+resolves them before selection and advertises their final published names
+after qualification. Each role needs a distinct tool. One package may own
+each extension, and both settings tools must have the same owner. The
+UTF-8 manifest accepts at most 4,096 bytes, only these extension and field
+names, and no duplicate keys. The optional `searchHint` is printable text
+of 1–128 characters. Keep it public. Never put credentials in discovery data.
+
+- Search and read require `read_only_hint=True, destructive_hint=False`.
+  Search accepts an empty string in `query` and returns `items` containing
+  resource links with a name and URI. Read accepts `{}` and returns
+  `schema` and `values` for native controls.
+- Update declares `read_only_hint=False`, accepts a partial `set` object and
+  returns `values`. The example rejects empty, unknown and ill-typed changes,
+  checks the favorite against the reader's books, and stores preferences in
+  the Runtime datadir across worker calls. It uses synthetic managed
+  `library_key` credentials. The scoped listener strips caller headers and
+  cookies. A configured package secret identifies one library account shared
+  by the profile's callers. Do not use a shared credential to infer a
+  different end user for each request.
+
+The [protocol-specific locations](https://github.com/openai/mcp-extensions/blob/8ffe0f651cf6118f666f6c3e76904b1d98a86ae9/docs/spec.md#server-capabilities)
+matter on the wire. MCP SDK 2.0.0 emits `capabilities.extensions` on
+`server/discover` for 2026-07-28 and filters that field out of 2025-11-25
+`initialize`. Runtime supplies the two package entries under
+`capabilities.experimental` on that legacy path. Native SDK entries,
+including Tasks when configured, stay with their own adapters.
+
+Import validates the complete package before persisting roles. A failed
+replacement leaves the previous catalog and reservations intact. Correct
+the declaration and resynchronize the package, or remove the manifest and
+resynchronize to opt out. A restart with `--actions-sync=false` uses the
+last admitted roles. Rediscover after reload. Each endpoint derives its
+advertisement from admitted tools. A missing or changed contract pin
+removes that tool from the scoped view. Search needs its search tool and
+settings need both tools. Compact mode retains advertised handlers directly.
+Discovery never adds a grant or bypasses the ordinary call guard.
+
+From `action_server/` after RCC Doctor, Bootstrap and ToolkitTest, run
+
+```sh
+poetry run pytest -q tests/action_server_tests/mcp/test_server_extensions*.py
+```
+
+The HTTP suite starts a disposable Runtime and a static loopback profile with
+temporary homes, generated credentials and fictitious records. Check both
+serialized discovery responses, a denied write through the read-only
+profile, a denied cross-reader favorite, and the persisted authorized
+change. Use a file-backed test database for worker calls. Separate SQLite
+`:memory:` connections can fail to find `run_pin`. Host rendering and live
+connector acceptance require separate checks.
+
+### SQLite catalog concurrency
+
 Catalog concurrency fixtures must distinguish process startup from contention.
 Keep the real SQLite writer held while both children initialize, then release a
 separate child-start gate. Require both children to enter the actual catalog
@@ -651,19 +734,6 @@ same 416,292-byte HTML resource and SHA-256
 adding the test dependency. The local browser harness uses a test-only hash CSP
 and simulated host; Axe checks disable color-contrast, and neither is a
 production-host or ChatGPT acceptance claim.
-
-The Actions Core public `mcp.tool` and `mcp.resource` decorators accept `meta=`
-as a detached JSON object, bounded to 64 KiB and 16 nesting levels. They reject
-non-JSON values and validate the stable MCP Apps `ui.resourceUri`, `ui.visibility`
-and four CSP domain-list fields while preserving unrelated JSON extension keys.
-UI resources use the `ui://` scheme and `text/html;profile=mcp-app` MIME type;
-queries and fragments remain part of the exact resource identity. Runtime
-places resource `_meta` on each `resources/read` content item, where MCP Apps
-hosts read the CSP and other view metadata; it also retains the result-level
-metadata for existing clients. Runtime checks that every tool association
-resolves to a resource with that MIME type before replacing the active catalog,
-so a failed catalog admission leaves the previous catalog in place.
-`visibility: ["app"]` is a host projection hint, never backend authorization.
 
 Canvas acceptance separates the component suite, the fixture-only simulated
 browser host, and a real Runtime bridge. The bounded bridge test is explicitly

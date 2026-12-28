@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from mcp import MCPError
+from mcp.server import Server
 from mcp.types import (
     INVALID_PARAMS,
     CallToolResult,
@@ -24,6 +25,7 @@ from mcp.types import (
     ReadResourceResult,
     Resource,
     ResourceTemplate,
+    ServerCapabilities,
     TextContent,
     TextResourceContents,
     Tool,
@@ -32,6 +34,7 @@ from mcp.types import (
 
 from .catalog import BUILTIN_TOOL_NAMES, McpCatalogProjection
 from .resource_routing import ResourceRoutingProjection, resource_template_matches
+from .server_extensions import HANDLER_OPTION, admitted_extensions, handler_names
 
 if TYPE_CHECKING:
     from actions.server.data_queries.canvas_mcp import InvoiceCanvasMcp
@@ -66,6 +69,7 @@ class ActionInfo:
     output_schema_kind: OutputSchemaKind
     mcp_meta: dict[str, Any] | None
     identity: tuple[str, str] | None
+    extension_handler: dict[str, str] | None = None
 
 
 @dataclass
@@ -80,6 +84,7 @@ class _McpCatalog:
     prompt_name_to_action_info: dict[str, ActionInfo]
     resource_routing_history: tuple[ResourceRoutingProjection, ...] = ()
     discovery_tool_names: frozenset[str] = BUILTIN_TOOL_NAMES
+    extensions: dict[str, dict[str, str]] = field(default_factory=dict)
     invocation_generation: str = field(default_factory=lambda: uuid4().hex, init=False)
 
 
@@ -89,6 +94,42 @@ class McpResponseHandler:
 
     def set_async_completion(self):
         pass
+
+
+class _CatalogServer(Server):
+    """Both SDK discovery paths read the same catalog pointer as tool dispatch."""
+
+    def __init__(self, owner: "McpServerSetupHelper"):
+        self._owner = owner
+        super().__init__(
+            "Action Server",
+            on_list_tools=owner._list_tools,
+            on_call_tool=owner._call_tool,
+            on_list_resources=owner._list_resources,
+            on_list_resource_templates=owner._list_resource_templates,
+            on_read_resource=owner._read_resource,
+            on_list_prompts=owner._list_prompts,
+            on_get_prompt=owner._get_prompt,
+        )
+
+    def get_capabilities(
+        self, *args: Any, protocol_version: str | None = None, **kwargs: Any
+    ) -> ServerCapabilities:
+        capabilities = super().get_capabilities(
+            *args, protocol_version=protocol_version, **kwargs
+        )
+        extensions = self._owner._catalog.extensions
+        if extensions:
+            additions = {key: dict(value) for key, value in extensions.items()}
+            capabilities.extensions = {**(capabilities.extensions or {}), **additions}
+            # SDK 2.0.0 drops extensions on the handshake-era wire. Its
+            # initialize builder supplies no protocol_version, unlike discover.
+            if protocol_version is None:
+                capabilities.experimental = {
+                    **(capabilities.experimental or {}),
+                    **additions,
+                }
+        return capabilities
 
 
 class McpServerSetupHelper:
@@ -106,7 +147,6 @@ class McpServerSetupHelper:
     ) -> None:
         from threading import RLock
 
-        from mcp.server import Server
         from mcp.server.transport_security import TransportSecuritySettings
 
         self._admission_lock = RLock()
@@ -131,16 +171,7 @@ class McpServerSetupHelper:
             ],
         )
         self._tunnel_security_refs: dict[tuple[str, str], tuple[int, bool, bool]] = {}
-        self.server = Server(
-            "Action Server",
-            on_list_tools=self._list_tools,
-            on_call_tool=self._call_tool,
-            on_list_resources=self._list_resources,
-            on_list_resource_templates=self._list_resource_templates,
-            on_read_resource=self._read_resource,
-            on_list_prompts=self._list_prompts,
-            on_get_prompt=self._get_prompt,
-        )
+        self.server = _CatalogServer(self)
 
         self._task_adapter = None
         if task_service is not None:
@@ -266,6 +297,7 @@ class McpServerSetupHelper:
             native_names = (
                 {"capability_invoke"} if self._task_adapter is not None else set()
             )
+            native_names.update(handler_names(catalog.extensions))
             if self._canvas_foundry is not None:
                 from actions.server.foundry.mcp import RESERVED_TOOLS
 
@@ -704,7 +736,7 @@ class McpServerSetupHelper:
 
     @staticmethod
     def _catalog_revision(catalog: _McpCatalog) -> str:
-        catalog_contents = {
+        catalog_contents: dict[str, Any] = {
             "discoveryTools": sorted(catalog.discovery_tool_names),
             "prompts": [
                 item.model_dump(by_alias=True, mode="json", exclude_none=True)
@@ -727,6 +759,8 @@ class McpServerSetupHelper:
                 for item in sorted(catalog.tools, key=lambda item: item.name)
             ],
         }
+        if catalog.extensions:
+            catalog_contents["extensions"] = catalog.extensions
         canonical = json.dumps(catalog_contents, sort_keys=True, separators=(",", ":"))
         return sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -1016,6 +1050,7 @@ class McpServerSetupHelper:
             output_schema_kind,
             mcp_meta,
             identity,
+            options.get(HANDLER_OPTION),
         )
         catalog.tools.sort(key=lambda item: item.name)
 
@@ -1026,6 +1061,12 @@ class McpServerSetupHelper:
         self.publish_validated_catalog(replacement)
 
     def _validate_bound_catalog(self, catalog: _McpCatalog) -> None:
+        catalog.extensions = admitted_extensions(catalog.tool_name_to_action_info)
+        conflicts = self.server.extensions.keys() & catalog.extensions.keys()
+        if conflicts:
+            raise ValueError(
+                f"Server extension already registered: {sorted(conflicts)}"
+            )
         if (
             self._managed_work_items is not None
             and MANAGED_WORK_ITEM_TOOL_NAMES.intersection(
