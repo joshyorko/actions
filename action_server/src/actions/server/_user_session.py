@@ -30,13 +30,16 @@ def get_current_time_as_iso() -> str:
     return datetime_to_iso(datetime.datetime.now())
 
 
-def datetime_to_iso(d: datetime.datetime | float) -> str:
-    """
-    Accepts a datetime or a float with seconds from epoch.
-    """
-    if isinstance(d, float):
-        d = datetime.datetime.fromtimestamp(d)
-    return d.isoformat()
+def datetime_to_iso(d: datetime.datetime | int | float) -> str:
+    """Keep epoch seconds in the same local ISO format as existing sessions."""
+    if isinstance(d, datetime.datetime):
+        return d.isoformat()
+    if isinstance(d, (int, float)) and not isinstance(d, bool):
+        try:
+            return datetime.datetime.fromtimestamp(d).isoformat()
+        except (ValueError, OverflowError, OSError):
+            pass
+    raise ValueError("Invalid timestamp")
 
 
 def iso_to_datetime(isostr: str) -> datetime.datetime:
@@ -244,12 +247,8 @@ class ReferencedScopeContext(_BaseScopeContext):
         with db.connect():
             user_session = get_user_session_from_id(reference_id, db=db)
 
-        if user_session is None:
-            raise AssertionError(f"The given reference_id: {reference_id} is not valid")
-
-        if not user_session.external:
-            # Only a session that was externally created may be accessed from a reference_id.
-            raise AssertionError(f"The given reference_id: {reference_id} is not valid")
+        if user_session is None or not user_session.external:
+            raise ValueError("Invalid OAuth2 reference")
 
 
 class SessionScopeContext(_BaseScopeContext):

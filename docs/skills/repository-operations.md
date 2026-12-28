@@ -8845,6 +8845,19 @@ the SHA-256 digest.
 
 ### Local OAuth protocol checks
 
+For outbound provider grants run
+`poetry run pytest -q tests/action_server_tests/test_oauth2_grants.py`
+from `action_server/` in the prepared toolkit. The loopback issuer exercises
+both callback spellings, session and reference clients, single-use state,
+rotation, a real worker and restart. Keep the same private storage key and
+datadir, close the login client and check the next Run with empty inputs.
+Check the completion page explicitly because the dashboard fallback also
+returns HTTP 200. For installed evidence, run the integration cases with
+`SEMA4AI_INTEGRATION_TEST_ACTION_SERVER_EXECUTABLE` set to the absolute
+candidate entry point and verify the imported Runtime comes from the wheel.
+Retain only aggregate results. Browser grants do not authorize scheduled
+runs or exposed MCP calls.
+
 Use `test_loopback_oauth_sdk_fixture.py` for the locked client's discovery,
 resource mismatch, S256, refresh, revocation and token separation. The
 transport is synthetic. This is not an execution of the upstream conformance

@@ -48,6 +48,26 @@ In configured-key deployments, a Runtime browser-session cookie does not
 authorize the protected OAuth status, logout and reference-management routes.
 Do not assume that signing into the Runtime UI completes provider OAuth.
 
+## Using a local grant after sign-in
+
+Runtime accepts the callback with or without the final slash. Keep the
+registered URI unchanged. A callback consumes the sign-in state once. If
+sign-in fails, start again from the original browser session.
+
+The dashboard uses its session cookie. A trusted local client can instead
+create a reference before login and retain it in private storage. Use the
+same Runtime datadir and storage key across restarts. A client can request
+renewal through status or invoke an action with its session cookie and let
+Runtime supply the managed `OAuth2Secret`. Routine renewal requires a refresh
+token and an expiry within ten minutes or in the past. Forced renewal
+requires both `refresh_tokens` and `force_refresh`. Reconnect if the
+provider rejects the grant.
+
+Keep references, cookies and tokens out of action arguments and schedules.
+Scheduled runs do not inherit a browser session. For unattended use, a
+trusted client must manage its own reference and authorize each invocation.
+Public MCP exposure does not inherit these grants.
+
 ## Legacy VSCode integration
 
 The following describes an older extension workflow. It is not qualified by the
