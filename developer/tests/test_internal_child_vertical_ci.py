@@ -110,6 +110,25 @@ def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_p
         runtime_wheel.unlink(missing_ok=True)
 
 
+def test_binary_inputs_are_read_without_platform_text_translation(tmp_path, monkeypatch):
+    module = _preparation_module()
+    payload = b"PK\r\n\x1a\x00end"
+    wheel = tmp_path / "fixture.whl"
+    wheel.write_bytes(payload)
+    real_open = os.open
+    binary_flag = getattr(os, "O_BINARY", 1 << 28)
+
+    def open_binary(path, flags):
+        assert flags & binary_flag
+        return real_open(path, flags if os.name == "nt" else flags & ~binary_flag)
+
+    monkeypatch.setattr(os, "O_BINARY", binary_flag, raising=False)
+    monkeypatch.setattr(os, "open", open_binary)
+    assert module._read_regular(wheel, byte_limit=len(payload)) == payload
+    with pytest.raises(ValueError, match="bounded input"):
+        module._read_regular(wheel, byte_limit=len(payload) - 1)
+
+
 def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):
     module = _preparation_module()
     candidate = tmp_path / "candidate.whl"

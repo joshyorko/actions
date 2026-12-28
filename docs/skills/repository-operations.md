@@ -393,6 +393,14 @@ handoff, not local worktree paths or thread goal statuses as acceptance evidence
 
 ## Candidate wheels and historical migration fixtures
 
+The installed child verification helper reads wheels, manifests and RCC
+through bounded file descriptors. On Windows use `os.O_BINARY` at `os.open`
+to preserve CRLF and byte 0x1A. A translated read can look like a shortened
+file even when the SHA and physical size are unchanged. Retain the size,
+identity and timestamp checks in `_read_regular`. Run
+`developer/tests/test_internal_child_vertical_ci.py` for the exact-byte and
+oversize cases.
+
 Historical browser-admission receipts must use their retained measured inputs,
 including the frontend lock, template archive and package manifest, rather than
 current HEAD bytes. Keep those byte-bound fixtures non-text in Git attributes so
