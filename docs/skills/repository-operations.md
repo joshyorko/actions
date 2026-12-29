@@ -3009,6 +3009,12 @@ an unchanged schema does not prove authentication. Verify the assembled server
 and router dependencies through the authentication regression, including the
 intentional public webhook exception.
 
+For a changed full spec, compare the test's `.obtained.yml` with the tracked
+fixture first. Limit `--force-regen` to the reviewed test. It reports a failure
+when it replaces the fixture. Rerun `test_server_full_openapi_flag` and
+`test_schema_request_no_actions_registered` without regeneration to check
+both the full and default schemas.
+
 Keep `test_auth_route_inventory.py` synchronized with mounted route identities
 and methods. Its classifications do not prove a direct negative-auth request to
 every handler. For public trigger webhooks, test missing and incorrect nonempty
