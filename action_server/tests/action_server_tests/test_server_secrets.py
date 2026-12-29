@@ -1,9 +1,21 @@
+import os
+import sys
+
 import pytest
 
 from actions.server._selftest import ActionServerClient, ActionServerProcess
 
 # Used in test so that the information is static (no random key or iv).
 USE_STATIC_INFO = False
+
+# The Windows executable synchronizes and lints the package before reporting
+# its port. This allowance applies only to that initial readiness signal.
+_PACKAGE_STARTUP_TIMEOUT = (
+    30
+    if sys.platform == "win32"
+    and "SEMA4AI_INTEGRATION_TEST_ACTION_SERVER_EXECUTABLE" in os.environ
+    else 10
+)
 
 
 @pytest.mark.integration_test
@@ -51,6 +63,7 @@ def test_secrets_encrypted(
 
     action_server_process.start(
         cwd=pack,
+        timeout=_PACKAGE_STARTUP_TIMEOUT,
         actions_sync=True,
         db_file="server.db",
         lint=True,
@@ -86,6 +99,7 @@ def test_secrets_not_encrypted(
 
     action_server_process.start(
         cwd=pack,
+        timeout=_PACKAGE_STARTUP_TIMEOUT,
         actions_sync=True,
         db_file="server.db",
         lint=True,
@@ -116,6 +130,7 @@ def test_secrets_unencrypted_set_through_separate_post_request(
 
     action_server_process.start(
         cwd=pack,
+        timeout=_PACKAGE_STARTUP_TIMEOUT,
         actions_sync=True,
         db_file="server.db",
         lint=True,
@@ -199,6 +214,7 @@ def test_secrets_encrypted_set_through_separate_post_request_env_var_or_header(
 
     action_server_process.start(
         cwd=pack,
+        timeout=_PACKAGE_STARTUP_TIMEOUT,
         actions_sync=True,
         db_file="server.db",
         lint=True,
@@ -286,6 +302,7 @@ def test_secrets_encrypted_oauth2(
 
     action_server_process.start(
         cwd=pack,
+        timeout=_PACKAGE_STARTUP_TIMEOUT,
         actions_sync=True,
         db_file="server.db",
         lint=True,
@@ -342,6 +359,7 @@ def test_secrets_oauth2_encrypted_set_through_separate_post_request(
 
     action_server_process.start(
         cwd=pack,
+        timeout=_PACKAGE_STARTUP_TIMEOUT,
         actions_sync=True,
         db_file="server.db",
         lint=True,

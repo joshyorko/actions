@@ -928,6 +928,15 @@ limited to the initial native-executable startup; this reuses the existing
 native acceptance startup budget. Source-mode startup remains at 30 seconds,
 as do the watcher and restart deadlines.
 
+The synchronized secrets fixtures in `test_server_secrets.py` use a separate
+30-second first-readiness limit only for the Windows executable. Source and
+other platforms retain 10 seconds. In [the Windows startup trace](https://github.com/joshyorko/actions/actions/runs/52450800748/job/162256155546),
+the process started at 05:22:02.768 UTC, discovered the fixture action at
+05:22:11 and entered server setup at 05:22:12 without reporting its port
+before the 10-second deadline. A timeout at this boundary precedes the
+secrets POST. Keep package sync, lint, the ready-port requirement, request
+assertions and the 20-second failure cleanup intact.
+
 For a native first-readiness timeout, bind the failed Runtime job separately
 from passing selected native UI jobs. A timeout in `process.start()` precedes
 watched reload or catalog collision assertions and does not establish a failure
