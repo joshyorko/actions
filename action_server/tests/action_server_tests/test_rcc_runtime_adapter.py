@@ -2142,7 +2142,13 @@ def test_real_rcc_artifact_action_vertical(tmp_path):
         RunStatus,
         get_model_db_rules,
     )
-    from actions.server._rcc_runtime_adapter import read_receipt
+    from actions.server._rcc_runtime_adapter import (
+        RccRuntimeDescriptor,
+        bind_actions_rcc_home,
+        build_exec_command,
+        get_rcc_location,
+        read_receipt,
+    )
     from actions.server._settings import Settings
 
     package_dir = tmp_path / "package"
@@ -2239,9 +2245,35 @@ dependencies:
                     receipt = handle._rcc_wrapper.receipt_file
                 assert receipt.exists()
                 parsed_receipt = read_receipt(receipt, expected_artifact_digest)
-                assert parsed_receipt["status"] == "failed"
-                assert parsed_receipt["exitCode"] == -1
-                assert parsed_receipt["reason"] == "child exited non-zero"
+                assert parsed_receipt["status"] == "completed"
+                assert isinstance(parsed_receipt["exitCode"], int)
+                assert not isinstance(parsed_receipt["exitCode"], bool)
+                assert parsed_receipt["exitCode"] == 0
+                assert "reason" not in parsed_receipt
+
+                # Exercise a genuine child failure against the same verified artifact.
+                failure_file = tmp_path / "nonzero.json"
+                failure_env = os.environ.copy()
+                bind_actions_rcc_home(failure_env)
+                failed = subprocess.run(
+                    build_exec_command(
+                        get_rcc_location(),
+                        RccRuntimeDescriptor.from_dict({"runtime": descriptor}),
+                        ["python", "-c", "raise SystemExit(17)"],
+                        receipt_file=failure_file,
+                    ),
+                    cwd=tmp_path,
+                    env=failure_env,
+                    timeout=120,
+                    check=False,
+                )
+                assert failed.returncode == 17
+                failure = read_receipt(failure_file, expected_artifact_digest)
+                assert failure["leaseId"] != parsed_receipt["leaseId"]
+                assert failure["status"] == "failed"
+                assert isinstance(failure["exitCode"], int)
+                assert failure["exitCode"] == 17
+                assert failure["reason"] == "child exited non-zero"
             finally:
                 pool.dispose()
         finally:

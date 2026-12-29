@@ -27,10 +27,12 @@ import json
 import logging
 import typing
 from functools import partial
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Coroutine, Iterable, Optional, Sequence
 
 import requests
-from fastapi.routing import APIRouter
+from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute, APIRouter
 from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -43,7 +45,34 @@ if typing.TYPE_CHECKING:
         OAuth2ProviderSettingsResolved,
     )
 
-oauth2_api_router = APIRouter(prefix="")
+
+class _ReconnectRequired(RuntimeError):
+    def __init__(self):
+        super().__init__("OAuth2 grant unavailable. Reconnect the provider.")
+
+
+class _OAuthRoute(APIRoute):
+    """Keep provider diagnostics and request values out of Runtime errors."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, "Invalid OAuth2 parameters.") from None
+            except _ReconnectRequired as exc:
+                raise HTTPException(400, str(exc)) from None
+            except Exception:
+                raise HTTPException(
+                    400, "OAuth2 request failed. Check settings or restart sign-in."
+                ) from None
+
+        return handle
+
+
+oauth2_api_router = APIRouter(route_class=_OAuthRoute)
 
 log = logging.getLogger(__name__)
 
@@ -138,11 +167,17 @@ async def oauth2_logout(
                             "Authorization": f"Bearer {token}",
                         }
 
-                        p = requests.post(revoke_url, data=payload, headers=headers)
+                        p = requests.post(
+                            revoke_url,
+                            data=payload,
+                            headers=headers,
+                            timeout=30,
+                            allow_redirects=False,
+                        )
 
                         if p.status_code != 200:
                             log.critical(
-                                f"Failed to revoke token. Status code: {p.status_code}, Response: {p.text}"
+                                "Failed to revoke token. Status code: %s", p.status_code
                             )
 
         response_model = StatusResponseModel(success=True)
@@ -166,45 +201,31 @@ async def oauth2_login(
             the given `reference_id`
     """
 
-    log.info("/oauth2/login. Provider: %s, Scopes: %s", provider, scopes)
     if "," in scopes:
         log.info(
             "comma (,) found in scopes. Note that it's expected that a space separator is used."
         )
-    from actions.server._database import Database
-    from actions.server._models import get_db
-    from actions.server._settings import get_settings
-    from actions.server._user_session import session_scope
+    from actions.server._user_session import ReferencedScopeContext, session_scope
 
     if callback_url:
+        from ipaddress import ip_address
+        from urllib.parse import urlsplit
 
-        def is_localhost(url):
-            from urllib.parse import urlparse
+        parsed = urlsplit(callback_url)
+        host = parsed.hostname
+        if (
+            parsed.scheme not in ("http", "https")
+            or not host
+            or parsed.username is not None
+            or (host != "localhost" and not ip_address(host).is_loopback)
+        ):
+            raise ValueError("Expected a loopback callback")
 
-            parsed_url = urlparse(url)
-            return (
-                parsed_url.scheme and parsed_url.scheme.lower() in ("http", "https")
-            ) and (
-                parsed_url.netloc == "localhost"
-                or parsed_url.netloc.startswith("127.")
-                or parsed_url.netloc == "::1"
-            )
+    if reference_id:
+        ReferencedScopeContext(reference_id)
 
-        if not is_localhost(callback_url):
-            message = (
-                f"Can only accept callbacks in the localhost. Found: {callback_url}"
-            )
-            log.critical(message)
-            raise AssertionError(message)
-
-    db: Database = get_db()
-
-    with db.connect(), db.transaction(), session_scope(request) as session:
+    with session_scope(request) as session:
         settings = get_resolved_provider_settings(provider)
-        app_settings = get_settings()
-        base_url = app_settings.base_url
-        assert base_url, "Internal error: `base_url` not available from app settings."
-
         auth_url = settings.authorizationEndpoint
 
         oauth2_session = _create_oauth2_session(provider, scope=scopes.split(" "))
@@ -295,7 +316,9 @@ async def oauth2_status(
             use_id = session.session_id
             # Renew in a thread.
             futures: list[asyncio.futures.Future[OAuth2UserData]] = [
-                run_in_thread_asyncio(partial(_refresh_token, use_id, x))
+                run_in_thread_asyncio(
+                    partial(_refresh_token, use_id, x), name="oauth2-refresh"
+                )
                 for x in must_renew
             ]
 
@@ -310,7 +333,7 @@ async def oauth2_status(
         for oauth2_user_data in current_oauth2_user_data:
             settings = get_resolved_provider_settings(oauth2_user_data.provider)
             access_token = None
-            if provide_access_token:
+            if provide_access_token and not _expired(oauth2_user_data):
                 try:
                     access_token = typing.cast(
                         str, decrypt_simple(oauth2_user_data.access_token)
@@ -354,9 +377,10 @@ def refresh_tokens(
         assert oauth2_user_data.user_session_id == use_id
 
         if _should_renew(oauth2_user_data):
-            new_lst.append(_refresh_token(use_id, oauth2_user_data))
-        else:
-            new_lst.append(oauth2_user_data)
+            oauth2_user_data = _refresh_token(use_id, oauth2_user_data)
+        if _expired(oauth2_user_data):
+            raise _ReconnectRequired()
+        new_lst.append(oauth2_user_data)
 
     return new_lst
 
@@ -368,6 +392,32 @@ def _refresh_token(use_id: str, oauth2_user_data: "OAuth2UserData") -> "OAuth2Us
     Updates the information in the database and returns a new OAuth2UserData
     instance with the updated values (the input instance will be unchanged).
     """
+    from oauthlib.oauth2 import InvalidGrantError  # type: ignore
+
+    from actions.server._models import get_db
+
+    try:
+        return _exchange_refresh_token(use_id, oauth2_user_data)
+    except InvalidGrantError:
+        # A rejected grant cannot be retried. Never remove a newer login.
+        db = get_db()
+        with db.connect(), db.transaction():
+            db.delete(
+                oauth2_user_data, ["user_session_id", "provider", "refresh_token"]
+            )
+        raise _ReconnectRequired() from None
+    except _ReconnectRequired:
+        raise
+    except Exception:
+        # This path also runs outside the router during action dispatch.
+        raise RuntimeError(
+            "OAuth2 refresh failed. Retry or reconnect the provider."
+        ) from None
+
+
+def _exchange_refresh_token(
+    use_id: str, oauth2_user_data: "OAuth2UserData"
+) -> "OAuth2UserData":
     from actions.server._encryption import decrypt_simple
 
     settings = get_resolved_provider_settings(oauth2_user_data.provider)
@@ -402,10 +452,15 @@ def _refresh_token(use_id: str, oauth2_user_data: "OAuth2UserData") -> "OAuth2Us
         client_id=client_id,
         client_secret=client_secret,
         refresh_token=refresh_token,
+        timeout=30,
     )
 
     return _update_db_with_token(
-        use_id, oauth2_user_data.provider, token, code_verifier=code_verifier
+        use_id,
+        oauth2_user_data.provider,
+        token,
+        code_verifier=code_verifier,
+        previous=oauth2_user_data,
     )
 
 
@@ -435,26 +490,23 @@ def _can_renew(oauth2_user_data: "OAuth2UserData") -> bool:
     return True
 
 
-def _should_renew(oauth2_user_data: "OAuth2UserData") -> bool:
-    """
-    Args:
-        oauth2_user_data: The data to be checked
-
-    Returns:
-        True if the oauth2 access_token should be renewed and False otherwise.
-    """
+def _expired(data: "OAuth2UserData", *, within_seconds: int = 0) -> bool:
     from actions.server._user_session import iso_to_datetime
 
-    if not _can_renew(oauth2_user_data):
+    if not data.expires_at:
         return False
+    try:
+        expiry = iso_to_datetime(data.expires_at)
+        now = datetime.datetime.now(expiry.tzinfo)
+        return expiry.timestamp() <= now.timestamp() + within_seconds
+    except (ValueError, OverflowError, OSError):
+        raise _ReconnectRequired() from None
 
-    if not oauth2_user_data.expires_at:
-        return False
 
-    d = iso_to_datetime(oauth2_user_data.expires_at)
-    now = datetime.datetime.now()
-    refresh_newer_than = now - datetime.timedelta(minutes=10)
-    return d > refresh_newer_than
+def _should_renew(oauth2_user_data: "OAuth2UserData") -> bool:
+    return _expired(oauth2_user_data, within_seconds=600) and _can_renew(
+        oauth2_user_data
+    )
 
 
 class CreatedReferenceId(BaseModel):
@@ -512,7 +564,12 @@ def _create_oauth2_session(
 
 
 def _update_db_with_token(
-    use_id: str, provider: str, token, *, code_verifier: str
+    use_id: str,
+    provider: str,
+    token,
+    *,
+    code_verifier: str,
+    previous: Optional["OAuth2UserData"] = None,
 ) -> "OAuth2UserData":
     from actions.server._database import Database
     from actions.server._encryption import encrypt_simple
@@ -522,7 +579,7 @@ def _update_db_with_token(
     access_token = token.get("access_token", "")
 
     if not token.scope:  # It may not be available (Hubspot)
-        scopes = ""
+        scopes = previous.scopes if previous else ""
     else:
         if " " in token.scope:
             # This seems to be the correct in the RFC.
@@ -534,15 +591,16 @@ def _update_db_with_token(
             scopes_lst = [token.scope]
         scopes = json.dumps(scopes_lst)
 
-    refresh_token = token.get("refresh_token", "")
+    refresh_token = token.get("refresh_token") or ""
     if not refresh_token:
         log.info(
             f"No `refresh_token` provided when authenticating with provider: {provider} (a refresh will not be possible)."
         )
     expires_at = token.get("expires_at", "")
-    if expires_at:
+    if expires_at is not None and expires_at != "":
         expires_at = datetime_to_iso(expires_at)
     else:
+        expires_at = ""
         log.info(
             f"No `expires_at` provided when authenticating with provider: {provider} (a refresh will not be possible)."
         )
@@ -553,7 +611,7 @@ def _update_db_with_token(
         # If omitted, the authorization server SHOULD provide the
         # expiration time via other means or document the default value
 
-    token_type = token.get("token_type")
+    token_type = token.get("token_type", previous.token_type if previous else "")
 
     data = OAuth2UserData(
         user_session_id=use_id,
@@ -568,11 +626,19 @@ def _update_db_with_token(
 
     db: Database = get_db()
     with db.connect(), db.transaction():
+        if previous is not None:
+            # A logout or a newer grant may have won while the provider replied.
+            where, values = db.where(
+                previous, ["user_session_id", "provider", "refresh_token"]
+            )
+            if not db.all(OAuth2UserData, where=where, values=values):
+                raise _ReconnectRequired()
         db.insert_or_update(data, ["user_session_id", "provider"])
 
     return data
 
 
+@oauth2_api_router.get("/actions/oauth2/", include_in_schema=False)
 @oauth2_api_router.get("/actions/oauth2")
 async def oauth2_redirect(request: Request, state: str = "") -> HTMLResponse:
     """
@@ -626,6 +692,7 @@ async def oauth2_redirect(request: Request, state: str = "") -> HTMLResponse:
             authorization_response=str(request.url),
             headers=headers,
             include_client_id=True,
+            timeout=30,
         )
 
         use_id = reference_id
@@ -639,7 +706,8 @@ async def oauth2_redirect(request: Request, state: str = "") -> HTMLResponse:
         if reference_id and callback_url:
             result = requests.post(
                 callback_url,
-                headers=headers,
+                allow_redirects=False,
+                timeout=10,
                 json={
                     "provider": provider,
                     "reference_id": reference_id,
@@ -649,7 +717,8 @@ async def oauth2_redirect(request: Request, state: str = "") -> HTMLResponse:
                     "scopes": data.scopes,
                 },
             )
-            result.raise_for_status()
+            if not 200 <= result.status_code < 300:
+                raise RuntimeError("Local OAuth2 notification failed")
 
         response = HTMLResponse(
             """
@@ -657,33 +726,12 @@ async def oauth2_redirect(request: Request, state: str = "") -> HTMLResponse:
 <body>
 
     <h3>OAuth2 authentication flow completed!</h3><br/><br/>
-    <div id="message">
-        Please wait, this window should be closed shortly...<br/>
-        <br/>
-        If it's not closed automatically, something unexpected happened.<br/>
-        In this case, please close this window and restart the login.<br/>
-        <br/>
-        <br/>
-    </div>
-
+    <p>This window may now be closed.</p>
     <script>
-        if(window.opener){
-            // When used as a pop-up in a browser (Action Server UI), we can
-            // ask the parent to finish the process.
+        if (window.opener && typeof window.opener.finishOAuth2 === "function") {
             window.opener.finishOAuth2();
-        }else {
-            // Note: this doesn't really work if a browser was opened to do it in
-            // python with `webbrowser.open`.
-            // window.close() in -- firefox says: 
-            //     Scripts may only close windows that were opened by a script.
-            const messageDiv = document.getElementById("message");
-            messageDiv.innerHTML = `
-                <b>This window may now be closed.</b>
-                <br/><br/>
-                `;
         }
     </script>
-    
 </body>
 </html>
 """

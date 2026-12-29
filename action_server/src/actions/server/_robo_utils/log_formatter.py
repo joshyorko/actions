@@ -71,16 +71,9 @@ class UvicornLogFilter(Filter):
 
 class UvicornAccessDisableOAuth2LogFilter(Filter):
     def filter(self, record):
-        if record.name == "uvicorn.access":
-            # Hide logging for oauth2 related urls.
-            if len(record.args) == 5:
-                if record.args[2].startswith("/oauth2/login"):
-                    args = list(record.args)
-                    args[2] = "/oauth2/login/?..."
-                    record.args = tuple(args)
-                elif record.args[2].startswith("/actions/oauth2"):
-                    args = list(record.args)
-                    args[2] = "/actions/oauth2/?..."
-                    record.args = tuple(args)
-                return True
+        if record.name == "uvicorn.access" and len(record.args) == 5:
+            client, method, target, version, status = record.args
+            path, _, _ = target.partition("?")
+            if path.startswith("/oauth2/") or path.rstrip("/") == "/actions/oauth2":
+                record.args = client, method, path, version, status
         return True

@@ -275,7 +275,7 @@ class MessagesHandler:
                 PluginManager,
             )
 
-            from actions import Request
+            from actions import Request, Secret
 
         except ImportError as error:
             # A modern Actions distribution must supply the public worker contract.
@@ -309,6 +309,17 @@ class MessagesHandler:
 
             except ImportError:
                 return {}
+
+        else:
+            # Register private values with Core before it can log the Request.
+            # Keep the original strings available to managed parameters.
+            request = managed_parameters["request"]
+            for value in (
+                request["headers"].get("x-action-context"),
+                request["cookies"].get("action-server-session-id"),
+            ):
+                if value:
+                    Secret.model_validate(value)
 
         # Ok, we're dealing with a newer version of actions, so add the
         # customization of parameters to add the 'request' parameter.
