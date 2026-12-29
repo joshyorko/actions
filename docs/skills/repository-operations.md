@@ -649,8 +649,12 @@ The [protocol-specific locations](https://github.com/openai/mcp-extensions/blob/
 matter on the wire. MCP SDK 2.0.0 emits `capabilities.extensions` on
 `server/discover` for 2026-07-28 and filters that field out of 2025-11-25
 `initialize`. Runtime supplies the two package entries under
-`capabilities.experimental` on that legacy path. Native SDK entries,
-including Tasks when configured, stay with their own adapters.
+`capabilities.experimental` on that legacy path. The public MCP 2.4.1
+wheel also serializes `extensions` on the same handshake. Check both
+fields against the endpoint's grants. In a clean install, use
+`mcp_types.methods.serialize_server_result` to check which fields the
+negotiated wire schema preserves. Native SDK entries, including Tasks
+when configured, stay with their own adapters.
 
 Import validates the complete package before persisting roles. A failed
 replacement leaves the previous catalog and reservations intact. Correct

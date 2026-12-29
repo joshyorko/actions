@@ -14,6 +14,7 @@ from action_server_tests.mcp.test_server_extensions import (
     SETTINGS,
     _discover,
 )
+from mcp_types.methods import serialize_server_result
 
 from actions.server._selftest import ActionServerProcess
 from actions.server.mcp.server_extensions import MANIFEST
@@ -37,6 +38,21 @@ def _initialize(client):
     assert response.status_code == 200, response.text
     result = response.json()["result"]
     assert result["protocolVersion"] == "2025-11-25"
+    # SDK 2.0.0 filters extensions from initialize. Newer wire schemas
+    # preserve them alongside experimental, including on scoped listeners.
+    capabilities = result["capabilities"]
+    projected = serialize_server_result(
+        "initialize",
+        result["protocolVersion"],
+        {
+            **result,
+            "capabilities": {"extensions": capabilities.get("experimental", {})},
+        },
+    )["capabilities"]
+    for key in ("openai/mentions", "openai/settings"):
+        assert capabilities.get("extensions", {}).get(key) == projected.get(
+            "extensions", {}
+        ).get(key)
     return result
 
 
@@ -69,7 +85,6 @@ def test_package_advertises_search(
         expected = {"searchTool": "find_books", "searchHint": "books"}
         assert modern["capabilities"]["extensions"] == {"openai/mentions": expected}
         assert legacy["capabilities"]["experimental"] == {"openai/mentions": expected}
-        assert "extensions" not in legacy["capabilities"]
 
         # Publish each edit in a single filesystem event to the real watcher.
         original = client.get("/config").json()["mtime_uuid"]
