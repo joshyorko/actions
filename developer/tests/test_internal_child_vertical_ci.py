@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import io
 import os
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -113,11 +112,13 @@ def test_generated_exact_pin_passes_compiler_and_rejects_published_version(tmp_p
 def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):
     module = _preparation_module()
     candidate = tmp_path / "candidate.whl"
-    _write_core_wheel(candidate, "1.1.1", b"candidate package bytes")
+    # Keep CRLF and Ctrl-Z in the stored ZIP member regardless of its timestamp.
+    payload = b"# candidate\r\n# embedded \x1a followed by more bytes\n"
+    _write_core_wheel(candidate, "1.1.1", payload)
     candidate_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
     test_version = module._source_bound_test_version("1.1.1", candidate_hash)
     test_candidate = tmp_path / f"actions_core-{test_version}-py3-none-any.whl"
-    _write_core_wheel(test_candidate, test_version, b"candidate package bytes")
+    _write_core_wheel(test_candidate, test_version, payload)
     assert (
         module._verify_test_candidate_wheel(
             candidate.read_bytes(), test_candidate.read_bytes(), candidate_hash
@@ -127,12 +128,19 @@ def test_source_bound_core_wheel_preserves_payload_and_record(tmp_path):
     staged_directory = tmp_path / "action-role"
     staged_directory.mkdir()
     staged_candidate = staged_directory / test_candidate.name
-    shutil.copyfile(test_candidate, staged_candidate)
-    module._verify_staged_test_wheel(
-        test_candidate,
-        staged_candidate,
-        hashlib.sha256(test_candidate.read_bytes()).hexdigest(),
-    )
+    wheel = test_candidate.read_bytes()
+    assert payload in wheel
+    digest = hashlib.sha256(wheel).hexdigest()
+    module._write_new(staged_candidate, wheel)
+    assert staged_candidate.read_bytes() == wheel
+    module._verify_staged_test_wheel(test_candidate, staged_candidate, digest)
+    with pytest.raises(FileExistsError):
+        module._write_new(staged_candidate, b"replacement")
+    with pytest.raises(ValueError, match="regular bounded input"):
+        module._read_regular(staged_candidate, byte_limit=len(wheel) - 1)
+    staged_candidate.write_bytes(wheel.replace(b"candidate", b"CANDIDATE", 1))
+    with pytest.raises(ValueError, match="staged test wheel SHA-256 differs"):
+        module._verify_staged_test_wheel(test_candidate, staged_candidate, digest)
     _write_core_wheel(test_candidate, test_version, b"changed package bytes")
     with pytest.raises(ValueError, match="changed candidate package bytes"):
         module._verify_test_candidate_wheel(

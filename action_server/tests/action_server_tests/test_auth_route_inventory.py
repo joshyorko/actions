@@ -145,14 +145,15 @@ def _route_policy(shutdown_enabled: bool) -> dict[_RouteIdentity, str]:
         add("protected-api", _identity("APIRoute", "/api/shutdown/", "POST"))
     add(
         "protected-oauth",
-        _identity("APIRoute", "/oauth2/logout", "GET"),
-        _identity("APIRoute", "/oauth2/status", "GET"),
-        _identity("APIRoute", "/oauth2/create-reference-id", "GET"),
+        _identity("_OAuthRoute", "/oauth2/logout", "GET"),
+        _identity("_OAuthRoute", "/oauth2/status", "GET"),
+        _identity("_OAuthRoute", "/oauth2/create-reference-id", "GET"),
     )
     add(
         "public-oauth-exception",
-        _identity("APIRoute", "/oauth2/login", "GET"),
-        _identity("APIRoute", "/actions/oauth2", "GET"),
+        _identity("_OAuthRoute", "/oauth2/login", "GET"),
+        _identity("_OAuthRoute", "/actions/oauth2", "GET"),
+        _identity("_OAuthRoute", "/actions/oauth2/", "GET"),
     )
     add(
         "public-webhook-exception",

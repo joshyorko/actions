@@ -4230,27 +4230,37 @@ hash, one invocation, and the exact JSON response alongside both parsed
 digests. This proves the metadata returned by that publication only; it is not
 evidence that the complete source tree was selected or compiled.
 
-The gated real proof is run with the released RCC binary and explicit gate:
+Run the real worker check from `action_server/` in the prepared Linux x86-64
+toolkit with the bundled RCC and a disposable loopback cache provider.
+Export `ACTIONS_RUNTIME_RCC_PROVIDER` with that provider's URL and use a
+private RCC home for the test.
 
-```bash
+```sh
 ACTIONS_REAL_RCC_ARTIFACT_TEST=1 \
-ACTIONS_RUNTIME_RCC_BINARY=/home/linuxbrew/.linuxbrew/bin/rcc \
-ACTIONS_RUNTIME_RCC_PROVIDER=http://127.0.0.1:PORT \
-action_server/.venv/bin/python -m pytest -q \
-action_server/tests/action_server_tests/test_rcc_runtime_adapter.py -m real_rcc
+ACTIONS_RUNTIME_RCC_BINARY="$PWD/src/actions/server/bin/rcc-18.20.0" \
+poetry run python -m pytest -q -n 0 \
+  tests/action_server_tests/test_rcc_runtime_adapter.py::test_real_rcc_artifact_action_vertical
 ```
 
 Record the exact provider-generated digest, Action result, and wrapper receipt
 from that run; do not reuse a digest from another disposable provider root. A
 mocked parser or RCC health/version check is not acceptance evidence.
+When the pool retires the completed Action's worker, require a verified
+receipt for that digest with a lease, `completed`, integer exit code 0 and
+no `reason` field. The negative control runs a second child against the same
+artifact. Its distinct lease must report `failed`, integer exit code 17 and
+`child exited non-zero`, matching the deliberate exit.
+Use `bind_actions_rcc_home` on a copy of the child environment, as the
+worker pool does. A different ambient `ROBOCORP_HOME` can force a second
+download before the child runs and exhaust the probe's timeout.
+
 RCC v18.19.2 materializes `env exec` children with the artifact as their
 current directory, so import/discovery must pass the package source directory
 explicitly to `actions metadata`; `PYTHONPATH` alone does not make discovery
 scan the source tree. Record Action execution and RCC wrapper lifecycle as
-separate outcomes. An Action may return `PASS` while intentional pool
-termination produces `status: failed`, `exitCode: -1`, and
-`reason: child exited non-zero`. That receipt remains a wrapper lifecycle
-failure even when artifact identity, verification, and lease identity validate.
+separate outcomes. A forced termination can produce a failed receipt with
+exit code -1 even when the Action passed. Preserve that failure and verify
+it separately with `test_force_killing_wrapper_preserves_failed_receipt`.
 For reload/recovery receipts, retain the Action Server `Popen` owner and poll
 its return code before any stop call; record that natural-exit observation
 separately from RCC wrapper receipts. `ActionServerProcess.stop()` delegates to
@@ -8238,6 +8248,14 @@ clean by a local Docker double and must be reported from actual CI evidence.
 
 ### Standalone Robot cancellation evidence
 
+On Windows, open both input and staging descriptors in
+`prepare_internal_child_real_vertical_rcc.py` with `os.O_BINARY`.
+Text mode can collapse CRLF or stop at Ctrl-Z before the byte count reaches
+`fstat().st_size`. Keep the size, identity and SHA-256 checks intact.
+`test_source_bound_core_wheel_preserves_payload_and_record` embeds both
+sequences in an uncompressed ZIP member, checks byte-for-byte staging and
+rejects an overwrite, an oversized input and a same-size substitution.
+
 After Doctor → Bootstrap → ToolkitTest, the installed vertical may reuse the
 RCC binary installed by Bootstrap. `run_internal_child_vertical_ci.sh` accepts
 an existing regular executable only when its SHA-256 matches the pinned asset;
@@ -8923,6 +8941,42 @@ validated HTTPS-only redirects (`_MAX_DOWNLOAD_REDIRECTS = 3`) before verifying
 the SHA-256 digest.
 
 ### Local OAuth protocol checks
+
+For outbound provider grants run
+`poetry run pytest -q tests/action_server_tests/test_oauth2_grants.py`
+from `action_server/` in the prepared toolkit. The loopback issuer exercises
+both callback spellings, session and reference clients, single-use state,
+rotation, a real worker and restart. Keep the same private storage key and
+datadir, close the login client and check the next Run with empty inputs.
+Check the completion page explicitly because the dashboard fallback also
+returns HTTP 200. For installed evidence, run the integration cases with
+`SEMA4AI_INTEGRATION_TEST_ACTION_SERVER_EXECUTABLE` set to the absolute
+candidate entry point and verify the imported Runtime comes from the wheel.
+Retain only aggregate results. Browser grants do not authorize scheduled
+runs or exposed MCP calls.
+
+Read rotated `server_log.txt*` and Core `log.html` as strict UTF-8. Scan
+arbitrary artifacts for the sentinel bytes before parsing the HTML log.
+On Linux with glibc locale sources, exercise Windows-style default decoding
+in a private test directory without changing the host locale. Confirm the
+file encoding is CP1252 before interpreting the result as a regression check.
+
+```sh
+(
+  set -e
+  export LOCPATH="${TMPDIR:?set TMPDIR to a private test directory}/locale"
+  mkdir -p "$LOCPATH"
+  localedef --no-archive -i en_US -f CP1252 "$LOCPATH/en_US.CP1252"
+  export LC_ALL=en_US.CP1252 PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 PYTHONIOENCODING=utf-8
+  poetry run python -c 'import locale; assert locale.getencoding().upper() == "CP1252"'
+  poetry run python -m pytest -q -n 0 tests/action_server_tests/test_oauth2_grants.py
+)
+```
+
+Check that a different browser cannot consume the owner's pending state.
+For expired sessions, verify both replacement of the cookie session and
+preservation of another owner's grant. The grant model maps to
+`o_auth2_user_data`, including in databases created by the session migration.
 
 Use `test_loopback_oauth_sdk_fixture.py` for the locked client's discovery,
 resource mismatch, S256, refresh, revocation and token separation. The

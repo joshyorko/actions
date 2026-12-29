@@ -103,7 +103,7 @@ class JsonRpcStreamReaderThread(threading.Thread):
                 try:
                     msg = json.loads(data)
                 except Exception:
-                    log.exception("Failed to parse JSON message %s", data)
+                    log.exception("Failed to parse JSON message")
                     continue
 
                 if isinstance(msg, dict):
@@ -114,12 +114,10 @@ class JsonRpcStreamReaderThread(threading.Thread):
                         try:
                             self._message_consumer(msg)
                         except BaseException:
-                            log.exception("Error processing JSON message %s", msg)
+                            log.exception("Error processing JSON message")
                         continue
 
-                    log.debug("Read: %s", data)
-                else:
-                    log.debug("Read (non dict data): %s", data)
+                    log.debug("Read JSON message")
 
                 self._queue.put(msg)
 
@@ -186,7 +184,7 @@ class JsonRpcStreamReader(object):
                     else:
                         message_consumer(msg)
                 except Exception:
-                    log.exception("Error processing JSON message %s", msg)
+                    log.exception("Error processing JSON message")
                     continue
 
         except ConnectionResetError:
@@ -212,7 +210,7 @@ class JsonRpcStreamWriter(object):
     def write(self, message):
         with self._wfile_lock:
             if self._wfile.closed:
-                log.debug("Unable to write %s (file already closed).", (message,))
+                log.debug("Unable to write message (file already closed).")
                 return False
             try:
                 if isinstance(message, dict):
@@ -251,8 +249,7 @@ class JsonRpcStreamWriter(object):
                 return True
             except Exception:  # pylint: disable=broad-except
                 log.exception(
-                    "Failed to write message to output file %s - closed: %s",
-                    message,
+                    "Failed to write message to output file - closed: %s",
                     self._wfile.closed,
                 )
                 return False
