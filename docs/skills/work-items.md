@@ -90,6 +90,8 @@ the cold-start cases in `test_server/test_work_items_files.py`.
 
 For a regression check, run `test_local_queue_directory_is_paged_without_reading_payloads`
 and the `work-item-queues` rows of `test_real_assembled_credential_matrix`.
+When adding a route, check both shutdown modes in
+`test_auth_all_protected_routes_327.py` against the guarded method inventory.
 Exercise the empty default, literal names, state filters and page continuation
 in `WorkItems.queue-navigation.test.tsx`. A failed directory read must preserve
 the manual queue field and hide cached names. In `runtime-shell.test.tsx`,
