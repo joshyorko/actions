@@ -21,7 +21,7 @@ from urllib.request import url2pathname
 EXPECTED_CORE = "1.0.2"
 EXPECTED_HELPER = "1.0.3"
 EXPECTED_RUNTIME = "1.0.4"
-RELEASE_RUNTIME = "1.5.0"
+RELEASE_RUNTIME = "1.6.0"
 EXPECTED_PUBLIC_PACKAGES = {
     "actions-core": {
         "version": EXPECTED_CORE,
@@ -69,6 +69,10 @@ EXPECTED_PUBLIC_PROFILES = {
             "sha256": "8cf1bfa0358ec370aad2041077aa7ef9b009925f9d5e99a5866329782ad313a9",
         },
     },
+}
+# The 1.6.0 release uses the same immutable public wheels as 1.5.0.
+EXPECTED_PUBLIC_PROFILES["1.6.0"] = {
+    name: dict(package) for name, package in EXPECTED_PUBLIC_PROFILES["1.5.0"].items()
 }
 # Published companion bases for candidate Runtime versions whose new companion
 # SDK wheel is not yet on PyPI. Public-only verification (candidate_sdk=None)

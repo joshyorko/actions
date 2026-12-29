@@ -2180,10 +2180,10 @@ remain authoritative for current builds. cibuildwheel 2.23.4 must clean-test
 each final repaired wheel with
 `verify_published_runtime_floor.py --installed-wheel "{wheel}" --checkout-root "{project}"`.
 
-Post-1.3.0 releases use `.github/workflows/runtime-release.yml`, generated from
-`.github/workflows/_gen_workflows.py`; `runtime-release-prepare.yml` and
-`runtime-release-publish.yml` retain the 1.3.0 manual prepare/publish behavior
-and must not be changed into the unified lane. The unified workflow dispatches
+Select the [Runtime release controller](action-server-builds.md#post-130-runtime-release-controller)
+using current signing policy and retained release state. The unified
+`.github/workflows/runtime-release.yml`, generated from
+`.github/workflows/_gen_workflows.py`, dispatches
 with zero operator inputs and resolves the merged community commit, package
 versions and companion packages through
 `action_server/scripts/runtime_release.py resolve --root . --output release-plan.json --preflight`.
@@ -2205,9 +2205,8 @@ sizes/checksums and destination, read from the admitted bundle rather than the
 planned matrix. Equivalent manylinux wheel tag ordering is normalized to the
 same parsed slot; it is not an exact-text filename contract. Linux rows must
 receive no signing secrets and remain unsigned. Windows publication requires
-complete signing credentials and a verified signature. Current 1.3.0 is
-qualification-only: it can exercise the full no-publication dry run, but the
-publish job remains skipped until metadata advances beyond 1.3.0. Every
+complete signing credentials and a verified signature. The 1.3.0 version
+is reserved for a qualification-only run. Every
 `runtime_release.py` controller stage runs through a pinned Python 3.12
 `uv run --no-project --with packaging==25.0` environment; do not rely on
 runner-image packages for wheel filename parsing. The 1.3.0 summary title is
@@ -5761,6 +5760,16 @@ filters before pushing. The Runtime release-line contract under `devutils/tests/
 matches both the Core and HTTP Helper test triggers. Changing only Runtime
 metadata and release notes can omit HTTP Helper evidence on the qualifying SHA.
 
+For a compatible minor release, update the Runtime distribution, module,
+`RELEASE_RUNTIME`, exact public companion profile, versioned changelog heading,
+invoice manifest and managed UI fixture together. Keep the historical
+`EXPECTED_RUNTIME` canary and prior profiles unchanged. Run
+`test_runtime_public_companion_profile` and
+`test_release_examples_and_managed_ui_use_prepared_runtime` in
+`devutils/tests/test_runtime_release_workflows.py`. Check each profile wheel
+against the exact PyPI version's URL and SHA-256. A public version number
+alone does not verify the selected file.
+
 
 The manual **Prepare Actions Runtime Release** / **Publish Actions Runtime
 Release** workflows follow RCC's two-phase preparation model. Dispatch both
@@ -9183,14 +9192,18 @@ release order and fail-closed registry checks:
     `runtime_release.py:validate_native_signing` fail closed on `windows-x64`
     whenever `publication_enabled=true` (`version > 1.3.0`) and all five
     `WIN_SIGN_AZURE_KEY_VAULT_*_ACTIONS_RUNTIME` secrets are not configured.
-    Without Windows signing secrets, unsigned `1.4.0` publication uses the
-    existing two-phase route (`runtime-release-prepare.yml` with
-    `platform_profile=linux-windows`, two `runtime-release-backup.yml` copies
-    registered in `action_server/release-bundle-backups.json`, then
-    `runtime-release-publish.yml`). Because `runtime_release_button.py` does not
-    call `verify_companion_versions` against PyPI, operators using the unsigned
-    button path must verify `actions-work-items==0.6.1` is live on PyPI before
-    dispatching `runtime-release-publish.yml`.
+    When all native signing inputs are absent, use the authorized two-phase
+    route. Dispatch `runtime-release-prepare.yml` for `linux-windows` and
+    independently verify the original bundle. Advance only the dedicated
+    backup branch's request file for each of two separate copies, waiting for
+    the first to finish before advancing the branch again. Register the
+    verified receipts in `action_server/release-bundle-backups.json` through
+    review. Dispatch `runtime-release-publish.yml` first for validation and
+    then for protected publication with the same preparation ID, source,
+    version and manifest digest. The registry commit changes the controller
+    checkout. Keep the release tag bound to the original prepared source.
+    The button does not call `verify_companion_versions`, so independently
+    verify all three exact companion distributions before dispatch.
 - `actions-robot-utils` (`0.1.0`) publishes independently via
   `robot_utils_release.yml`, stays compatible with `actions-work-items>=0.6.0,<0.7.0`,
   and resolves `ClaimRejected` from `actions.work_items` on `>=0.6.1` with a

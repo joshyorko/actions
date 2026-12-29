@@ -2445,9 +2445,10 @@ def test_formal_arm64_lane_has_unique_bytes_and_real_rcc_consumer_gate():
     )
 
 
-def test_runtime_150_public_companion_profile():
+@pytest.mark.parametrize("version", ["1.5.0", "1.6.0"])
+def test_runtime_public_companion_profile(version):
     verifier = load_floor_verifier()
-    profile = verifier.public_profile("1.5.0")
+    profile = verifier.public_profile(version)
     assert {name: pkg["version"] for name, pkg in profile.items()} == {
         "actions-core": "1.1.2",
         "actions-http-helper": "1.0.3",
@@ -2455,4 +2456,26 @@ def test_runtime_150_public_companion_profile():
     }
     assert profile["actions-work-items"]["sha256"] == (
         "8cf1bfa0358ec370aad2041077aa7ef9b009925f9d5e99a5866329782ad313a9"
+    )
+
+
+def test_release_examples_and_managed_ui_use_prepared_runtime():
+    verifier = load_floor_verifier()
+    runtime = ROOT / "action_server"
+    version = verifier.RELEASE_RUNTIME
+    companions = verifier.public_profile(version)
+    invoice = json.loads(
+        (runtime / "examples/invoice_reconciliation/template.json").read_text()
+    )
+    assert invoice["pins"]["actions-runtime"] == version
+    for name in ("actions-core", "actions-work-items"):
+        assert invoice["pins"][name] == companions[name]["version"]
+    managed = json.loads(
+        (runtime / "frontend/__tests__/fixtures/managed-ui.json").read_text()
+    )
+    for name in ("capabilities", "queues", "items", "item"):
+        assert managed[name]["runtime_version"] == version
+    assert (
+        managed["capabilities"]["sdk_version"]
+        == companions["actions-work-items"]["version"]
     )
