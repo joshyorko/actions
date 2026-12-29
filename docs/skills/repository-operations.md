@@ -4181,6 +4181,9 @@ receipt for that digest with a lease, `completed`, integer exit code 0 and
 no `reason` field. The negative control runs a second child against the same
 artifact. Its distinct lease must report `failed`, integer exit code 17 and
 `child exited non-zero`, matching the deliberate exit.
+Use `bind_actions_rcc_home` on a copy of the child environment, as the
+worker pool does. A different ambient `ROBOCORP_HOME` can force a second
+download before the child runs and exhaust the probe's timeout.
 
 RCC v18.19.2 materializes `env exec` children with the artifact as their
 current directory, so import/discovery must pass the package source directory

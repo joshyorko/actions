@@ -2144,6 +2144,7 @@ def test_real_rcc_artifact_action_vertical(tmp_path):
     )
     from actions.server._rcc_runtime_adapter import (
         RccRuntimeDescriptor,
+        bind_actions_rcc_home,
         build_exec_command,
         get_rcc_location,
         read_receipt,
@@ -2252,6 +2253,8 @@ dependencies:
 
                 # Exercise a genuine child failure against the same verified artifact.
                 failure_file = tmp_path / "nonzero.json"
+                failure_env = os.environ.copy()
+                bind_actions_rcc_home(failure_env)
                 failed = subprocess.run(
                     build_exec_command(
                         get_rcc_location(),
@@ -2260,6 +2263,7 @@ dependencies:
                         receipt_file=failure_file,
                     ),
                     cwd=tmp_path,
+                    env=failure_env,
                     timeout=120,
                     check=False,
                 )
