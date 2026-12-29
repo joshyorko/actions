@@ -8,6 +8,14 @@ an Actions Runtime release.
 
 ## Unreleased
 
+## actions-runtime-1.6.0
+
+- Complete local OAuth callbacks with either trailing-slash spelling, consume sign-in state once and renew eligible persisted grants across restarts. Expired sessions require a fresh sign-in (#408).
+- Let Action Packages opt into ChatGPT composer search and native settings with `mcp-extensions.yaml`. Each MCP endpoint advertises the handlers its catalog admits. Existing exposure grants stay unchanged (#409).
+- Local OAuth sessions stay private. Exposed tools still need their own authorized credentials. See the [package example and verification guide](https://github.com/joshyorko/actions/blob/actions-runtime-1.6.0/docs/skills/repository-operations.md#package-search-and-settings-discovery) for both protocol versions.
+- Retire expired local sessions and verify UTF-8 grant logs on systems with other default encodings. RCC worker checks distinguish a verified clean exit from a nonzero exit.
+- The release targets Linux x86-64, Linux ARM64 and Windows x86-64 with CPython 3.12 and 3.13 wheels. macOS remains paused.
+
 ## actions-runtime-1.5.0
 
 - Expose selected MCP capabilities through a dedicated loopback listener with saved profiles, bounded leases, local enrollment, stop and teardown commands (#400, #401).

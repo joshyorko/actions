@@ -595,6 +595,93 @@ silently change release policy to erase them.
 
 ## MCP Apps public metadata
 
+The Actions Core public `mcp.tool` and `mcp.resource` decorators accept `meta=`
+as a detached JSON object, bounded to 64 KiB and 16 nesting levels. They reject
+non-JSON values and validate the stable MCP Apps `ui.resourceUri`, `ui.visibility`
+and four CSP domain-list fields while preserving unrelated JSON extension keys.
+UI resources use the `ui://` scheme and `text/html;profile=mcp-app` MIME type.
+Queries and fragments remain part of the exact resource identity. Runtime
+places resource `_meta` on each `resources/read` content item and retains
+result-level metadata for existing clients. It checks that every tool
+association resolves to a resource with that MIME type before publication.
+Keep global, thread and deep-link entrypoints in tool `_meta["openai/ui"]`
+and display modes on the UI resource. A metadata key alone never registers
+a server handler. App-only visibility is a presentation hint. Authenticate
+each call and authorize each requested record in the handler.
+
+### Package search and settings discovery
+
+Place [`mcp-extensions.yaml`](../../action_server/examples/mcp_extensions/mcp-extensions.yaml)
+at the package root beside the [library tools](../../action_server/examples/mcp_extensions/library_actions.py).
+Both entries are optional.
+
+```yaml
+openai/mentions:
+  searchTool: find_books
+  searchHint: library books
+openai/settings:
+  readTool: library_settings
+  updateTool: save_settings
+```
+
+Use original, case-sensitive `@mcp.tool` names from this package. Runtime
+resolves them before selection and advertises their final published names
+after qualification. Each role needs a distinct tool. One package may own
+each extension, and both settings tools must have the same owner. The
+UTF-8 manifest accepts at most 4,096 bytes, only these extension and field
+names, and no duplicate keys. The optional `searchHint` is printable text
+of 1–128 characters. Keep it public. Never put credentials in discovery data.
+
+- Search and read require `read_only_hint=True, destructive_hint=False`.
+  Search accepts an empty string in `query` and returns `items` containing
+  resource links with a name and URI. Read accepts `{}` and returns
+  `schema` and `values` for native controls.
+- Update declares `read_only_hint=False`, accepts a partial `set` object and
+  returns `values`. The example rejects empty, unknown and ill-typed changes,
+  checks the favorite against the reader's books, and stores preferences in
+  the Runtime datadir across worker calls. It uses synthetic managed
+  `library_key` credentials. The scoped listener strips caller headers and
+  cookies. A configured package secret identifies one library account shared
+  by the profile's callers. Do not use a shared credential to infer a
+  different end user for each request.
+
+The [protocol-specific locations](https://github.com/openai/mcp-extensions/blob/8ffe0f651cf6118f666f6c3e76904b1d98a86ae9/docs/spec.md#server-capabilities)
+matter on the wire. MCP SDK 2.0.0 emits `capabilities.extensions` on
+`server/discover` for 2026-07-28 and filters that field out of 2025-11-25
+`initialize`. Runtime supplies the two package entries under
+`capabilities.experimental` on that legacy path. The public MCP 2.4.1
+wheel also serializes `extensions` on the same handshake. Check both
+fields against the endpoint's grants. In a clean install, use
+`mcp_types.methods.serialize_server_result` to check which fields the
+negotiated wire schema preserves. Native SDK entries, including Tasks
+when configured, stay with their own adapters.
+
+Import validates the complete package before persisting roles. A failed
+replacement leaves the previous catalog and reservations intact. Correct
+the declaration and resynchronize the package, or remove the manifest and
+resynchronize to opt out. A restart with `--actions-sync=false` uses the
+last admitted roles. Rediscover after reload. Each endpoint derives its
+advertisement from admitted tools. A missing or changed contract pin
+removes that tool from the scoped view. Search needs its search tool and
+settings need both tools. Compact mode retains advertised handlers directly.
+Discovery never adds a grant or bypasses the ordinary call guard.
+
+From `action_server/` after RCC Doctor, Bootstrap and ToolkitTest, run
+
+```sh
+poetry run pytest -q tests/action_server_tests/mcp/test_server_extensions*.py
+```
+
+The HTTP suite starts a disposable Runtime and a static loopback profile with
+temporary homes, generated credentials and fictitious records. Check both
+serialized discovery responses, a denied write through the read-only
+profile, a denied cross-reader favorite, and the persisted authorized
+change. Use a file-backed test database for worker calls. Separate SQLite
+`:memory:` connections can fail to find `run_pin`. Host rendering and live
+connector acceptance require separate checks.
+
+### SQLite catalog concurrency
+
 Catalog concurrency fixtures must distinguish process startup from contention.
 Keep the real SQLite writer held while both children initialize, then release a
 separate child-start gate. Require both children to enter the actual catalog
@@ -651,19 +738,6 @@ same 416,292-byte HTML resource and SHA-256
 adding the test dependency. The local browser harness uses a test-only hash CSP
 and simulated host; Axe checks disable color-contrast, and neither is a
 production-host or ChatGPT acceptance claim.
-
-The Actions Core public `mcp.tool` and `mcp.resource` decorators accept `meta=`
-as a detached JSON object, bounded to 64 KiB and 16 nesting levels. They reject
-non-JSON values and validate the stable MCP Apps `ui.resourceUri`, `ui.visibility`
-and four CSP domain-list fields while preserving unrelated JSON extension keys.
-UI resources use the `ui://` scheme and `text/html;profile=mcp-app` MIME type;
-queries and fragments remain part of the exact resource identity. Runtime
-places resource `_meta` on each `resources/read` content item, where MCP Apps
-hosts read the CSP and other view metadata; it also retains the result-level
-metadata for existing clients. Runtime checks that every tool association
-resolves to a resource with that MIME type before replacing the active catalog,
-so a failed catalog admission leaves the previous catalog in place.
-`visibility: ["app"]` is a host projection hint, never backend authorization.
 
 Canvas acceptance separates the component suite, the fixture-only simulated
 browser host, and a real Runtime bridge. The bounded bridge test is explicitly
@@ -853,6 +927,15 @@ before the watched-reload assertions began. Keep the 90-second allowance
 limited to the initial native-executable startup; this reuses the existing
 native acceptance startup budget. Source-mode startup remains at 30 seconds,
 as do the watcher and restart deadlines.
+
+The synchronized secrets fixtures in `test_server_secrets.py` use a separate
+30-second first-readiness limit only for the Windows executable. Source and
+other platforms retain 10 seconds. In [the Windows startup trace](https://github.com/joshyorko/actions/actions/runs/52450800748/job/162256155546),
+the process started at 05:22:02.768 UTC, discovered the fixture action at
+05:22:11 and entered server setup at 05:22:12 without reporting its port
+before the 10-second deadline. A timeout at this boundary precedes the
+secrets POST. Keep package sync, lint, the ready-port requirement, request
+assertions and the 20-second failure cleanup intact.
 
 For a native first-readiness timeout, bind the failed Runtime job separately
 from passing selected native UI jobs. A timeout in `process.start()` precedes
@@ -2110,10 +2193,10 @@ remain authoritative for current builds. cibuildwheel 2.23.4 must clean-test
 each final repaired wheel with
 `verify_published_runtime_floor.py --installed-wheel "{wheel}" --checkout-root "{project}"`.
 
-Post-1.3.0 releases use `.github/workflows/runtime-release.yml`, generated from
-`.github/workflows/_gen_workflows.py`; `runtime-release-prepare.yml` and
-`runtime-release-publish.yml` retain the 1.3.0 manual prepare/publish behavior
-and must not be changed into the unified lane. The unified workflow dispatches
+Select the [Runtime release controller](action-server-builds.md#post-130-runtime-release-controller)
+using current signing policy and retained release state. The unified
+`.github/workflows/runtime-release.yml`, generated from
+`.github/workflows/_gen_workflows.py`, dispatches
 with zero operator inputs and resolves the merged community commit, package
 versions and companion packages through
 `action_server/scripts/runtime_release.py resolve --root . --output release-plan.json --preflight`.
@@ -2135,9 +2218,8 @@ sizes/checksums and destination, read from the admitted bundle rather than the
 planned matrix. Equivalent manylinux wheel tag ordering is normalized to the
 same parsed slot; it is not an exact-text filename contract. Linux rows must
 receive no signing secrets and remain unsigned. Windows publication requires
-complete signing credentials and a verified signature. Current 1.3.0 is
-qualification-only: it can exercise the full no-publication dry run, but the
-publish job remains skipped until metadata advances beyond 1.3.0. Every
+complete signing credentials and a verified signature. The 1.3.0 version
+is reserved for a qualification-only run. Every
 `runtime_release.py` controller stage runs through a pinned Python 3.12
 `uv run --no-project --with packaging==25.0` environment; do not rely on
 runner-image packages for wheel filename parsing. The 1.3.0 summary title is
@@ -5701,6 +5783,16 @@ filters before pushing. The Runtime release-line contract under `devutils/tests/
 matches both the Core and HTTP Helper test triggers. Changing only Runtime
 metadata and release notes can omit HTTP Helper evidence on the qualifying SHA.
 
+For a compatible minor release, update the Runtime distribution, module,
+`RELEASE_RUNTIME`, exact public companion profile, versioned changelog heading,
+invoice manifest and managed UI fixture together. Keep the historical
+`EXPECTED_RUNTIME` canary and prior profiles unchanged. Run
+`test_runtime_public_companion_profile` and
+`test_release_examples_and_managed_ui_use_prepared_runtime` in
+`devutils/tests/test_runtime_release_workflows.py`. Check each profile wheel
+against the exact PyPI version's URL and SHA-256. A public version number
+alone does not verify the selected file.
+
 
 The manual **Prepare Actions Runtime Release** / **Publish Actions Runtime
 Release** workflows follow RCC's two-phase preparation model. Dispatch both
@@ -9167,14 +9259,18 @@ release order and fail-closed registry checks:
     `runtime_release.py:validate_native_signing` fail closed on `windows-x64`
     whenever `publication_enabled=true` (`version > 1.3.0`) and all five
     `WIN_SIGN_AZURE_KEY_VAULT_*_ACTIONS_RUNTIME` secrets are not configured.
-    Without Windows signing secrets, unsigned `1.4.0` publication uses the
-    existing two-phase route (`runtime-release-prepare.yml` with
-    `platform_profile=linux-windows`, two `runtime-release-backup.yml` copies
-    registered in `action_server/release-bundle-backups.json`, then
-    `runtime-release-publish.yml`). Because `runtime_release_button.py` does not
-    call `verify_companion_versions` against PyPI, operators using the unsigned
-    button path must verify `actions-work-items==0.6.1` is live on PyPI before
-    dispatching `runtime-release-publish.yml`.
+    When all native signing inputs are absent, use the authorized two-phase
+    route. Dispatch `runtime-release-prepare.yml` for `linux-windows` and
+    independently verify the original bundle. Advance only the dedicated
+    backup branch's request file for each of two separate copies, waiting for
+    the first to finish before advancing the branch again. Register the
+    verified receipts in `action_server/release-bundle-backups.json` through
+    review. Dispatch `runtime-release-publish.yml` first for validation and
+    then for protected publication with the same preparation ID, source,
+    version and manifest digest. The registry commit changes the controller
+    checkout. Keep the release tag bound to the original prepared source.
+    The button does not call `verify_companion_versions`, so independently
+    verify all three exact companion distributions before dispatch.
 - `actions-robot-utils` (`0.1.0`) publishes independently via
   `robot_utils_release.yml`, stays compatible with `actions-work-items>=0.6.0,<0.7.0`,
   and resolves `ClaimRejected` from `actions.work_items` on `>=0.6.1` with a

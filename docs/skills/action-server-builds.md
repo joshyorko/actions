@@ -37,13 +37,10 @@ workflows are generated from `.github/workflows/_gen_workflows.py`; the
 generated `actions_runtime_binary_release.yml` runs frontend and OAuth config
 builds, then the executable build with the Go wrapper.
 
-Signing is optional. The release generator supplies secrets named with the
-`ACTIONS_RUNTIME` suffix. It selects the signed build only when all credentials
-required for that platform are present; partial credentials fail, while absent
-credentials select the unsigned build. Linux builds are unsigned. Do not report
-a build as signed from configuration alone: use the workflow's signing status
-receipt and native release notes. macOS signing/notarization and Windows
-Azure Key Vault signing follow their respective platform paths.
+Signing requirements depend on the release controller. Linux builds are
+unsigned. Verify Windows signing from the selected producer's receipt. A
+partially configured signing set blocks publication. Never remove credentials
+or change environment protections to select a different route.
 
 The unified workflow builds native executables for Linux x64, Linux ARM64, and Windows x64.
 It reuses the existing `inv build-executable --sign --go-wrapper` and unsigned
@@ -117,11 +114,28 @@ The same preservation rule applies to historical release-evidence inventories.
 
 ## Post-1.3.0 Runtime release controller
 
-The normal post-1.3.0 Runtime release lane is the metadata-derived
-`action_server/scripts/runtime_release.py` interface. Its `resolve`,
-`assemble`, `verify`, `publish`, and `confirm` subcommands replace neither the
-1.3.0 prepare/publish scripts nor their tests. The existing 1.3.0 legacy
-workflows remain the historical release implementation.
+Select one controller before dispatch. Reconcile tags, authenticated GitHub
+releases including drafts, PyPI files, preparation attempts, backups and
+publication runs for the exact version. If a preparation or publication
+already exists, inspect its receipts before taking any further action.
+
+- With a complete Windows signer, the unified `runtime-release.yml` uses
+  `action_server/scripts/runtime_release.py`. Its publishable Windows row
+  requires valid Authenticode. A failed signing check is a stop condition.
+- With every native signing input absent, the authorized
+  [two-phase Linux and Windows route](repository-operations.md#qualify-and-publish-the-runtime)
+  uses `runtime_release_button.py`. Its preparation workflow checks credential
+  absence itself and consumes the exact qualifying PR's artifacts. It requires
+  matching complete Git trees and merged ancestry for the PR and source SHAs.
+  The [1.5.0 preparation](https://github.com/joshyorko/actions/actions/runs/50656765016)
+  and [publication](https://github.com/joshyorko/actions/actions/runs/50659203058)
+  are a verified example. Check current policy and inventory for every release.
+
+For either route, verify the exact public companion versions, wheel hashes
+and non-yanked status before publication. Local smoke tests do not replace
+producer artifacts, the protected `pypi` approval or public byte verification.
+
+### Unified controller
 
 The controller can also qualify the current 1.3.0 source as a nonpublishing
 dry run. `resolve` marks that plan `publication.enabled=false`; local `verify
