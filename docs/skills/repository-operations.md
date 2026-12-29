@@ -4757,6 +4757,28 @@ the adapter rejected the acquisition; the manifest was restored afterward.
 
 ## Pull Request Triage
 
+Keep **Require approval for all external contributors** enabled in Settings →
+Actions → General. Review the diff and workflow changes before approving a fork
+run. The small `pr-vouch.yml` workflow runs separately under `pull_request_target`.
+It reads PR metadata and the trusted default branch. It cannot approve CI.
+
+Edit `.github/VOUCHED.td` on the default branch, one entry per line.
+Use `github:username` to vouch or `-github:username reason` to denounce.
+Vouch treats write collaborators as trusted. A trusted label does not grant
+permissions. Unlisted users and bots stay open for review. Only a denounced
+result closes a fork PR. To undo a block, remove its entry first, then reopen.
+The policy runs on open, reopen and body or base edits. It does not sweep old PRs.
+
+A `possible-duplicate` label means an earlier open PR targets the same branch
+and both descriptions use a closing reference such as `Fixes #123` or
+`Closes #123`. Check the earlier PR numbers in the triage log before deciding.
+Other references and overlapping files alone do not trigger this hint.
+
+Run `node --test .github/scripts/pr-vouch.test.cjs` for the offline cases.
+A manual **Fork PR triage** run tests the policy and checks the triggering
+account with read-only access. Disable this workflow to pause triage while
+keeping GitHub's approval requirement in place.
+
 For a cancelled hosted job whose log endpoint returns 404, the cancellation
 cause remains unknown without other direct evidence. Compare the job's actual
 workflow timeouts before attributing the result to a timeout. For PR artifacts,
