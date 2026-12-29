@@ -82,6 +82,12 @@ attachments. Pass the last page's `next_after` as the URL-encoded `after`
 parameter until it is null. A page holds at most 1,000 queues. Neither this
 directory nor the legacy controls grant access to managed Workspace queues.
 
+Queue discovery must also be read-only on the first request after restart.
+Constructing the SQLite adapter can initialize or migrate the database.
+Read the schema version and directory in one read-only transaction. Verify
+absent storage stays absent and existing database bytes are unchanged with
+the cold-start cases in `test_server/test_work_items_files.py`.
+
 For a regression check, run `test_local_queue_directory_is_paged_without_reading_payloads`
 and the `work-item-queues` rows of `test_real_assembled_credential_matrix`.
 Exercise the empty default, literal names, state filters and page continuation

@@ -52,6 +52,32 @@ def runtime_client(
         get_app.cache_clear()
 
 
+def test_queue_directory_does_not_create_storage(
+    runtime_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "workitems.db"
+    database.unlink()
+    monkeypatch.setattr(_api_work_items, "_adapter", None)
+    assert runtime_client.get("/api/work-items/queues").json() == {
+        "queues": [],
+        "next_after": None,
+    }
+    assert not database.exists()
+
+
+def test_queue_directory_never_migrates_or_opens_a_future_schema(
+    runtime_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "workitems.db"
+    monkeypatch.setattr(_api_work_items, "_adapter", None)
+    before = database.read_bytes()
+    assert runtime_client.get("/api/work-items/queues").status_code == 200
+    assert database.read_bytes() == before
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO schema_version(version) VALUES (999)")
+    assert runtime_client.get("/api/work-items/queues").status_code == 503
+
+
 def test_local_queue_directory_is_paged_without_reading_payloads(
     runtime_client: TestClient, tmp_path: Path
 ) -> None:
