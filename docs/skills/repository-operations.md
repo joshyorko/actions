@@ -8169,6 +8169,14 @@ clean by a local Docker double and must be reported from actual CI evidence.
 
 ### Standalone Robot cancellation evidence
 
+On Windows, open both input and staging descriptors in
+`prepare_internal_child_real_vertical_rcc.py` with `os.O_BINARY`.
+Text mode can collapse CRLF or stop at Ctrl-Z before the byte count reaches
+`fstat().st_size`. Keep the size, identity and SHA-256 checks intact.
+`test_source_bound_core_wheel_preserves_payload_and_record` embeds both
+sequences in an uncompressed ZIP member, checks byte-for-byte staging and
+rejects an overwrite, an oversized input and a same-size substitution.
+
 After Doctor → Bootstrap → ToolkitTest, the installed vertical may reuse the
 RCC binary installed by Bootstrap. `run_internal_child_vertical_ci.sh` accepts
 an existing regular executable only when its SHA-256 matches the pinned asset;
