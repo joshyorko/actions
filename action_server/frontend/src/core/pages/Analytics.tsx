@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 
 import { Loading } from '@/core/components/ui/Loading';
+import { Select } from '@/core/components/ui/Select';
 import { RuntimeApiError } from '@/shared/runtime-api';
 import { Badge } from '@/core/components/ui/Badge';
 import { cn } from '@/shared/utils/cn';
@@ -159,16 +160,28 @@ function getBadgeVariant(successRate: number): 'success' | 'warning' | 'error' {
 }
 
 const series = {
-  total: ['Total', '#2563eb'],
-  passed: ['Passed', '#15803d'],
-  failed: ['Failed', '#b91c1c'],
-  not_run: ['Not run', '#7e22ce'],
-  running: ['Running', '#a16207'],
-  cancelled: ['Cancelled', '#475569'],
-  other: ['Other', '#be185d'],
+  total: ['Total', 'hsl(var(--primary))'],
+  passed: ['Passed', 'hsl(var(--status-success))'],
+  failed: ['Failed', 'hsl(var(--status-danger))'],
+  not_run: ['Not run', 'light-dark(#7e22ce, #c4b5fd)'],
+  running: ['Running', 'hsl(var(--status-warning))'],
+  cancelled: ['Cancelled', 'hsl(var(--muted-foreground))'],
+  other: ['Other', 'light-dark(#be185d, #f9a8d4)'],
 } as const;
 type Series = keyof typeof series;
 const seriesKeys = Object.keys(series) as Series[];
+const axisTick = { fontSize: 12, fill: 'hsl(var(--muted-foreground))' };
+const tooltipText = { color: 'hsl(var(--card-foreground))' };
+const tooltipProps = {
+  contentStyle: {
+    backgroundColor: 'hsl(var(--card))',
+    border: '1px solid hsl(var(--border))',
+    borderRadius: '8px',
+  },
+  labelStyle: tooltipText,
+  itemStyle: tooltipText,
+};
+const legendLabel = (name: string) => <span className="text-card-foreground">{name}</span>;
 
 function MetricFailure({ label, error, retry }: {
   label: string;
@@ -224,7 +237,7 @@ export function AnalyticsPage(): JSX.Element {
     !chartData.some(day => day.total) && !runsByAction?.length;
 
   return (
-    <div className="h-full space-y-6 p-6 animate-fadeInUp">
+    <div className="h-full space-y-6 p-6 animate-fadeInUp [color-scheme:light] dark:[color-scheme:dark]">
       {/* Header */}
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
         <div className="flex items-center gap-3">
@@ -283,16 +296,23 @@ export function AnalyticsPage(): JSX.Element {
       )}
 
       {/* Charts Section */}
-      <div className="flex flex-wrap gap-4">
-        <label>UTC calendar days{' '}
-          <select value={days} onChange={(event) => updateFilter('days', event.target.value)}>
-            <option value={1}>Today</option><option value={7}>7 days</option><option value={30}>30 days</option>
-          </select>
+      <div className="flex flex-wrap gap-4 text-sm font-medium">
+        <label className="grid gap-1.5">
+          UTC calendar days
+          <Select className="text-foreground" value={days} onValueChange={value => updateFilter('days', value)}>
+            <option value={1}>Today</option>
+            <option value={7}>7 days</option>
+            <option value={30}>30 days</option>
+          </Select>
         </label>
-        <label>Daily status{' '}
-          <select value={status} onChange={(event) => updateFilter('status', event.target.value)}>
-            <option value="all">All statuses</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="not_run">Not run</option><option value="running">Running</option><option value="cancelled">Cancelled</option><option value="other">Other</option>
-          </select>
+        <label className="grid gap-1.5">
+          Daily status
+          <Select className="text-foreground" value={status} onValueChange={value => updateFilter('status', value)}>
+            <option value="all">All statuses</option>
+            {seriesKeys.filter(key => key !== 'total').map(key => (
+              <option key={key} value={key}>{series[key][0]}</option>
+            ))}
+          </Select>
         </label>
       </div>
       <div className="grid gap-6 lg:grid-cols-2">
@@ -316,20 +336,10 @@ export function AnalyticsPage(): JSX.Element {
                     strokeDasharray="3 3"
                     className="stroke-border"
                   />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fontSize: 12 }}
-                    className="text-muted-foreground"
-                  />
-                  <YAxis tick={{ fontSize: 12 }} className="text-muted-foreground" />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: 'hsl(var(--card))',
-                      border: '1px solid hsl(var(--border))',
-                      borderRadius: '8px',
-                    }}
-                  />
-                  <Legend />
+                  <XAxis dataKey="date" tick={axisTick} />
+                  <YAxis tick={axisTick} />
+                  <Tooltip {...tooltipProps} cursor={{ stroke: axisTick.fill }} />
+                  <Legend formatter={legendLabel} />
                   {selected.map((key) => (
                     <Line key={key} type="monotone" dataKey={key} name={series[key][0]} stroke={series[key][1]} strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
                   ))}
@@ -400,27 +410,21 @@ export function AnalyticsPage(): JSX.Element {
                     horizontal={true}
                     vertical={false}
                   />
-                  <XAxis type="number" tick={{ fontSize: 12 }} />
+                  <XAxis type="number" tick={axisTick} />
                   <YAxis
                     type="category"
                     dataKey="action_name"
-                    tick={{ fontSize: 11 }}
+                    tick={{ ...axisTick, fontSize: 11 }}
                     width={120}
                   />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: 'hsl(var(--card))',
-                      border: '1px solid hsl(var(--border))',
-                      borderRadius: '8px',
-                    }}
-                  />
-                  <Legend />
+                  <Tooltip {...tooltipProps} cursor={{ fill: 'hsl(var(--muted))' }} />
+                  <Legend formatter={legendLabel} />
                   <Bar
                     dataKey="passed"
                     isAnimationActive={false}
                     name="Passed"
                     stackId="a"
-                    fill="hsl(142, 76%, 36%)"
+                    fill={series.passed[1]}
                     radius={[0, 0, 0, 0]}
                   />
                   <Bar
@@ -428,7 +432,7 @@ export function AnalyticsPage(): JSX.Element {
                     isAnimationActive={false}
                     name="Failed"
                     stackId="a"
-                    fill="hsl(0, 84%, 60%)"
+                    fill={series.failed[1]}
                     radius={[0, 4, 4, 0]}
                   />
                 </BarChart>

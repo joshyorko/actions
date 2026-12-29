@@ -32,7 +32,7 @@ PATH_VALUES = {
     "trigger_id": "owned-trigger",
 }
 REQUEST_BODY = b'{"probe":"owned-auth-fixture"}'
-EXPECTED_GUARDED_METHODS = 62
+EXPECTED_GUARDED_METHODS = 63
 
 
 def _concrete_path(path: str) -> str:
@@ -114,6 +114,9 @@ def test_every_configured_guard_route_denies_before_body_or_owned_effects(
         for method in identity.methods
     ]
     assert len(guarded) == EXPECTED_GUARDED_METHODS + int(shutdown_enabled)
+    assert ("/api/work-items/queues", "GET") in {
+        (identity.path, method) for identity, method in guarded
+    }
     managed_categories = {
         category
         for identity, category in policy.items()

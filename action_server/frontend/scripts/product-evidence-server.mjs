@@ -512,14 +512,10 @@ const dispatchRequest = (req, res) => {
     return send(res, 426, { detail: "WebSocket upgrade required" });
   if (
     req.method === "GET" &&
-    url.pathname === "/api/work-items" &&
-    [...url.searchParams.keys()].every(
-      (key) => key === "limit" || key === "state",
-    ) &&
-    url.searchParams.getAll("limit").length === 1 &&
-    url.searchParams.get("limit") === "1000"
+    url.pathname === "/api/work-items/queues" &&
+    !url.search
   )
-    return send(res, 200, []);
+    return send(res, 200, { queues: [], next_after: null });
   if (
     req.method === "GET" &&
     url.pathname === "/api/work-items" &&

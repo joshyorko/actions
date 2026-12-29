@@ -25,6 +25,7 @@ import {
 import { cn } from '@/shared/utils/cn';
 import {
   useWorkItems,
+  useWorkItemQueueDirectory,
   useWorkItemStats,
   useCreateWorkItem,
   useDeleteWorkItem,
@@ -583,12 +584,15 @@ function LegacyWorkItemsPage(): JSX.Element {
     selectedQueue || undefined
   );
 
-  // Extract unique queue names
-  const queueNames = useMemo(() => {
-    const names = new Set((itemsData?.items ?? []).map((item) => item.queue_name));
-    if (selectedQueue) names.add(selectedQueue);
-    return ['', ...Array.from(names).sort()];
-  }, [itemsData, selectedQueue]);
+  const directory = useWorkItemQueueDirectory();
+  const queues = directory.error ? undefined : directory.data;
+  const queueTotals = new Map(queues?.map(({ queue_name, total }) => [queue_name, total]));
+  const queueNames = new Set(['', ...queueTotals.keys(), selectedQueue]);
+  if (selectedQueue !== 'default') queueNames.delete('default');
+  const queueLabel = (name: string) => {
+    const count = queueTotals.get(name || 'default');
+    return (name || 'Runtime default') + (count === undefined ? '' : ` (${count})`);
+  };
 
   const selectQueue = (queue: string) => {
     setSelectedQueue(queue);
@@ -599,13 +603,17 @@ function LegacyWorkItemsPage(): JSX.Element {
 
   const queueControls = (
     <div className="flex flex-wrap items-center gap-2">
-      <Select aria-label="Queue" value={selectedQueue} onValueChange={selectQueue} className="w-[180px]">
-        {queueNames.map((name) => (
+      <Select aria-label="Queue" value={selectedQueue} onValueChange={selectQueue} className="sm:w-72">
+        {Array.from(queueNames).map((name) => (
           <SelectItem key={name} value={name}>
-            {name || 'Runtime default'}
+            {queueLabel(name)}
           </SelectItem>
         ))}
       </Select>
+      {directory.hasNextPage && !directory.error && (
+        <Button variant="outline" disabled={directory.isFetchingNextPage}
+          onClick={() => directory.fetchNextPage()}>Load more queues</Button>
+      )}
       <form className="flex gap-2" onSubmit={(event) => {
         event.preventDefault();
         if (queueToOpen.trim()) selectQueue(queueToOpen);
@@ -615,6 +623,12 @@ function LegacyWorkItemsPage(): JSX.Element {
           placeholder="Queue name" className="w-[180px]" />
         <Button type="submit" variant="outline" disabled={!queueToOpen.trim()}>Open queue</Button>
       </form>
+      {directory.error && (
+        <p className="text-sm text-muted-foreground">
+          Queue list unavailable. Open a queue by name or{' '}
+          <button type="button" className="underline" onClick={() => directory.refetch()}>retry</button>.
+        </p>
+      )}
     </div>
   );
 
@@ -700,6 +714,12 @@ function LegacyWorkItemsPage(): JSX.Element {
 
   // Empty state
   if (itemsData.items.length === 0) {
+    const filtered = stateFilter !== 'all';
+    const first = !filtered && queues?.length === 0;
+    const suggestions = (queues ?? [])
+      .filter(({ queue_name }) => queue_name.toLowerCase().includes(queueToOpen.toLowerCase()) || queueToOpen === selectedQueue)
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 8);
     return (
       <div className="h-full space-y-4 p-6 animate-fadeInUp">
         {queueControls}
@@ -708,10 +728,26 @@ function LegacyWorkItemsPage(): JSX.Element {
           <div className="mb-4 rounded-full bg-primary/10 p-4">
             <QueueIcon className="h-8 w-8 text-primary" />
           </div>
-          <h2 className="text-lg font-semibold text-foreground">No work items yet</h2>
-          <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-            Start automating workflows by creating your first work item
+          <h2 className="text-lg font-semibold text-foreground">
+            {filtered ? 'No matching work items' : first ? 'No work items yet' : 'No work items in this queue'}
+          </h2>
+          <p className="mt-2 text-center text-sm text-muted-foreground">
+            {filtered ? 'Choose a different state to see other items.' :
+              first ? 'Create a work item to get started.' :
+              queues?.length ? `Choose from ${queues.length} ${directory.hasNextPage ? 'loaded ' : ''}local queues or enter a queue name.` :
+              'Enter a queue name to open another queue.'}
           </p>
+          {!filtered && suggestions.length > 0 && (
+            <div className="mt-5 grid w-full max-w-3xl grid-cols-1 gap-2 sm:grid-cols-2">
+              {suggestions.map(({ queue_name }) => (
+                <Button key={queue_name} variant="outline" className="min-w-0 justify-between gap-2"
+                  aria-label={queueLabel(queue_name)} onClick={() => selectQueue(queue_name)}>
+                  <span className="truncate">{queue_name}</span>
+                  <span className="tabular-nums text-muted-foreground">{queueTotals.get(queue_name)}</span>
+                </Button>
+              ))}
+            </div>
+          )}
           <CreateItemDialog
             key={selectedQueue}
             open={createDialogOpen}
@@ -721,7 +757,7 @@ function LegacyWorkItemsPage(): JSX.Element {
           >
             <Button className="mt-6">
               <PlusIcon className="h-4 w-4 mr-2" />
-              Create First Item
+              {first ? 'Create First Item' : 'Create Item'}
             </Button>
           </CreateItemDialog>
         </div>

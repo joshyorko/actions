@@ -73,6 +73,9 @@ beforeEach(() => {
     if (path.includes("/api/robots/catalog")) {
       return new Response(JSON.stringify({ robots: [] }), { status: 200 });
     }
+    if (path.includes("/api/work-items/queues")) {
+      return new Response(JSON.stringify({ queues: [], next_after: null }), { status: 200 });
+    }
     if (path.includes("/api/work-items")) {
       return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
     }

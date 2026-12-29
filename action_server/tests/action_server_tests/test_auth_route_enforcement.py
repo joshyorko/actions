@@ -22,6 +22,7 @@ LOG = b"<html>owned-finite-log</html>"
 ROWS = (
     "secrets-write",
     "work-item-create",
+    "work-item-queues",
     "work-item-read",
     "work-item-delete",
     "attachment-create",
@@ -244,6 +245,7 @@ def _request_row(runtime, row):
         "mounted-artifact": "/artifacts/owned-run/payload.bin",
         "mounted-artifact-head": "/artifacts/owned-run/payload.bin",
         "analytics-summary": "/api/analytics/summary",
+        "work-item-queues": "/api/work-items/queues",
         "action-packages": "/api/actionPackages",
         "robot-catalog": "/api/robots/catalog",
     }
@@ -263,6 +265,8 @@ def _assert_positive(runtime, row, response):
         assert _api_work_items._adapter.get_item(response.json()["id"])["payload"] == {
             "probe": "owned-fixture"
         }
+    elif row == "work-item-queues":
+        assert response.json() == {"queues": [], "next_after": None}
     elif row == "work-item-read":
         assert response.json()["payload"] == {"probe": "owned-fixture"}
     elif row == "work-item-delete":

@@ -7,7 +7,7 @@ by producer-consumer automation workflows.
 
 import logging
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import Annotated, Any
 
 import fastapi
@@ -66,6 +66,16 @@ class WorkItemListResponse(BaseModel):
     total: int
 
 
+class QueueSummary(BaseModel):
+    queue_name: str
+    total: int
+
+
+class QueuePage(BaseModel):
+    queues: list[QueueSummary]
+    next_after: str | None
+
+
 class QueueStatsResponse(BaseModel):
     """Response with queue statistics."""
 
@@ -108,18 +118,9 @@ def _map_storage_errors():
         raise _storage_unavailable() from error
 
 
-def _get_adapter():
-    """
-    Get or create the SQLite adapter for work items.
-
-    Uses the action server's datadir for storage.
-    """
-    global _adapter
-    if _adapter is not None:
-        return _adapter
-
+def _adapter_type():
     try:
-        SQLiteAdapter, _ = load_work_items_types()
+        return load_work_items_types()[0]
     except WorkItemsPackageUnavailableError as error:
         log.warning("Work Items source is unavailable in this Runtime")
         raise _support_error(
@@ -133,6 +134,13 @@ def _get_adapter():
             "The Runtime found Work Items support but could not load it. Update or reinstall the Runtime, then restart it.",
         ) from error
 
+
+def _get_adapter():
+    global _adapter
+    if _adapter is not None:
+        return _adapter
+
+    SQLiteAdapter = _adapter_type()
     settings = get_settings()
     db_path = settings.datadir / "workitems.db"
     files_dir = settings.datadir / "work_item_files"
@@ -257,6 +265,34 @@ async def get_queue_stats(queue_name: str | None = None):
     return QueueStatsResponse(
         queue_name=queue,
         **stats,
+    )
+
+
+@work_items_api_router.get("/queues", response_model=QueuePage)
+def list_work_item_queues(
+    after: str = "",
+    limit: Annotated[int, fastapi.Query(ge=1, le=1000)] = 1000,
+) -> QueuePage:
+    """Page ordinary local queues without opening item payloads or attachments."""
+    _adapter_type()
+    database = get_settings().datadir / "workitems.db"
+    if not database.exists():
+        return QueuePage(queues=[], next_after=None)
+    with _map_storage_errors(), closing(
+        sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+    ) as db:
+        db.execute("BEGIN")
+        version = db.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+        if version not in (6, 7):
+            raise _storage_unavailable()
+        query = "SELECT queue_name, COUNT(*) FROM work_items WHERE queue_name > ?"
+        if version == 7:
+            query += " AND queue_name NOT IN (SELECT queue FROM recovery_scope_v1)"
+        query += " GROUP BY queue_name ORDER BY queue_name LIMIT ?"
+        rows = db.execute(query, (after, limit + 1)).fetchall()
+    return QueuePage(
+        queues=[QueueSummary(queue_name=name, total=n) for name, n in rows[:limit]],
+        next_after=rows[limit - 1][0] if len(rows) > limit else None,
     )
 
 

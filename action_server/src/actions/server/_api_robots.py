@@ -139,7 +139,26 @@ def _get_robot_yaml_file(package_dir: Path) -> Optional[Path]:
     return None
 
 
-def _discover_robots_in_dir(base_dir: Path) -> List[RobotPackageDetailAPI]:
+def _current_source_directories(datadir: Path) -> set[Path]:
+    """Include task-only packages and packages with at least one enabled action."""
+    from actions.server._models import get_db
+
+    db = get_db()
+    with db.connect(), db.cursor() as cursor:
+        db.execute_query(
+            cursor,
+            """
+            SELECT DISTINCT p.directory FROM action_package p
+            LEFT JOIN action a ON a.action_package_id = p.id
+            WHERE a.id IS NULL OR a.enabled = TRUE
+            """,
+        )
+        return {(datadir / row[0]).resolve() for row in cursor.fetchall()}
+
+
+def _discover_robots_in_dir(
+    base_dir: Path, *, datadir: Path | None = None
+) -> List[RobotPackageDetailAPI]:
     """
     Discover robot packages in a directory.
 
@@ -152,15 +171,22 @@ def _discover_robots_in_dir(base_dir: Path) -> List[RobotPackageDetailAPI]:
     if not base_dir.exists():
         return robots
 
-    # Track discovered directories to avoid duplicates
-    discovered_dirs = set()
+    robot_files = []
+    package_files = []
+    for root, dirs, files in base_dir.walk():
+        if root.name == ".rcc-runtime-sources" and root.parent.resolve() == datadir:
+            current = _current_source_directories(root.parent)
+            store = root.resolve()
+            dirs[:] = [name for name in dirs if store / name in current]
+            continue
+        if "robot.yaml" in files:
+            robot_files.append(root / "robot.yaml")
+        elif "package.yaml" in files:
+            package_files.append(root / "package.yaml")
 
     # Look for robot.yaml files (older format)
-    for robot_yaml in base_dir.rglob("robot.yaml"):
+    for robot_yaml in robot_files:
         package_dir = robot_yaml.parent
-        if package_dir in discovered_dirs:
-            continue
-        discovered_dirs.add(package_dir)
 
         try:
             with open(robot_yaml, "r") as f:
@@ -205,11 +231,8 @@ def _discover_robots_in_dir(base_dir: Path) -> List[RobotPackageDetailAPI]:
             continue
 
     # Look for package.yaml files with tasks (newer format)
-    for package_yaml in base_dir.rglob("package.yaml"):
+    for package_yaml in package_files:
         package_dir = package_yaml.parent
-        if package_dir in discovered_dirs:
-            continue
-        discovered_dirs.add(package_dir)
 
         try:
             with open(package_yaml, "r") as f:
@@ -262,14 +285,11 @@ async def get_robot_catalog():
     settings = get_settings()
     robots = []
 
-    # Scan the datadir for robots
-    if settings.datadir:
-        robots.extend(_discover_robots_in_dir(Path(settings.datadir)))
-
-    # Also check for a dedicated robots directory
-    robots_dir = Path.home() / ".robots"
-    if robots_dir.exists():
-        robots.extend(_discover_robots_in_dir(robots_dir))
+    datadir = Path(settings.datadir) if settings.datadir else None
+    runtime_root = datadir.resolve() if datadir else None
+    for base in (datadir, Path.home() / ".robots"):
+        if base is not None:
+            robots.extend(_discover_robots_in_dir(base, datadir=runtime_root))
 
     # Deduplicate by path
     seen_paths = set()

@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
 // Work Item Types
 export type WorkItemState =
@@ -63,6 +63,11 @@ export interface WorkItemResponse {
 export interface WorkItemListResponse {
   items: WorkItemResponse[];
   total: number;
+}
+
+interface QueuePage {
+  queues: { queue_name: string; total: number }[];
+  next_after: string | null;
 }
 
 export interface QueueStatsResponse {
@@ -192,6 +197,7 @@ export const useCreateWorkItem = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['workItems'] });
       queryClient.invalidateQueries({ queryKey: ['workItemStats'] });
+      queryClient.invalidateQueries({ queryKey: ['workItemQueues'] });
     },
   });
 };
@@ -213,36 +219,45 @@ export const useDeleteWorkItem = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['workItems'] });
       queryClient.invalidateQueries({ queryKey: ['workItemStats'] });
+      queryClient.invalidateQueries({ queryKey: ['workItemQueues'] });
     },
   });
 };
 
-// Fetch unique queue names from work items
-export const useWorkItemQueues = (enabled: boolean = true) => {
-  return useQuery<string[], Error>({
+export const useWorkItemQueueDirectory = (enabled = true) =>
+  useInfiniteQuery({
     queryKey: ['workItemQueues'],
     enabled,
-    queryFn: async () => {
-      const response = await fetch('/api/work-items?limit=1000');
+    initialPageParam: '',
+    queryFn: async ({ pageParam, signal }): Promise<QueuePage> => {
+      const query = pageParam ? `?${new URLSearchParams({ after: pageParam })}` : '';
+      const response = await fetch(`/api/work-items/queues${query}`, { signal });
       if (!response.ok) {
         throw await parseWorkItemsApiError(response);
       }
-      const data: WorkItemListResponse = await response.json();
-      const queueNames = new Set<string>();
-      data.items.forEach((item) => queueNames.add(item.queue_name));
-      return Array.from(queueNames).sort();
+      const page: QueuePage = await response.json();
+      if (!Array.isArray(page?.queues)) {
+        throw new WorkItemsApiError('Queue list unavailable', 503);
+      }
+      return page;
     },
-    refetchInterval: 10000,
+    getNextPageParam: (page) => page.next_after ?? undefined,
+    select: (data) => data.pages.flatMap((page) => page.queues),
+    refetchInterval: (query) => query.state.error ? false : 10000,
     retry: (failureCount, error) => {
       if (
         error instanceof WorkItemsApiError &&
-        (error.status === 403 || error.status === 503)
+        (error.status === 401 || error.status === 403 || error.status === 503)
       ) {
         return false;
       }
       return failureCount < 3;
     },
   });
+
+export const useWorkItemQueues = (enabled = true) => {
+  const query = useWorkItemQueueDirectory(enabled);
+  return { ...query, data: query.error ? undefined : query.data?.map((row) => row.queue_name) };
 };
 
 // Download file helper

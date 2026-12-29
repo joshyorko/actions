@@ -98,7 +98,11 @@ interpreter child before sending the task.
   to the corresponding UTC date and status in Run History. Summary and
   Action metrics retain their all-time scope. Verify independent query
   failures and freshness in `AnalyticsWindow.test.tsx`. A single success
-  rate cannot establish a trend.
+  rate cannot establish a trend. That test stubs Recharts' responsive
+  container. Run `npm run test:product-evidence` in `action_server/frontend`
+  to check the computed colors of both filters, SVG axis labels, legends
+  and hovered tooltips in light and dark mode. Set tick `fill` explicitly
+  because Recharts supplies its own SVG fill independently of text color.
   For PostgreSQL parity, exercise the generated workflow's
   `ACTIONS_INVOICE_TEST_POSTGRES` and `ACTIONS_TEST_POSTGRES_URL` without
   relying on the local `ACTIONS_TEST_DATABASE_URL` fallback. Required-mode
@@ -147,6 +151,11 @@ interpreter child before sending the task.
   Recheck these cases on Starlette upgrades because its range dispatch
   hooks are version-specific.
 
+- Under `.rcc-runtime-sources`, the Robot catalog follows registered directories
+  for task-only packages and packages with enabled actions. Run
+  `action_server/tests/action_server_tests/test_robot_catalog.py` after changes
+  to import, reload or rollback. Keep old source generations for recovery.
+  Distinct packages can share a display name.
 - Robot discovery can omit malformed packages and report an empty environment
   hash. A listed task does not establish execution readiness. A missing match
   in loaded Run pages cannot establish that a Robot has never run.
@@ -2999,6 +3008,12 @@ App-level Bearer enforcement can be absent from the OpenAPI `security` fields;
 an unchanged schema does not prove authentication. Verify the assembled server
 and router dependencies through the authentication regression, including the
 intentional public webhook exception.
+
+For a changed full spec, compare the test's `.obtained.yml` with the tracked
+fixture first. Limit `--force-regen` to the reviewed test. It reports a failure
+when it replaces the fixture. Rerun `test_server_full_openapi_flag` and
+`test_schema_request_no_actions_registered` without regeneration to check
+both the full and default schemas.
 
 Keep `test_auth_route_inventory.py` synchronized with mounted route identities
 and methods. Its classifications do not prove a direct negative-auth request to

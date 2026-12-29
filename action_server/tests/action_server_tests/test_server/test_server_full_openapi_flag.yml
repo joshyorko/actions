@@ -567,6 +567,23 @@ components:
       - next_runs
       title: PreviewRunsResponse
       type: object
+    QueuePage:
+      properties:
+        next_after:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next After
+        queues:
+          items:
+            $ref: '#/components/schemas/QueueSummary'
+          title: Queues
+          type: array
+      required:
+      - queues
+      - next_after
+      title: QueuePage
+      type: object
     QueueStatsResponse:
       description: Response with queue statistics.
       properties:
@@ -596,6 +613,19 @@ components:
       - failed
       - total
       title: QueueStatsResponse
+      type: object
+    QueueSummary:
+      properties:
+        queue_name:
+          title: Queue Name
+          type: string
+        total:
+          title: Total
+          type: integer
+      required:
+      - queue_name
+      - total
+      title: QueueSummary
       type: object
     RobotCatalogResponseAPI:
       properties:
@@ -3682,6 +3712,41 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
       summary: Create Work Item
+  /api/work-items/queues:
+    get:
+      description: Page ordinary local queues without opening item payloads or attachments.
+      operationId: list_work_item_queues_api_work_items_queues_get
+      parameters:
+      - in: query
+        name: after
+        required: false
+        schema:
+          default: ''
+          title: After
+          type: string
+      - in: query
+        name: limit
+        required: false
+        schema:
+          default: 1000
+          maximum: 1000
+          minimum: 1
+          title: Limit
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueuePage'
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: List Work Item Queues
   /api/work-items/stats:
     get:
       description: Get statistics for a queue.
