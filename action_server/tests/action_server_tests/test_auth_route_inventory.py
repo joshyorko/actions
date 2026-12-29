@@ -103,6 +103,7 @@ def _route_policy(shutdown_enabled: bool) -> dict[_RouteIdentity, str]:
         _identity("APIRoute", "/api/work-items", "POST"),
         _identity("APIRoute", "/api/work-items", "GET"),
         _identity("APIRoute", "/api/work-items/stats", "GET"),
+        _identity("APIRoute", "/api/work-items/queues", "GET"),
         _identity("APIRoute", "/api/work-items/{item_id}", "GET"),
         _identity("APIRoute", "/api/work-items/{item_id}", "DELETE"),
         _identity("APIRoute", "/api/work-items/{item_id}/files", "POST"),

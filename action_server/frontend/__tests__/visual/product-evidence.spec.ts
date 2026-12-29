@@ -608,6 +608,39 @@ test("captures loaded desktop and mobile product routes", async ({
   expect(trace.suggestedFilename()).toBe("trace.txt");
 });
 
+for (const theme of ["light", "dark"] as const) {
+  test(`Analytics filters, axes, legends and tooltips follow the ${theme} theme`, async ({ page }) => {
+    await page.addInitScript(value => {
+      localStorage.setItem("view-settings", JSON.stringify({ theme: value }));
+    }, theme);
+    await page.goto("/analytics?days=7");
+    const charts = page.locator(".recharts-wrapper");
+    await expect(charts).toHaveCount(2);
+    const text = await page.getByRole("heading", { name: "Analytics", exact: true })
+      .evaluate(node => getComputedStyle(node).color);
+    const surface = await page.locator("body").evaluate(node => getComputedStyle(node).backgroundColor);
+    const muted = await page.getByText(/Run counts use the visible Runtime history/)
+      .evaluate(node => getComputedStyle(node).color);
+    for (const label of ["UTC calendar days", "Daily status"]) {
+      const filter = page.getByLabel(label);
+      await expect(filter).toHaveCSS("background-color", surface);
+      await expect(filter).toHaveCSS("color", text);
+      await expect(filter).toHaveCSS("color-scheme", theme);
+    }
+    for (const chart of await charts.all()) {
+      for (const axis of ["xAxis", "yAxis"]) {
+        await expect(chart.locator(`.${axis} .recharts-cartesian-axis-tick-value`).first()).toHaveCSS("fill", muted);
+      }
+      await expect(chart.getByText("Passed", { exact: true }).first()).toHaveCSS("color", text);
+      await chart.locator("svg.recharts-surface").first().hover();
+      const tooltip = chart.locator(".recharts-default-tooltip");
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip.locator(".recharts-tooltip-label")).toHaveCSS("color", text);
+      await expect(tooltip.locator(".recharts-tooltip-item").first()).toHaveCSS("color", text);
+    }
+  });
+}
+
 test("restores Analytics filters and opens the exact UTC failure", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/analytics?days=7&status=failed");
@@ -679,6 +712,43 @@ test("preserves available Overview triage when one data source fails", async ({ 
   await page.unroute("**/api/runs/summary?*");
   await failed.click();
   await expect(page).toHaveURL(`${runtimeOrigin}/runs?status=failed`);
+});
+
+test("finds named local queues when the Runtime default is empty", async ({ page }) => {
+  const queues = Array.from({ length: 654 }, (_, index) => ({
+    queue_name: `batch-${String(index).padStart(3, "0")}-score`,
+    total: index === 653 ? 512 : 2,
+  }));
+  await page.route("**/api/work-items**", (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    expect(request.method()).toBe("GET");
+    if (url.pathname === "/api/work-items/queues") {
+      return route.fulfill({ json: { queues, next_after: null } });
+    }
+    const queue = url.searchParams.get("queue_name") ?? "default";
+    const total = queues.find((row) => row.queue_name === queue)?.total ?? 0;
+    if (url.pathname === "/api/work-items/stats") {
+      return route.fulfill({ json: {
+        queue_name: queue, pending: total, in_progress: 0, done: 0, failed: 0, total,
+      } });
+    }
+    expect(url.pathname).toBe("/api/work-items");
+    const items = total ? [{
+      id: "fixture-item", state: "PENDING", queue_name: queue, files: [], payload: {},
+      created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+    }] : [];
+    return route.fulfill({ json: { items, total: items.length } });
+  });
+  await page.goto("/work-items");
+  const selector = page.getByRole("combobox", { name: "Queue", exact: true });
+  await expect(selector.locator("option")).toHaveCount(655);
+  await expect(page.getByText("No work items yet")).toHaveCount(0);
+  await page.getByRole("button", { name: "batch-653-score (512)" }).click();
+  await expect(selector).toHaveValue("batch-653-score");
+  await expect(page.getByText(/batch-653-score: 512 items/)).toBeVisible();
+  await selector.selectOption("");
+  await expect(page.getByText("No work items in this queue")).toBeVisible();
 });
 
 test("separates scheduled times, recorded attempts and keyboard intervention", async ({ page }) => {

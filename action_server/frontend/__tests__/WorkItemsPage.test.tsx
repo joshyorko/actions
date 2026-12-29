@@ -7,11 +7,13 @@ import { render } from "./utils/test-utils";
 const queryState = vi.hoisted(() => ({
     workItems: {} as Record<string, unknown>,
     stats: {} as Record<string, unknown>,
+    queues: {} as Record<string, unknown>,
 }));
 
 vi.mock("../src/queries/workItems", () => ({
     useWorkItems: () => queryState.workItems,
     useWorkItemStats: () => queryState.stats,
+    useWorkItemQueueDirectory: () => queryState.queues,
     useCreateWorkItem: () => ({ mutate: vi.fn(), isPending: false }),
     useDeleteWorkItem: () => ({ mutate: vi.fn(), isPending: false }),
     downloadWorkItemFile: vi.fn(),
@@ -53,6 +55,7 @@ beforeEach(() => {
         refetch: vi.fn(),
     };
     queryState.stats = { data: undefined };
+    queryState.queues = { data: [] };
 });
 
 describe("Work Items page states", () => {
@@ -76,6 +79,19 @@ describe("Work Items page states", () => {
             screen.getByRole("heading", { name: "No work items yet" }),
         ).toBeInTheDocument();
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("keeps direct navigation available when discovery fails and hides stale results", () => {
+        queryState.workItems.data = { items: [], total: 0 };
+        queryState.queues = {
+            data: [{ queue_name: "stale-private-name", total: 12 }],
+            error: apiError("Forbidden", 403),
+        };
+        render(<WorkItemsPage />);
+        expect(screen.getByRole("textbox", { name: "Queue to open" })).toBeInTheDocument();
+        expect(screen.getByText(/Queue list unavailable/)).toBeInTheDocument();
+        expect(screen.queryByText("No work items yet")).not.toBeInTheDocument();
+        expect(screen.queryByText(/stale-private-name/)).not.toBeInTheDocument();
     });
 
     it("shows persisted items when the Runtime queue is populated", () => {

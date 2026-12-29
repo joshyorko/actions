@@ -7,6 +7,7 @@ import { WorkItemsPage } from "../src/core/pages/WorkItems";
 const requests: URL[] = [];
 let createdQueue: string;
 let populated: boolean;
+let queues: { queue_name: string; total: number }[];
 const item = (queue: string) => ({
     id: "custom-item-123",
     queue_name: queue,
@@ -24,11 +25,17 @@ beforeEach(() => {
     requests.length = 0;
     createdQueue = "returned-queue";
     populated = false;
+    queues = [];
     vi.stubGlobal(
         "fetch",
         vi.fn(async (input: string, init?: RequestInit) => {
             const url = new URL(input, "http://localhost");
             requests.push(url);
+            if (url.pathname === "/api/work-items/queues") {
+                const page = url.searchParams.has("after") ? queues.slice(1) : queues.slice(0, 1);
+                const next = !url.searchParams.has("after") && queues.length > 1 ? page[0].queue_name : null;
+                return { ok: true, json: async () => ({ queues: page, next_after: next }) };
+            }
             const queue = url.searchParams.get("queue_name") ?? "default";
             const body =
                 init?.method === "POST"
@@ -77,6 +84,26 @@ async function openQueue(queue: string) {
 }
 
 describe("Legacy Work Items queue navigation", () => {
+    it("discovers named queues beyond an empty default without reading their items first", async () => {
+        queues = [
+            { queue_name: "batch +&", total: 512 },
+            { queue_name: "stage", total: 31 },
+        ];
+        render(<WorkItemsPage />);
+        expect(await screen.findByRole("option", { name: "batch +& (512)" })).toBeInTheDocument();
+        expect(screen.queryByText("No work items yet")).not.toBeInTheDocument();
+        expect(screen.queryByText("Create First Item")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Load more queues" }));
+        expect(await screen.findByRole("option", { name: "stage (31)" })).toBeInTheDocument();
+        expect(requests.some(url => url.searchParams.get("after") === "batch +&")).toBe(true);
+        expect(requests.some(url => url.searchParams.has("queue_name"))).toBe(false);
+        populated = true;
+        fireEvent.click(screen.getByRole("button", { name: "stage (31)" }));
+        expect(await screen.findByText("custom-item-...")).toBeInTheDocument();
+        expect(screen.getByRole("combobox", { name: "Queue" })).toHaveValue("stage");
+        expect(requests.some(url => url.searchParams.get("queue_name") === "stage")).toBe(true);
+    });
+
     it("keeps explicit queue navigation reachable from an empty default queue", async () => {
         render(<WorkItemsPage />);
         await openQueue("custom-empty");
@@ -151,7 +178,7 @@ describe("Legacy Work Items queue navigation", () => {
             { target: { value: "FAILED" } },
         );
         expect(
-            await screen.findByRole("heading", { name: "No work items yet" }),
+            await screen.findByRole("heading", { name: "No matching work items" }),
         ).toBeInTheDocument();
         fireEvent.change(screen.getByRole("combobox", { name: "State" }), {
             target: { value: "all" },

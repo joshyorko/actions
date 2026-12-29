@@ -76,6 +76,16 @@ function mount(search: string, missing = '') {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('uses themed controls for both daily filters', async () => {
+  mount('');
+  await screen.findByText('66.7%');
+  const filters = screen.getAllByRole('combobox');
+  expect(filters).toHaveLength(2);
+  for (const filter of filters) {
+    expect(filter).toHaveClass('bg-background', 'text-foreground');
+  }
+});
+
 it('keeps the requested window editable even before the first Run', async () => {
   mount('?days=7&status=failed', 'empty');
   expect(await screen.findByText('No analytics data yet')).toBeInTheDocument();

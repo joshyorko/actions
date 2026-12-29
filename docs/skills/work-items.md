@@ -74,8 +74,21 @@ The legacy `/api/work-items` list and statistics routes select the Runtime defau
 queue when `queue_name` is omitted; omission is not an all-queue query. Queue
 navigation must remain available for empty and state-filtered responses. Explicit
 queue names, including `all`, are sent unchanged, and successful creation selects
-the response's `queue_name`. This legacy navigation does not enumerate or grant
-access to managed Workspace queues.
+the response's `queue_name`. An empty default queue says nothing about other
+queues. Use the protected `GET /api/work-items/queues` route to discover ordinary
+local queues. It returns names and exact counts from the Runtime's SQLite
+database, excludes recovery-enrolled queues and never opens item payloads or
+attachments. Pass the last page's `next_after` as the URL-encoded `after`
+parameter until it is null. A page holds at most 1,000 queues. Neither this
+directory nor the legacy controls grant access to managed Workspace queues.
+
+For a regression check, run `test_local_queue_directory_is_paged_without_reading_payloads`
+and the `work-item-queues` rows of `test_real_assembled_credential_matrix`.
+Exercise the empty default, literal names, state filters and page continuation
+in `WorkItems.queue-navigation.test.tsx`. A failed directory read must preserve
+the manual queue field and hide cached names. In `runtime-shell.test.tsx`,
+match the directory route before the generic item route. Only successful empty
+responses from both establish the first-item state.
 
 Ordinary startup supplies the managed actor and, when configured, worker identity.
 Configured native startup also supplies a separate terminal-completion adapter over

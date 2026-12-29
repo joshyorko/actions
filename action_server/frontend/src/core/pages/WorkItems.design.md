@@ -84,10 +84,10 @@ WorkItemsPage
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │ ╔═══════════════════════════════════════════════════════════════╗   │
-│ ║  🗂️  Work Items                                 [Queue: All ▾] ║   │
+│ ║  🗂️  Work Items                     [Queue: Runtime default ▾] ║   │
 │ ║     Queue-based automation work item management    [+ Create] ║   │
 │ ║                                                                ║   │
-│ ║  📊 All Queues: 24 items (8 pending, 2 active, 12 done, 2 failed)║
+│ ║  📊 default: 24 items (8 pending, 2 active, 12 done, 2 failed) ║   │
 │ ╚═══════════════════════════════════════════════════════════════╝   │
 │                                                                       │
 │ ┌───────────┬───────────┬───────────┬───────────┐                   │
@@ -154,7 +154,7 @@ CLICK ITEM → DETAIL PANEL OPENS:
 ### Data Fetching Strategy
 ```typescript
 // React Query for server state management
-const { data: queues } = useQuery(['workItemQueues'], fetchQueues);
+const { data: queues, hasNextPage, fetchNextPage } = useWorkItemQueueDirectory();
 const { data: stats } = useQuery(['workItemStats', selectedQueue],
   () => fetchQueueStats(selectedQueue));
 const { data: items, refetch } = useQuery(
@@ -172,7 +172,7 @@ const { data: items, refetch } = useQuery(
 ### Local UI State
 ```typescript
 // Component state
-const [selectedQueue, setSelectedQueue] = useState<string>('all');
+const [selectedQueue, setSelectedQueue] = useState('');
 const [stateFilter, setStateFilter] = useState<WorkItemState | 'all'>('all');
 const [searchQuery, setSearchQuery] = useState<string>('');
 const [selectedItem, setSelectedItem] = useState<WorkItem | null>(null);
@@ -207,10 +207,10 @@ const deleteMutation = useMutation({
 ### 1. Queue Selection
 - **Trigger**: User clicks queue selector dropdown
 - **Behavior**:
-  - Dropdown opens showing "All Queues" + list of unique queue names
-  - Selection updates `selectedQueue` state
-  - Triggers refetch of stats and items
-  - Updates URL with `?queue=<name>` for shareable links
+  - The picker shows Runtime default and local queue names with counts from `GET /api/work-items/queues`.
+  - Load more queues when the directory has a continuation. Users can also type an exact name.
+  - Selection clears the state and search filters and requests stats and items for the selected queue.
+  - An empty selection targets the Runtime default. A queue named `all` is an ordinary named queue.
 
 ### 2. State Filtering
 - **Trigger**: User selects state filter
@@ -548,10 +548,6 @@ const filteredItems = useMemo(() => {
   );
 }, [items, stateFilter, searchQuery]);
 
-const queueOptions = useMemo(() =>
-  ['all', ...Array.from(new Set(items?.map(i => i.queue_name) || []))],
-  [items]
-);
 ```
 
 ## Implementation Notes

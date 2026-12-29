@@ -1,4 +1,4 @@
-"""API tests for work-item attachment boundaries."""
+"""API tests for local queue inspection and work-item attachment boundaries."""
 
 import sqlite3
 import subprocess
@@ -50,6 +50,55 @@ def runtime_client(
         with TestClient(app, raise_server_exceptions=False) as test_client:
             yield test_client
         get_app.cache_clear()
+
+
+def test_local_queue_directory_is_paged_without_reading_payloads(
+    runtime_client: TestClient, tmp_path: Path
+) -> None:
+    client = runtime_client
+    url = "/api/work-items/queues"
+    assert client.get(url).json() == {"queues": [], "next_after": None}
+    for queue in ("zeta", "all", "all", "batch +&"):
+        response = client.post(
+            "/api/work-items", json={"queue_name": queue, "payload": {"private": True}}
+        )
+        assert response.status_code == 200
+    assert client.get("/api/work-items").json()["items"] == []
+    with sqlite3.connect(tmp_path / "workitems.db") as conn:
+        conn.execute("UPDATE work_items SET payload = 'not-json'")
+    assert client.get(url, params={"limit": 2}).json() == {
+        "queues": [
+            {"queue_name": "all", "total": 2},
+            {"queue_name": "batch +&", "total": 1},
+        ],
+        "next_after": "batch +&",
+    }
+    assert client.get(url, params={"after": "batch +&", "limit": 2}).json() == {
+        "queues": [{"queue_name": "zeta", "total": 1}],
+        "next_after": None,
+    }
+    for limit in (0, 1001):
+        assert client.get(url, params={"limit": limit}).status_code == 422
+
+
+def test_local_queue_directory_excludes_recovery_queues(
+    runtime_client: TestClient, tmp_path: Path
+) -> None:
+    from actions.work_items.recovery import open_recovery_queue
+
+    adapter = SQLiteAdapter(
+        db_path=str(tmp_path / "workitems.db"),
+        queue_name="enrolled",
+        files_dir=str(tmp_path / "files"),
+    )
+    open_recovery_queue(adapter).submit("operation", {"private": True})
+    assert runtime_client.post(
+        "/api/work-items", json={"queue_name": "ordinary"}
+    ).is_success
+    assert runtime_client.get("/api/work-items/queues").json() == {
+        "queues": [{"queue_name": "ordinary", "total": 1}],
+        "next_after": None,
+    }
 
 
 def test_work_item_file_api_maps_attachment_errors_and_round_trips(
