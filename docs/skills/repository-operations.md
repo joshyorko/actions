@@ -4161,27 +4161,34 @@ hash, one invocation, and the exact JSON response alongside both parsed
 digests. This proves the metadata returned by that publication only; it is not
 evidence that the complete source tree was selected or compiled.
 
-The gated real proof is run with the released RCC binary and explicit gate:
+Run the real worker check from `action_server/` in the prepared Linux x86-64
+toolkit with the bundled RCC and a disposable loopback cache provider.
+Export `ACTIONS_RUNTIME_RCC_PROVIDER` with that provider's URL and use a
+private RCC home for the test.
 
-```bash
+```sh
 ACTIONS_REAL_RCC_ARTIFACT_TEST=1 \
-ACTIONS_RUNTIME_RCC_BINARY=/home/linuxbrew/.linuxbrew/bin/rcc \
-ACTIONS_RUNTIME_RCC_PROVIDER=http://127.0.0.1:PORT \
-action_server/.venv/bin/python -m pytest -q \
-action_server/tests/action_server_tests/test_rcc_runtime_adapter.py -m real_rcc
+ACTIONS_RUNTIME_RCC_BINARY="$PWD/src/actions/server/bin/rcc-18.20.0" \
+poetry run python -m pytest -q -n 0 \
+  tests/action_server_tests/test_rcc_runtime_adapter.py::test_real_rcc_artifact_action_vertical
 ```
 
 Record the exact provider-generated digest, Action result, and wrapper receipt
 from that run; do not reuse a digest from another disposable provider root. A
 mocked parser or RCC health/version check is not acceptance evidence.
+When the pool retires the completed Action's worker, require a verified
+receipt for that digest with a lease, `completed`, integer exit code 0 and
+no `reason` field. The negative control runs a second child against the same
+artifact. Its distinct lease must report `failed`, integer exit code 17 and
+`child exited non-zero`, matching the deliberate exit.
+
 RCC v18.19.2 materializes `env exec` children with the artifact as their
 current directory, so import/discovery must pass the package source directory
 explicitly to `actions metadata`; `PYTHONPATH` alone does not make discovery
 scan the source tree. Record Action execution and RCC wrapper lifecycle as
-separate outcomes. An Action may return `PASS` while intentional pool
-termination produces `status: failed`, `exitCode: -1`, and
-`reason: child exited non-zero`. That receipt remains a wrapper lifecycle
-failure even when artifact identity, verification, and lease identity validate.
+separate outcomes. A forced termination can produce a failed receipt with
+exit code -1 even when the Action passed. Preserve that failure and verify
+it separately with `test_force_killing_wrapper_preserves_failed_receipt`.
 For reload/recovery receipts, retain the Action Server `Popen` owner and poll
 its return code before any stop call; record that natural-exit observation
 separately from RCC wrapper receipts. `ActionServerProcess.stop()` delegates to
