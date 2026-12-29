@@ -1,7 +1,7 @@
 {
-  "purpose": "Preserve Runtime 1.5.0 Linux and Windows independent copy 2",
-  "source_run_id": 50656765016,
-  "source_sha": "950cceafc9fe206bbeca15306210925d0206443c",
-  "version": "1.5.0",
-  "manifest_sha256": "3715c8a6b03dd1c9f6fa7f6f782627164e4d2b1f48542b49af05783663b1bda9"
+  "purpose": "Preserve Runtime 1.6.0 Linux and Windows independent copy 1",
+  "source_run_id": 52465264705,
+  "source_sha": "e63c062019aa48118c24d8be3aba9628842dc4ac",
+  "version": "1.6.0",
+  "manifest_sha256": "56e049ee19c056082812dcc1e55714d26ec02a9acf039ffd1fdb7aa50bd37676"
 }
